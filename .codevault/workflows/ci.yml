@@ -1,10 +1,13 @@
 name: ci
 
 # Linux only: Reeve manages Linux systems, and there is no other runner.
+# Documentation-only changes don't start this workflow (tags always do).
 on:
   push:
     branches: [main, dev, "*-patch", "*-hotfix"]
+    paths-ignore: ["**.md", "LICENSE*"]
   pull_request:
+    paths-ignore: ["**.md", "LICENSE*"]
 
 env:
   CARGO_TERM_COLOR: always
