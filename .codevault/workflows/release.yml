@@ -86,9 +86,12 @@ jobs:
           dpkg-deb --contents dist/reeve_*.deb | grep -q usr/share/doc/reeve/third-party/README.md
       - name: deb, installed and removed
         # The job runs on Ubuntu: install the package as a user would, check
-        # what it put in place, then remove it.
+        # what it put in place, then remove it. The job's image is a minimized
+        # one whose dpkg skips /usr/share/doc; a machine's doesn't, so neither
+        # does this throwaway container.
         run: |
           set -eu
+          rm -f /etc/dpkg/dpkg.cfg.d/excludes
           apt-get install -y ./dist/reeve_*.deb
           /usr/bin/reeve --version
           test -f /usr/lib/systemd/user/reeved.service
