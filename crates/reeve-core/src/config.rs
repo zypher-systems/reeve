@@ -366,7 +366,7 @@ impl Default for UiConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdatesConfig {
-    /// Ask GitHub for the newest release: reeved every 12 hours, or the TUI
+    /// Ask codevault for the newest release: reeved every 12 hours, or the TUI
     /// when reeved isn't running. `reeve update --check` asks either way.
     pub check: bool,
 }

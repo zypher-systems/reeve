@@ -36,7 +36,7 @@ workspace = true
 name = "reeve"
 summary = "An operator agent that manages this computer, with receipts"
 license = "Apache-2.0"
-url = "https://github.com/zypher-systems/reeve"
+url = "https://codevault.sh/zypher-systems/Reeve"
 assets = [
     { source = "target/release/reeve", dest = "/usr/bin/reeve", mode = "755" },
     { source = "packaging/systemd/reeved.service", dest = "/usr/lib/systemd/user/reeved.service", mode = "644" },

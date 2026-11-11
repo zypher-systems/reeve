@@ -362,7 +362,7 @@ Windows will need their own observer design later.
   the agent's prompt, with no popup. A desktop notification means a proposed fix is waiting: the drafter
   wrote one, or a standing order stopped at its scope. `notify_findings = true` opts back into popups for
   findings, paced.
-- **Releases:** a minute after it starts and every 12 h, reeved asks GitHub for the latest release
+- **Releases:** a minute after it starts and every 12 h, reeved asks codevault for the latest release
   (§8.2).
 - **Proposals:** when you open Reeve, the Findings inbox shows each finding, and "draft a fix"
   runs a read-only (T0-only) diagnosis to produce a proposed plan you approve. Nothing runs
@@ -430,7 +430,7 @@ Everything shown is escaped. Log lines and finding text are data.
 
 ### 8.2 Updates (`reeve update`)
 
-- **Checking:** reeved asks GitHub's latest-release endpoint (user agent `reeve/<version>`, nothing
+- **Checking:** reeved asks codevault's latest-release endpoint (user agent `reeve/<version>`, nothing
   else sent). Drafts and pre-releases never count. The answer goes to `observer/update.json`, with
   the version reeved runs, which is the one installed. When reeved isn't running and the answer is
   more than a day old, the TUI asks instead, in the background. `[updates] check = false` stops both.

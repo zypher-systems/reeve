@@ -4,13 +4,13 @@ members = ["crates/reeve-core", "crates/reeve-observer", "crates/reeve-tui", "cr
 default-members = ["crates/reeve-cli"]
 
 [workspace.package]
-version = "0.9.1"
+version = "0.9.2"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 authors = ["Zypher Systems"]
-repository = "https://github.com/zypher-systems/reeve"
-homepage = "https://github.com/zypher-systems/reeve"
+repository = "https://codevault.sh/zypher-systems/Reeve"
+homepage = "https://codevault.sh/zypher-systems/Reeve"
 
 [workspace.dependencies]
 reeve-core = { path = "crates/reeve-core" }

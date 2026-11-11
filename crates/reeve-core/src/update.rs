@@ -1,7 +1,7 @@
 //! New releases: whether one is out, and how this copy got onto the machine,
 //! so `reeve update` can install the next one the same way.
 //!
-//! The only question asked is GitHub's "latest release" for this repo, with
+//! The only question asked is codevault's "latest release" for Reeve, with
 //! `reeve/<version>` as the user agent. The answer is kept in
 //! `~/.reeve/observer/update.json`, which reeved and the TUI share.
 
@@ -15,8 +15,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-/// Where releases come from.
-pub const REPO: &str = "zypher-systems/reeve";
+/// Where Reeve lives: its source, releases and install script.
+pub const HOME: &str = "https://codevault.sh/zypher-systems/Reeve";
+
+/// The latest published release, as codevault's API describes it.
+const LATEST: &str = "https://codevault.sh/api/repos/zypher-systems~Reeve/releases/latest";
+
+/// The install script, for when `reeve update` can't do it.
+pub const INSTALL: &str =
+    "curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh";
 
 /// This build's version.
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -75,30 +82,46 @@ pub struct Release {
     pub url: String,
 }
 
-/// Read GitHub's answer for the latest release. Drafts and pre-releases
-/// never count.
+/// Read the answer for the latest release: codevault's (`tag`, its page
+/// under [`HOME`]) or, from a mirror at `REEVE_RELEASES_API`, GitHub's shape
+/// (`tag_name`, `html_url`). Drafts and pre-releases never count.
 pub fn parse_release(json: &str) -> std::result::Result<Release, String> {
     #[derive(Deserialize)]
-    struct Gh {
-        tag_name: String,
+    struct Latest {
         #[serde(default)]
-        html_url: String,
+        tag: Option<String>,
+        #[serde(default)]
+        tag_name: Option<String>,
+        #[serde(default)]
+        html_url: Option<String>,
         #[serde(default)]
         draft: bool,
         #[serde(default)]
         prerelease: bool,
     }
-    let gh: Gh =
-        serde_json::from_str(json).map_err(|e| format!("unreadable answer from GitHub: {e}"))?;
-    if gh.draft || gh.prerelease {
-        return Err(format!("{} isn't a published release", gh.tag_name));
+    let r: Latest =
+        serde_json::from_str(json).map_err(|e| format!("unreadable answer about releases: {e}"))?;
+    let tag = r
+        .tag
+        .or(r.tag_name)
+        .ok_or("the answer about releases names no tag")?;
+    if r.draft || r.prerelease {
+        return Err(format!("{tag} isn't a published release"));
     }
-    let version =
-        Version::parse(&gh.tag_name).ok_or_else(|| format!("{:?} isn't a version", gh.tag_name))?;
-    Ok(Release {
-        version,
-        url: gh.html_url,
-    })
+    let version = Version::parse(&tag).ok_or_else(|| format!("{tag:?} isn't a version"))?;
+    let url = r
+        .html_url
+        .unwrap_or_else(|| format!("{HOME}/releases/tag/{tag}"));
+    Ok(Release { version, url })
+}
+
+/// Why `reeve update` can't take `to` here: the release has no `name` for
+/// this machine. Releases after 0.9.1 are built for Linux on x86_64.
+pub fn no_build(to: Version, name: &str) -> String {
+    format!(
+        "Reeve {to} has no {name} for this machine (releases are built for Linux on x86_64); \
+         build it from source: cargo install --git {HOME} reeve-cli"
+    )
 }
 
 /// The public half of the release signing key. The release workflow signs
@@ -147,10 +170,9 @@ pub fn key_from_pem(pem: &str) -> Option<[u8; 32]> {
 /// key, or checksums changed after signing.
 pub fn signed_sums(sums: &[u8], sig: &str) -> std::result::Result<(), String> {
     use base64::Engine;
-    let key = release_key().ok_or(
-        "this build has no release key to check releases with; install with the script: \
-         curl -fsSL https://raw.githubusercontent.com/zypher-systems/reeve/main/install.sh | sh",
-    )?;
+    let key = release_key().ok_or_else(|| {
+        format!("this build has no release key to check releases with; install with the script: {INSTALL}")
+    })?;
     let refused = || {
         "the release's signature doesn't match Reeve's release key; nothing was installed"
             .to_string()
@@ -162,20 +184,20 @@ pub fn signed_sums(sums: &[u8], sig: &str) -> std::result::Result<(), String> {
     key.verify_strict(sums, &sig).map_err(|_| refused())
 }
 
-/// GitHub's latest-release endpoint, or `REEVE_RELEASES_API`.
+/// codevault's latest-release endpoint, or `REEVE_RELEASES_API`.
 fn api_url() -> String {
     std::env::var("REEVE_RELEASES_API")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .unwrap_or_else(|| LATEST.to_string())
 }
 
 /// Where a release's files are: `REEVE_DOWNLOAD_URL` (a mirror, as for
-/// install.sh) or the release on GitHub.
+/// install.sh) or the release on codevault.
 pub fn download_base(v: Version) -> String {
     match std::env::var("REEVE_DOWNLOAD_URL") {
         Ok(u) if !u.is_empty() => u.trim_end_matches('/').to_string(),
-        _ => format!("https://github.com/{REPO}/releases/download/{}", v.tag()),
+        _ => format!("{HOME}/releases/download/{}", v.tag()),
     }
 }
 
@@ -187,21 +209,21 @@ fn client(timeout: Duration) -> std::result::Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Ask GitHub for the newest release.
+/// Ask codevault for the newest release.
 pub async fn latest() -> std::result::Result<Release, String> {
     let r = client(Duration::from_secs(30))?
         .get(api_url())
-        .header("Accept", "application/vnd.github+json")
+        .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|e| format!("couldn't reach GitHub: {e}"))?;
+        .map_err(|e| format!("couldn't reach codevault: {e}"))?;
     let status = r.status();
     let body = r.text().await.map_err(|e| e.to_string())?;
     if status.as_u16() == 404 {
         return Err("no published release yet".into());
     }
     if !status.is_success() {
-        return Err(format!("GitHub answered {status}"));
+        return Err(format!("codevault answered {status}"));
     }
     parse_release(&body)
 }
@@ -348,7 +370,7 @@ impl UpdateState {
     }
 }
 
-/// Ask GitHub and record the answer. A failure is recorded, not returned.
+/// Ask codevault and record the answer. A failure is recorded, not returned.
 pub async fn check(reeve_home: &Path) -> UpdateState {
     let answer = latest().await;
     UpdateState::modify(reeve_home, |s| s.record(Utc::now(), answer))
@@ -747,14 +769,45 @@ mod tests {
 
     #[test]
     fn only_published_releases_count() {
+        // GitHub's shape, as a mirror at REEVE_RELEASES_API may answer.
         let ok = r#"{"tag_name":"v0.5.0","html_url":"https://github.com/zypher-systems/reeve/releases/tag/v0.5.0","draft":false,"prerelease":false}"#;
         let r = parse_release(ok).unwrap();
         assert_eq!(r.version, Version(0, 5, 0));
         assert!(r.url.ends_with("/v0.5.0"));
-        assert!(parse_release(r#"{"tag_name":"v0.6.0","prerelease":true}"#).is_err());
-        assert!(parse_release(r#"{"tag_name":"v0.6.0","draft":true}"#).is_err());
-        assert!(parse_release(r#"{"tag_name":"nightly"}"#).is_err());
+        // Drafts and pre-releases, in both shapes.
+        for name in ["tag_name", "tag"] {
+            assert!(parse_release(&format!(r#"{{"{name}":"v0.6.0","prerelease":true}}"#)).is_err());
+            assert!(parse_release(&format!(r#"{{"{name}":"v0.6.0","draft":true}}"#)).is_err());
+            assert!(parse_release(&format!(r#"{{"{name}":"nightly"}}"#)).is_err());
+        }
+        assert!(parse_release(r#"{"draft":false}"#).is_err());
         assert!(parse_release("<html>").is_err());
+    }
+
+    #[test]
+    fn a_release_in_codevaults_shape_is_read() {
+        // codevault names the tag `tag` and gives no page; the page is the
+        // release's on codevault.
+        let cv = r#"{"id":7,"tag":"v0.9.2","title":"Reeve v0.9.2","draft":false,"prerelease":false,"latest":true,"assets":[]}"#;
+        let r = parse_release(cv).unwrap();
+        assert_eq!(r.version, Version(0, 9, 2));
+        assert_eq!(
+            r.url,
+            "https://codevault.sh/zypher-systems/Reeve/releases/tag/v0.9.2"
+        );
+    }
+
+    #[test]
+    fn a_release_without_this_machines_build_says_how_to_build_it() {
+        let m = no_build(Version(0, 9, 2), "reeve-aarch64-unknown-linux-musl.tar.gz");
+        assert!(
+            m.contains("Reeve 0.9.2 has no reeve-aarch64-unknown-linux-musl.tar.gz"),
+            "{m}"
+        );
+        assert!(
+            m.contains("cargo install --git https://codevault.sh/zypher-systems/Reeve reeve-cli"),
+            "{m}"
+        );
     }
 
     #[test]

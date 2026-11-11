@@ -1,6 +1,6 @@
 //! `reeved`: the observer loop. Samples every 5 s, runs detectors every
 //! minute, learns baselines hourly, checks kernels and updates every 6 h,
-//! asks GitHub for a newer Reeve every 12 h, follows the journal the whole
+//! asks codevault for a newer Reeve every 12 h, follows the journal the whole
 //! time, and (only if enabled) lets the drafter prepare a proposal. It never
 //! changes the machine.
 //!
