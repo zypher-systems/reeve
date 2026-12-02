@@ -56,7 +56,7 @@ auto-req = "no"
 
 [package.metadata.generate-rpm.requires]
 reeve = "*"
-webkit2gtk4.1 = "*"
+"webkit2gtk4.1" = "*"
 gtk3 = "*"
 
 # `cargo deb -p reeve-gui --no-build --no-strip --target <triple>`: the same
