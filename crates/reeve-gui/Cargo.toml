@@ -34,3 +34,48 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [lints]
 workspace = true
+
+# `cargo generate-rpm -p crates/reeve-gui --target <triple>` (the release
+# workflow does this, after packaging/dist-gui.sh): Reeve's window, beside
+# the reeve package it needs (reeved, `reeve update`, the askpass helper all
+# work through reeve; the window is a second front end).
+[package.metadata.generate-rpm]
+name = "reeve-gui"
+summary = "Reeve in a desktop window"
+license = "Apache-2.0"
+url = "https://codevault.sh/zypher-systems/Reeve"
+assets = [
+    { source = "target/release/reeve-gui", dest = "/usr/bin/reeve-gui", mode = "755" },
+    { source = "packaging/desktop/systems.zypher.reeve.desktop", dest = "/usr/share/applications/systems.zypher.reeve.desktop", mode = "644" },
+    { source = "packaging/desktop/systems.zypher.reeve.png", dest = "/usr/share/icons/hicolor/512x512/apps/systems.zypher.reeve.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/reeve-gui/LICENSE", mode = "644", doc = true },
+    # Written by packaging/dist-gui.sh (packaging/third_party.py): run it first.
+    { source = "dist/third-party-gui/*", dest = "/usr/share/doc/reeve-gui/third-party/", mode = "644", doc = true },
+]
+auto-req = "no"
+
+[package.metadata.generate-rpm.requires]
+reeve = "*"
+webkit2gtk4.1 = "*"
+gtk3 = "*"
+
+# `cargo deb -p reeve-gui --no-build --no-strip --target <triple>`: the same
+# files, for Debian 12+ and Ubuntu 24.04+.
+[package.metadata.deb]
+name = "reeve-gui"
+maintainer = "Zypher Systems <zypher@zyphersystems.com>"
+copyright = "2026, Zypher Systems"
+license-file = ["../../LICENSE", "0"]
+section = "admin"
+priority = "optional"
+depends = "reeve, libwebkit2gtk-4.1-0, libgtk-3-0"
+extended-description = """Reeve's desktop window: the board, the chat with its
+approval cards, sudo's password in a dialog of Reeve's own, and every area
+the terminal interface has, made for the mouse. It runs the same agent,
+policy and receipts as the reeve command, which it needs."""
+assets = [
+    ["target/release/reeve-gui", "usr/bin/", "755"],
+    ["../../packaging/desktop/systems.zypher.reeve.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/desktop/systems.zypher.reeve.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["../../dist/third-party-gui/*", "usr/share/doc/reeve-gui/third-party/", "644"],
+]

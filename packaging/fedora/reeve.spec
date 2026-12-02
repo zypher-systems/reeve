@@ -13,12 +13,16 @@
 %global source0_sha256 %{nil}
 %global source1_sha256 %{nil}
 
+# The window (reeve-gui) is a subpackage that needs webkit2gtk to build;
+# `--without gui` builds reeve alone.
+%bcond_without gui
+
 # Rust attributes (`#![deny(...)]`) in vendored sources look like shebangs
 # to the checker that scans the debug sources.
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.13.0
+Version:        0.14.0
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -31,6 +35,13 @@ BuildRequires:  cargo >= 1.88
 BuildRequires:  rust >= 1.88
 BuildRequires:  gcc
 BuildRequires:  systemd-rpm-macros
+%if %{with gui}
+BuildRequires:  pkgconfig(webkit2gtk-4.1)
+BuildRequires:  pkgconfig(gtk+-3.0)
+BuildRequires:  pkgconfig(libsoup-3.0)
+BuildRequires:  pkgconfig(javascriptcoregtk-4.1)
+BuildRequires:  desktop-file-utils
+%endif
 
 Requires:       bash
 Requires:       sudo
@@ -47,6 +58,20 @@ action is classified by risk and approved by you where it should be, and
 each one leaves a hash-chained receipt. File, package, and service changes
 can be undone. The reeved user service watches the machine, learns what
 normal looks like, and tells you when something needs a look.
+
+%if %{with gui}
+%package gui
+Summary:        Reeve in a desktop window
+Requires:       %{name} = %{version}-%{release}
+Requires:       webkit2gtk4.1
+Requires:       gtk3
+
+%description gui
+Reeve's desktop window: the board, the chat with its approval cards, sudo's
+password in a dialog of Reeve's own, and every area the terminal interface
+has, made for the mouse. It runs the same agent, policy and receipts as the
+reeve command.
+%endif
 
 %prep
 if [ -n "%{source0_sha256}" ]; then echo "%{source0_sha256}  %{SOURCE0}" | sha256sum --check --quiet; fi
@@ -66,13 +91,25 @@ rm -f rust-toolchain.toml
 
 %build
 cargo build --release --locked --offline -p reeve-cli
+%if %{with gui}
+cargo build --release --locked --offline -p reeve-gui
+%endif
 
 %install
 install -Dpm 0755 target/release/reeve %{buildroot}%{_bindir}/reeve
 install -Dpm 0644 packaging/systemd/reeved.service %{buildroot}%{_userunitdir}/reeved.service
+%if %{with gui}
+install -Dpm 0755 target/release/reeve-gui %{buildroot}%{_bindir}/reeve-gui
+install -Dpm 0644 packaging/desktop/systems.zypher.reeve.desktop %{buildroot}%{_datadir}/applications/systems.zypher.reeve.desktop
+install -Dpm 0644 packaging/desktop/systems.zypher.reeve.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/systems.zypher.reeve.png
+%endif
 
 %check
 %{buildroot}%{_bindir}/reeve --version
+%if %{with gui}
+%{buildroot}%{_bindir}/reeve-gui --version
+desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.desktop
+%endif
 
 %post
 %systemd_user_post reeved.service
@@ -86,11 +123,20 @@ install -Dpm 0644 packaging/systemd/reeved.service %{buildroot}%{_userunitdir}/r
 %{_bindir}/reeve
 %{_userunitdir}/reeved.service
 
+%if %{with gui}
+%files gui
+%license LICENSE
+%{_bindir}/reeve-gui
+%{_datadir}/applications/systems.zypher.reeve.desktop
+%{_datadir}/icons/hicolor/512x512/apps/systems.zypher.reeve.png
+%endif
+
 %changelog
-* Wed Dec 02 2026 Zypher Systems <zypher@zyphersystems.com> - 0.13.0-1
+* Wed Dec 02 2026 Zypher Systems <zypher@zyphersystems.com> - 0.14.0-1
 - What the TUI shares with the coming window (screen state, the controller, the worker) moves to a new reeve-app crate.
 - One front end at a time: a second TUI or window says which one is open.
 - reeve-gui, Reeve in a window (from source for now): the board, the chat, approval cards and sudo's password in a dialog of its own; every area opened in full (needs you, findings, activity with undo, health and what changed, spend, orders, memory and skills), Settings for connections, keys and models, search, the standing-order form, and an editor for notes, skills and order files.
+- The reeve-gui subpackage (--without gui skips it), with its desktop entry; reeve update updates the window with reeve.
 
 * Wed Nov 11 2026 Zypher Systems <zypher@zyphersystems.com> - 0.9.2-1
 - Releases, updates and the installer come from codevault (codevault.sh/zypher-systems/Reeve); builds are for x86_64 only.

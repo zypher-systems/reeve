@@ -1,22 +1,21 @@
 # Maintainer: Zypher Systems <zypher@zyphersystems.com>
 #
-# Built from source, following the Arch Rust package guidelines.
-pkgname=reeve
-pkgver=0.13.0
+# Built from source, following the Arch Rust package guidelines. One build,
+# two packages: reeve, and reeve-gui (the window), which needs it.
+pkgbase=reeve
+pkgname=('reeve' 'reeve-gui')
+pkgver=0.14.0
 pkgrel=1
 pkgdesc="An operator agent that manages this computer, with receipts"
 arch=('x86_64' 'aarch64')
 url="https://codevault.sh/zypher-systems/Reeve"
 license=('Apache-2.0')
-depends=('bash' 'sudo' 'util-linux' 'systemd' 'gcc-libs' 'glibc')
-makedepends=('cargo')
-optdepends=('libnotify: desktop notifications for findings'
-            'snapper: snapshots around root changes')
-source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
+makedepends=('cargo' 'webkit2gtk-4.1' 'gtk3')
+source=("$url/releases/download/v$pkgver/$pkgbase-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 prepare() {
-    cd "$pkgname-$pkgver"
+    cd "$pkgbase-$pkgver"
     # rust-toolchain.toml pins the developers' toolchain; use Arch's.
     rm -f rust-toolchain.toml
     export RUSTUP_TOOLCHAIN=stable
@@ -24,21 +23,37 @@ prepare() {
 }
 
 build() {
-    cd "$pkgname-$pkgver"
+    cd "$pkgbase-$pkgver"
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
-    cargo build --frozen --release -p reeve-cli
+    cargo build --frozen --release -p reeve-cli -p reeve-gui
 }
 
 check() {
-    cd "$pkgname-$pkgver"
+    cd "$pkgbase-$pkgver"
     target/release/reeve --version
+    target/release/reeve-gui --version
 }
 
-package() {
-    cd "$pkgname-$pkgver"
+package_reeve() {
+    pkgdesc="An operator agent that manages this computer, with receipts"
+    depends=('bash' 'sudo' 'util-linux' 'systemd' 'gcc-libs' 'glibc')
+    optdepends=('libnotify: desktop notifications for findings'
+                'snapper: snapshots around root changes'
+                'reeve-gui: Reeve in a desktop window')
+    cd "$pkgbase-$pkgver"
     install -Dm755 target/release/reeve "$pkgdir/usr/bin/reeve"
     install -Dm644 packaging/systemd/reeved.service "$pkgdir/usr/lib/systemd/user/reeved.service"
-    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-    install -Dm644 README.md config.example.toml -t "$pkgdir/usr/share/doc/$pkgname/"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/reeve/LICENSE"
+    install -Dm644 README.md config.example.toml -t "$pkgdir/usr/share/doc/reeve/"
+}
+
+package_reeve-gui() {
+    pkgdesc="Reeve in a desktop window"
+    depends=("reeve=$pkgver" 'webkit2gtk-4.1' 'gtk3' 'gcc-libs' 'glibc')
+    cd "$pkgbase-$pkgver"
+    install -Dm755 target/release/reeve-gui "$pkgdir/usr/bin/reeve-gui"
+    install -Dm644 packaging/desktop/systems.zypher.reeve.desktop "$pkgdir/usr/share/applications/systems.zypher.reeve.desktop"
+    install -Dm644 packaging/desktop/systems.zypher.reeve.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/systems.zypher.reeve.png"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/reeve-gui/LICENSE"
 }

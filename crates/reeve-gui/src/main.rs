@@ -110,8 +110,15 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(reeve_core::sudo::helper_main() as u8);
     }
-    if std::env::args().nth(1).as_deref() == Some("root") {
-        return ExitCode::from(reeve_core::root::root_main() as u8);
+    match std::env::args().nth(1).as_deref() {
+        Some("root") => return ExitCode::from(reeve_core::root::root_main() as u8),
+        // For packages and the installer to check what's installed without
+        // opening a window.
+        Some("--version" | "-V") => {
+            println!("reeve-gui {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
 
     let (tx, rx) = mpsc::channel::<Cmd>();

@@ -78,7 +78,7 @@ jobs:
       - name: fmt
         run: cargo fmt --all -- --check
       - name: installer syntax
-        run: sh -n install.sh && sh -n packaging/dist.sh
+        run: sh -n install.sh && sh -n packaging/dist.sh && sh -n packaging/dist-gui.sh
       - name: decision script
         run: python3 -m py_compile tools/ci/decide.py
 

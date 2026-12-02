@@ -1,0 +1,26 @@
+# Maintainer: Zypher Systems <zypher@zyphersystems.com>
+#
+# Reeve's window, prebuilt (a glibc build: it links webkit2gtk), from the
+# release on codevault. The release workflow fills in the version and
+# checksums and attaches this file to the release as reeve-gui-bin.PKGBUILD.
+pkgname=reeve-gui-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Reeve in a desktop window"
+arch=('x86_64')
+url="https://codevault.sh/zypher-systems/Reeve"
+license=('Apache-2.0')
+options=('!debug' '!strip')
+depends=("reeve=$pkgver" 'webkit2gtk-4.1' 'gtk3' 'glibc' 'gcc-libs')
+provides=('reeve-gui')
+conflicts=('reeve-gui')
+source_x86_64=("$url/releases/download/v$pkgver/reeve-gui-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('@SHA256_X86_64@')
+
+package() {
+    cd "reeve-gui-$CARCH-unknown-linux-gnu"
+    install -Dm755 reeve-gui "$pkgdir/usr/bin/reeve-gui"
+    install -Dm644 systems.zypher.reeve.desktop "$pkgdir/usr/share/applications/systems.zypher.reeve.desktop"
+    install -Dm644 systems.zypher.reeve.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/systems.zypher.reeve.png"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

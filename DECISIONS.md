@@ -2,6 +2,13 @@
 
 Why, not what. Newest first. Each entry: Decision / Chosen vs rejected / Why / Where / Residual risk.
 
+### 2026-12-02: The window ships as reeve-gui, a glibc build beside the static reeve
+- **Decision:** Reeve's window is the `reeve-gui` package (RPM, .deb, `reeve-gui-bin` PKGBUILD, a `gui` subpackage in the Fedora spec, an Arch split package) and a `reeve-gui` tarball for `install.sh --gui`. Each needs `reeve` of the same version. It's built on Ubuntu 22.04 (glibc 2.35) against webkit2gtk 4.1, while `reeve` stays a static musl binary. `reeve update` updates the window in the same step wherever it's installed: both files fetched and checked against the signed sums or neither, then one dnf or apt transaction, one repository command, one AUR helper call, or one installer run. The desktop entry is named after the app id (`systems.zypher.reeve.desktop`).
+- **Chosen vs rejected:** Rejected one package with both binaries, because headless machines would pull in webkit2gtk (the owner chose a separate package). Rejected a static window, because webkit2gtk can't be linked statically. Rejected building on Ubuntu 24.04, because glibc 2.39 would shut out Debian 12.
+- **Why:** The window links the desktop's webkit; the command and the observer must keep running anywhere, desktop or not.
+- **Where:** `crates/reeve-gui/Cargo.toml` (package metadata), `packaging/dist-gui.sh`, `packaging/desktop/`, `packaging/arch/reeve*/`, `packaging/fedora/reeve.spec`, `install.sh` (`--gui`, `--gui-from`), `.codevault/workflows/release.yml` (`gui`), `crates/reeve-core/src/update.rs` (`gui_*`), `crates/reeve-cli/src/update.rs` (`gui_beside`, `plan`, `fetch_checked`).
+- **Residual risk:** A distribution older than Debian 12 or Ubuntu 22.04 can't run the prebuilt window. The window's "Start reeved" needs the `reeve` binary beside it or on PATH. Packages are installed and removed in CI on Ubuntu only; the RPM's contents and dependencies are checked, but it isn't installed there.
+
 ### 2026-12-02: Reeve gets a GUI beside the TUI, sharing one app layer
 - **Decision:** Reeve will be both a TUI and a GUI, not one replacing the other. Everything the TUI did that isn't drawing or terminal input moves to a new crate, `reeve-app`: the screen state, overlays, the order form's fields, what the board reads, the controller (`App`) and the worker that owns the agent. Keys reach the controller as `reeve_app::key` events; the TUI translates crossterm's. The move ships in 0.10.0, with the first window.
 - **Chosen vs rejected:** Rejected replacing the TUI: SSH sessions, servers and Omarchy's terminal-first users still need it. Rejected a GUI with its own controller: every feature would then be built twice, where now only the drawing is.
