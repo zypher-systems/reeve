@@ -339,6 +339,7 @@ of your own goes in `~/.reeve/themes/<name>.toml` with the keys of Omarchy's `co
 ```
 crates/reeve-core      config, keys, providers, pricing, ledger, agent, policy (tiers), tools, receipts, undo
 crates/reeve-observer  sampler, journal follower, baselines, detectors, notifications, drafter, the reeved loop
-crates/reeve-tui       the board, the chat, and the tiles
+crates/reeve-app       what every front end shares: screen state, the controller, the worker that owns the agent
+crates/reeve-tui       the board, the chat, and the tiles, drawn in a terminal
 crates/reeve-cli       the `reeve` binary
 ```

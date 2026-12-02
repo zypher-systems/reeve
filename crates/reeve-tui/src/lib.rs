@@ -7,13 +7,14 @@ pub mod cards;
 pub mod draw;
 pub mod ledger;
 pub mod orderform;
-pub mod overlay;
 pub mod panels;
 pub mod run;
 pub mod screens;
 #[cfg(test)]
 mod shots;
 pub mod theme;
-pub mod view;
 
 pub use run::run;
+
+// The shared state, under the names the drawing code has always used.
+pub use reeve_app::{overlay, view};

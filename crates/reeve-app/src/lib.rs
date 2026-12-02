@@ -1,0 +1,16 @@
+//! What every Reeve front end shares: the screen state, the controller that
+//! changes it, and the worker thread that owns the agent. The TUI draws it
+//! in a terminal; a GUI can draw the same state in a window.
+
+#![forbid(unsafe_code)]
+
+pub mod board;
+pub mod controller;
+pub mod key;
+pub mod orderform;
+pub mod overlay;
+pub mod view;
+pub mod worker;
+
+pub use controller::App;
+pub use worker::UiMsg;

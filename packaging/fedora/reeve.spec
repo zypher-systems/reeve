@@ -18,7 +18,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.9.2
+Version:        0.9.3
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -87,6 +87,9 @@ install -Dpm 0644 packaging/systemd/reeved.service %{buildroot}%{_userunitdir}/r
 %{_userunitdir}/reeved.service
 
 %changelog
+* Wed Dec 02 2026 Zypher Systems <zypher@zyphersystems.com> - 0.9.3-1
+- What the TUI shares with a future GUI (screen state, the controller, the worker) moves to a new reeve-app crate; no visible change.
+
 * Wed Nov 11 2026 Zypher Systems <zypher@zyphersystems.com> - 0.9.2-1
 - Releases, updates and the installer come from codevault (codevault.sh/zypher-systems/Reeve); builds are for x86_64 only.
 

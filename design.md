@@ -57,7 +57,8 @@ askpass socket is the only socket. The diagram is the original plan.*
 | --- | --- | --- |
 | `reeve-core` | lib | config, secrets, `llm` (copied from Ryter), `spend`/`meter`, session store, receipts, undo store, policy (risk tiers, safeguard floor), tools, distro layer, memory, agent loop, IPC message types |
 | `reeve-observer` | lib | samplers, journal follower, detectors, baselines, findings, notifications, standing-order scheduler |
-| `reeve-tui` | lib | mission-control UI |
+| `reeve-app` | lib | what every front end shares: screen state (`View`, overlays, the order form's fields), the controller (`App`: what a worker message, a key or an action does), the worker thread that owns the agent, and a key type of its own so any front end can hand keys in |
+| `reeve-tui` | lib | mission-control UI in a terminal: drawing, the theme, crossterm input, the terminal loop |
 | `reeve-cli` | bin `reeve` | TUI by default; subcommands `receipts`, `undo`, `memory`, `orders`, `daemon`, `key`, `doctor`, `update`, `askpass` |
 | `reeved` | bin | thin `main` around `reeve-observer` |
 
@@ -69,6 +70,13 @@ This is Ryter's model. The UI thread owns the terminal and a pure `View`. The wo
 agent, the tokio runtime, and tool execution. Channels between them: `Work` (UI→worker),
 `AgentEvent` (worker→UI), `UserRequest` (approval, sudo password, confirmation). `apply(view, ev)`
 is pure, so the UI is snapshot-testable without a terminal.
+
+From 0.9.3 everything but the drawing and the terminal lives in `reeve-app`, so a second front end
+(a GUI) can run the same worker and controller: `App::start(cfg, home, front)` starts the worker
+and returns the controller, a `View`, and the receiver for the worker's messages. The front end
+draws the `View`, passes each message to `App::receive`, and hands keys in as `reeve_app::key`
+events (the TUI translates crossterm's). Approvals and the sudo password reach whichever front end
+is running through the same `Approver` and `PasswordSource` bridge.
 
 ---
 
