@@ -1,22 +1,23 @@
 name: release
 
-# Pushing a tag like v0.1.0 builds the Linux binaries, the RPMs and .debs,
-# and the source and vendor tarballs, and opens a *draft* release with them,
-# the installer, the checksums signed with the release key, a ready AUR
-# PKGBUILD, and the Fedora spec with its sources' checksums filled in. A
-# person reviews and publishes it.
+# Pushing a tag like v0.1.0 builds the Linux binary, the RPM and .deb, and
+# the source and vendor tarballs, and opens a *draft* release on codevault
+# with them, the installer, the checksums signed with the release key, a
+# ready AUR PKGBUILD, and the Fedora spec with its sources' checksums filled
+# in. A person reviews and publishes it, which offers it to every Reeve from
+# 0.9.2 on (older ones ask GitHub, which stops at 0.9.1).
 #
-# Running it by hand (Actions → release → Run workflow), or a pull request
-# that changes packaging, builds everything the release would carry as the
-# `release-files` artifact, without a release: a dry run, installer and
-# package installs included.
+# Running it by hand, or a pull request that changes packaging, builds
+# everything the release would carry as the `release-files` artifact,
+# without a release: a dry run, installer and package installs included.
+# Linux on x86_64 only, the runners' own kind.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
   pull_request:
     paths:
-      - .github/workflows/release.yml
+      - .codevault/workflows/release.yml
       - install.sh
       - packaging/**
       - release/**
@@ -26,39 +27,37 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # A static musl binary: it runs on any Linux, whatever its glibc.
+  TARGET: x86_64-unknown-linux-musl
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Static musl binaries: they run on any Linux, whatever its glibc.
-          - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
-          - target: aarch64-unknown-linux-musl
-            os: ubuntu-24.04-arm
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: "1.88.0"
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      - name: musl tools
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+          persist-credentials: false
+      # rustup from rust-lang.org; rust-toolchain.toml picks 1.88.0.
+      - name: Rust, musl and rpm
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq musl-tools rpm > /dev/null
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo --version
+          rustup target add "$TARGET"
       - name: build
-        run: cargo build --release --locked -p reeve-cli --target ${{ matrix.target }}
+        run: cargo build --release --locked -p reeve-cli --target "$TARGET"
       - name: smoke test
         run: |
-          target/${{ matrix.target }}/release/reeve --version
-          target/${{ matrix.target }}/release/reeve doctor || true
+          target/$TARGET/release/reeve --version
+          target/$TARGET/release/reeve doctor || true
       - name: archive
         # Also writes dist/third-party, which the RPM and .deb below pick up.
-        run: packaging/dist.sh ${{ matrix.target }} dist
+        run: packaging/dist.sh "$TARGET" dist
       - name: installer, end to end
         # Install from the archive just built, into a scratch home, exactly
         # as a user would; then uninstall.
@@ -66,7 +65,7 @@ jobs:
           set -eu
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME"
-          ./install.sh --from dist/reeve-${{ matrix.target }}.tar.gz --user --no-start
+          ./install.sh --from "dist/reeve-$TARGET.tar.gz" --user --no-start
           "$HOME/.local/bin/reeve" --version
           grep -q "ExecStart=$HOME/.local/bin/reeve daemon run" "$HOME/.local/share/systemd/user/reeved.service"
           test -f "$HOME/.local/bin/reeve" && test -d dist/third-party
@@ -76,29 +75,32 @@ jobs:
         run: |
           set -eu
           cargo install cargo-generate-rpm --locked --version 0.16.1
-          cargo generate-rpm -p crates/reeve-cli --target ${{ matrix.target }} -o dist/
+          cargo generate-rpm -p crates/reeve-cli --target "$TARGET" -o dist/
           rpm -qlp dist/reeve-*.rpm | grep -q /usr/share/doc/reeve/third-party/README.md
       - name: deb
         run: |
           set -eu
           cargo install cargo-deb --locked --version 3.8.0
-          cargo deb -p reeve-cli --no-build --no-strip --target ${{ matrix.target }} -o dist/
+          cargo deb -p reeve-cli --no-build --no-strip --target "$TARGET" -o dist/
           dpkg-deb --info dist/reeve_*.deb
           dpkg-deb --contents dist/reeve_*.deb | grep -q usr/share/doc/reeve/third-party/README.md
       - name: deb, installed and removed
-        # The runner is Debian-based: install the package as a user would,
-        # check what it put in place, then remove it.
+        # The job runs on Ubuntu: install the package as a user would, check
+        # what it put in place, then remove it. The job's image is a minimized
+        # one whose dpkg skips /usr/share/doc; a machine's doesn't, so neither
+        # does this throwaway container.
         run: |
           set -eu
-          sudo apt-get install -y ./dist/reeve_*.deb
+          rm -f /etc/dpkg/dpkg.cfg.d/excludes
+          apt-get install -y ./dist/reeve_*.deb
           /usr/bin/reeve --version
           test -f /usr/lib/systemd/user/reeved.service
           test -f /usr/share/doc/reeve/third-party/README.md
-          sudo apt-get remove -y reeve
+          apt-get remove -y reeve
           test ! -e /usr/bin/reeve
       - uses: actions/upload-artifact@v4
         with:
-          name: reeve-${{ matrix.target }}
+          name: reeve-x86_64-unknown-linux-musl
           path: |
             dist/*.tar.gz
             dist/*.sha256
@@ -107,17 +109,22 @@ jobs:
 
   source:
     # The source tarball (reeve-<version>/ inside, with a checksum that stays
-    # what the release says, where GitHub's archive/ URL guarantees neither)
-    # and the crates vendored for offline builds (the Fedora spec, COPR).
-    runs-on: ubuntu-latest
+    # what the release says) and the crates vendored for offline builds (the
+    # Fedora spec, COPR).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: "1.88.0"
+          persist-credentials: false
+      - name: Rust
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: source and vendor tarballs
         run: |
           set -eu
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="reeve-cli"))')
           mkdir -p dist
           git archive --format=tar.gz --prefix="reeve-$version/" -o "dist/reeve-$version.tar.gz" HEAD
@@ -137,13 +144,20 @@ jobs:
     # filled in, and the installer run against the lot. Runs on dry runs
     # too, so a broken fill or signature shows up before release day.
     needs: [build, source]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Rust
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: checksums, PKGBUILD and spec
         run: |
           set -eu
@@ -156,26 +170,32 @@ jobs:
           sum() { grep " $1\$" dist/SHA256SUMS | awk '{print $1}'; }
           sed -e "s/@VERSION@/$version/" \
               -e "s/@SHA256_X86_64@/$(sum reeve-x86_64-unknown-linux-musl.tar.gz)/" \
-              -e "s/@SHA256_AARCH64@/$(sum reeve-aarch64-unknown-linux-musl.tar.gz)/" \
               packaging/arch/reeve-bin/PKGBUILD > dist/PKGBUILD
           sed -e "s/^%global source0_sha256 .*/%global source0_sha256 $(sum reeve-$version.tar.gz)/" \
               -e "s/^%global source1_sha256 .*/%global source1_sha256 $(sum reeve-$version-vendor.tar.xz)/" \
               packaging/fedora/reeve.spec > dist/reeve.spec
           grep -q "^Version: *$version\$" dist/reeve.spec || { echo "::error::packaging/fedora/reeve.spec isn't at $version"; exit 1; }
           grep -q "^pkgver=$version\$" dist/PKGBUILD
+          grep -Eq "^sha256sums_x86_64=\('[0-9a-f]{64}'\)\$" dist/PKGBUILD
           grep -Eq "^%global source[01]_sha256 [0-9a-f]{64}\$" dist/reeve.spec
           rm -rf dist/third-party
           cat dist/SHA256SUMS
       - name: sign the checksums
+        id: sign
         # Reeve installs a release only when this signature matches the key
-        # built into it (release/reeve-release.pub.pem). No key, no release.
+        # built into it (release/reeve-release.pub.pem). No key, no release;
+        # a dry run without the key says so and carries on unsigned.
         env:
           REEVE_SIGNING_KEY: ${{ secrets.REEVE_SIGNING_KEY }}
         run: |
           set -euo pipefail
           if [ -z "${REEVE_SIGNING_KEY:-}" ]; then
-            echo "::error::the REEVE_SIGNING_KEY secret is not set; releases must be signed"
-            exit 1
+            case "${GITHUB_REF}" in
+              refs/tags/v*) echo "::error::the REEVE_SIGNING_KEY secret is not set; releases must be signed"; exit 1 ;;
+            esac
+            echo "::warning::the REEVE_SIGNING_KEY secret is not set: this dry run's checksums aren't signed, and the signed install below is skipped"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           umask 077
           key="$RUNNER_TEMP/release.pem"
@@ -186,10 +206,12 @@ jobs:
           openssl pkeyutl -verify -pubin -inkey release/reeve-release.pub.pem -rawin \
             -in dist/SHA256SUMS -sigfile "$RUNNER_TEMP/sums.sig"
           base64 -w0 "$RUNNER_TEMP/sums.sig" > dist/SHA256SUMS.sig
+          echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: installer, from the signed release files
         # dist/ served as a release mirror: install from it as a user would,
         # signature and checksums checked, into a scratch home. Then the same
         # files with one checksum changed after signing must be refused.
+        if: steps.sign.outputs.signed == 'true'
         run: |
           set -eu
           (cd dist && exec python3 -m http.server 8765 --bind 127.0.0.1) >/dev/null 2>&1 &
@@ -225,23 +247,39 @@ jobs:
   release:
     needs: assemble
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: release-files
           path: dist
+      # With the job's own token, through codevault's API (the guide's
+      # "Publish from CI": make a draft, attach its files). The notes are
+      # docs/releases/<tag>.md; a tag without them stops before any draft.
+      # JSON goes through python3, which the runner image has (jq it may not).
       - name: draft release
         env:
-          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
+          api="${GITHUB_SERVER_URL}/api/repos/${GITHUB_REPOSITORY/\//\~}/releases"
           notes="docs/releases/${tag}.md"
-          if [ -f "$notes" ]; then flag=(--notes-file "$notes"); else flag=(--generate-notes); fi
-          gh release create "$tag" --draft --title "Reeve ${tag}" "${flag[@]}" \
-            dist/*.tar.gz dist/*.rpm dist/*.deb dist/*.tar.xz dist/SHA256SUMS dist/SHA256SUMS.sig \
-            dist/install.sh dist/PKGBUILD dist/reeve.spec
+          test -f "$notes" || { echo "::error::no release notes: write $notes"; exit 1; }
+          body=$(python3 -c 'import json,sys; print(json.dumps({"tag": sys.argv[1], "title": "Reeve " + sys.argv[1], "notes": open(sys.argv[2]).read(), "draft": True}))' "$tag" "$notes")
+          answer=$(curl -fsS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" --data "$body" "$api")
+          id=$(printf '%s' "$answer" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("id"); print(v if isinstance(v, int) else "")')
+          test -n "$id" || { echo "::error::codevault's answer had no release id: $answer"; exit 1; }
+          for f in dist/*.tar.gz dist/*.rpm dist/*.deb dist/*.tar.xz dist/SHA256SUMS dist/SHA256SUMS.sig dist/install.sh dist/PKGBUILD dist/reeve.spec; do
+            curl -fsS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/octet-stream" \
+              --data-binary "@$f" "$api/$id/assets?name=$(basename "$f")" > /dev/null \
+              || { echo "::error::attaching $(basename "$f") failed: draft $id is incomplete; delete it before tagging again"; exit 1; }
+            echo "attached $(basename "$f")"
+          done
+          echo "draft: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}"

@@ -1,0 +1,52 @@
+name: ci
+
+# Linux only: Reeve manages Linux systems, and there is no other runner.
+on:
+  push:
+    branches: [main, dev, "*-patch", "*-hotfix"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # As on a machine: --init reaps what a test leaves behind when its parent
+    # is gone, and the checks run as an ordinary account with sudo, not as
+    # root, as GitHub's runner user did (a root process reads and writes
+    # everything, which Reeve's file and privilege tests rely on it not doing).
+    container:
+      image: codevault.sh/zypher-systems/runner-images:ubuntu-24.04-0.3.0
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup from rust-lang.org; rust-toolchain.toml picks 1.88.0 with
+      # rustfmt and clippy on the first cargo call. as-ci runs a command as
+      # the account, in the checkout.
+      - name: Account and Rust
+        run: |
+          set -eu
+          useradd --create-home --shell /bin/bash ci
+          echo 'ci ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ci
+          chmod 0440 /etc/sudoers.d/ci
+          chown -R ci: "$GITHUB_WORKSPACE"
+          cat > /usr/local/bin/as-ci <<'SH'
+          #!/bin/sh
+          exec runuser -u ci -- env HOME=/home/ci PATH="/home/ci/.cargo/bin:$PATH" CARGO_TERM_COLOR=always "$@"
+          SH
+          chmod 0755 /usr/local/bin/as-ci
+          as-ci sh -c "curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none"
+      - name: fmt
+        run: as-ci cargo fmt --all -- --check
+      - name: clippy
+        run: as-ci cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: as-ci cargo test --workspace
+      - name: version
+        run: as-ci cargo run -p reeve-cli -- --version
+      - name: installer syntax
+        run: sh -n install.sh && sh -n packaging/dist.sh

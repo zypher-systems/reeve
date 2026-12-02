@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install Reeve (the `reeve` binary and the `reeved` observer service) from
-# its GitHub releases.
+# its releases on codevault.
 #
-#   curl -fsSL https://raw.githubusercontent.com/zypher-systems/reeve/main/install.sh | sh
+#   curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh
 #
 # Options:
 #   --user          install for you only: ~/.local/bin and ~/.local/share/systemd/user
@@ -25,7 +25,7 @@
 
 set -eu
 
-REPO="zypher-systems/reeve"
+HOME_URL="https://codevault.sh/zypher-systems/Reeve"
 MARK="Reeve observer"
 # The public half of the release key (release/reeve-release.pub.pem).
 RELEASE_KEY='-----BEGIN PUBLIC KEY-----
@@ -116,10 +116,15 @@ need uname
 case "$(uname -m)" in
     x86_64 | amd64) cpu=x86_64 ;;
     aarch64 | arm64) cpu=aarch64 ;;
-    *) die "no prebuilt binary for $(uname -m) yet; build from source: cargo install --git https://github.com/$REPO reeve-cli" ;;
+    *) die "no prebuilt binary for $(uname -m) yet; build from source: cargo install --git $HOME_URL reeve-cli" ;;
 esac
 target="$cpu-unknown-linux-musl"
 asset="reeve-$target.tar.gz"
+# Releases after 0.9.1 are built for x86_64 only; 0.9.1 is the last with an
+# aarch64 build, which --version or a mirror can still reach.
+if [ "$cpu" != x86_64 ] && [ -z "$from" ] && [ -z "${REEVE_DOWNLOAD_URL:-}" ] && [ -z "$version" ]; then
+    die "releases are built for x86_64 only; build from source: cargo install --git $HOME_URL reeve-cli (or --version v0.9.1, the last release with an aarch64 build)"
+fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -165,9 +170,9 @@ else
     if [ -n "${REEVE_DOWNLOAD_URL:-}" ]; then
         base="$REEVE_DOWNLOAD_URL"
     elif [ -n "$version" ]; then
-        base="https://github.com/$REPO/releases/download/$version"
+        base="$HOME_URL/releases/download/$version"
     else
-        base="https://github.com/$REPO/releases/latest/download"
+        base="$HOME_URL/releases/latest/download"
     fi
     say "downloading $asset ${version:-(latest)}"
     fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "couldn't download the checksums; refusing to install unverified"

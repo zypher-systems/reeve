@@ -802,7 +802,7 @@ fn doctor(cfg: &Config, home: &std::path::Path) {
     }
 }
 
-/// reeved asks GitHub for a newer Reeve every 12 hours. When it isn't
+/// reeved asks codevault for a newer Reeve every 12 hours. When it isn't
 /// running and the last answer is a day old, the TUI asks instead, in the
 /// background so nothing waits on the network.
 fn ask_for_updates(cfg: &Config, home: &std::path::Path) {

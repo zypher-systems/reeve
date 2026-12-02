@@ -18,12 +18,12 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.9.1
+Version:        0.9.2
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
 License:        Apache-2.0
-URL:            https://github.com/zypher-systems/reeve
+URL:            https://codevault.sh/zypher-systems/Reeve
 Source0:        %{url}/releases/download/v%{version}/%{name}-%{version}.tar.gz
 Source1:        %{url}/releases/download/v%{version}/%{name}-%{version}-vendor.tar.xz
 
@@ -87,6 +87,9 @@ install -Dpm 0644 packaging/systemd/reeved.service %{buildroot}%{_userunitdir}/r
 %{_userunitdir}/reeved.service
 
 %changelog
+* Wed Nov 11 2026 Zypher Systems <zypher@zyphersystems.com> - 0.9.2-1
+- Releases, updates and the installer come from codevault (codevault.sh/zypher-systems/Reeve); builds are for x86_64 only.
+
 * Mon Nov 02 2026 Zypher Systems <zypher@zyphersystems.com> - 0.9.1-1
 - The health tile's memory figures no longer run into the temperature; every TUI clock shares one offset read at start.
 - apt installs, upgrades and removals say on their card when apt.conf empties the download cache, where an undo takes what it puts back from.

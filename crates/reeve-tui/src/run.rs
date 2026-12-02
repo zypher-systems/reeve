@@ -1857,7 +1857,7 @@ impl App {
                     t.with_timezone(&chrono::Local).format("%a %H:%M")
                 ),
                 (None, _) if self.cfg.updates.check => format!(
-                    "This is Reeve {running}. No check yet: reeved asks GitHub every 12 hours, and `reeve update --check` asks now."
+                    "This is Reeve {running}. No check yet: reeved asks codevault every 12 hours, and `reeve update --check` asks now."
                 ),
                 (None, _) => format!(
                     "This is Reeve {running}. Update checks are off ([updates] check = false); `reeve update --check` asks anyway."

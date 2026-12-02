@@ -17,7 +17,7 @@ it does, and it learns how your system behaves.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zypher-systems/reeve/main/install.sh | sh
+curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh
 ```
 
 This installs `/usr/local/bin/reeve` (using sudo for the copy) and the `reeved` user service, starts the
@@ -30,9 +30,9 @@ Packages:
 - **Fedora:** `sudo dnf install ./reeve-<version>-1.x86_64.rpm` from the release, or build from source with
   the release's `reeve.spec` (offline, from the release's source and vendored-crates tarballs, their
   checksums filled in): `spectool -g -R reeve.spec && rpmbuild -ba reeve.spec`.
-- **Debian / Ubuntu:** `sudo apt install ./reeve_<version>-1_amd64.deb` (or `_arm64.deb`) from the release.
+- **Debian / Ubuntu:** `sudo apt install ./reeve_<version>-1_amd64.deb` from the release.
 - **Arch / Omarchy:** the release's `PKGBUILD` (`reeve-bin`), or `packaging/arch/reeve` to build from source.
-- **Anything else:** the installer above; the binaries are static, so they run on any Linux.
+- **Anything else:** the installer above; the binaries are static, so they run on any Linux on x86_64. Releases after 0.9.1 have no aarch64 build; build from source there: `cargo install --git https://codevault.sh/zypher-systems/Reeve reeve-cli`.
 
 Every archive and package carries `third-party/`: the licenses of the crates built into Reeve.
 

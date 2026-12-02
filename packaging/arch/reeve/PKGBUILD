@@ -2,17 +2,17 @@
 #
 # Built from source, following the Arch Rust package guidelines.
 pkgname=reeve
-pkgver=0.9.1
+pkgver=0.9.2
 pkgrel=1
 pkgdesc="An operator agent that manages this computer, with receipts"
 arch=('x86_64' 'aarch64')
-url="https://github.com/zypher-systems/reeve"
+url="https://codevault.sh/zypher-systems/Reeve"
 license=('Apache-2.0')
 depends=('bash' 'sudo' 'util-linux' 'systemd' 'gcc-libs' 'glibc')
 makedepends=('cargo')
 optdepends=('libnotify: desktop notifications for findings'
             'snapper: snapshots around root changes')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 prepare() {

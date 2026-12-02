@@ -491,6 +491,9 @@ async fn fetch_checked(dir: &Path, to: Version, name: &str) -> Result<PathBuf, S
     let sig = fs::read_to_string(&sig).map_err(|e| e.to_string())?;
     update::signed_sums(&listed, &sig)?;
     println!("SHA256SUMS is signed with Reeve's release key");
+    if update::listed_sum(&String::from_utf8_lossy(&listed), name).is_none() {
+        return Err(update::no_build(to, name));
+    }
     update::download(&format!("{base}/{name}"), &file).await?;
     update::verify(&file, &String::from_utf8_lossy(&listed))?;
     println!("{name} matches the release's SHA256SUMS");
