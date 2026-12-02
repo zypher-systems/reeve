@@ -286,9 +286,10 @@ It's pattern matching, not a guarantee: a secret in a format Reeve doesn't recog
 ## The window (early)
 
 `reeve-gui` is Reeve in a desktop window, beside the TUI rather than in place of it: the same agent,
-approvals and receipts, made for the mouse. It is early: the board, the chat, approval cards and sudo's
-password dialog are there; each area opened in full, and Settings, come next (for now, connect a model
-with `/providers` in the TUI). Only one front end runs at a time, so a
+approvals and receipts, made for the mouse. The board, the chat, approval cards, sudo's password dialog,
+every area (undo from Activity, findings, orders, memory and skills, health, spend), Settings for
+connections, keys and models, and search are there; the order form and editing notes in place come
+next. Only one front end runs at a time, so a
 window opened while the TUI runs (or the other way round) says which one is open. It isn't packaged
 yet; from source it needs the webkit2gtk 4.1 development files (`webkit2gtk4.1-devel` on Fedora,
 `libwebkit2gtk-4.1-dev` on Debian and Ubuntu, `webkit2gtk-4.1` on Arch):

@@ -17,6 +17,7 @@ reeve-observer.workspace = true
 reeve-app.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+chrono.workspace = true
 tauri = { version = "2", features = [] }
 
 [build-dependencies]

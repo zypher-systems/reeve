@@ -48,6 +48,25 @@ pub enum Cmd {
     /// The sudo password, and whether to keep it a few minutes; `None`
     /// refuses.
     Password(Option<(String, bool)>),
+    /// A button in an area: `{"do": "undo", "seq": 12}` and the like (see
+    /// [`action`]).
+    Act(serde_json::Value),
+    /// Search everything (the TUI's ⌃K) for this.
+    Search(String),
+    /// Go to the search result at this index.
+    Pick(usize),
+}
+
+/// The event that carries search results.
+pub const SEARCH_EVENT: &str = "search";
+
+/// A search result as the window shows it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Found {
+    pub group: &'static str,
+    pub title: String,
+    pub detail: String,
+    pub place: String,
 }
 
 /// The decision a button names.
@@ -88,6 +107,7 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>) {
     view.sample(sampler.sample());
     let mut last_sample = Instant::now();
     let mut last: Option<state::State> = None;
+    let mut hits: Vec<reeve_app::overlay::Hit> = Vec::new();
     loop {
         while let Ok(msg) = ui_rx.try_recv() {
             app.receive(&mut view, msg);
@@ -115,6 +135,31 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>) {
         // Wait for the window, but not past the next message or sample.
         match cmds.recv_timeout(Duration::from_millis(50)) {
             Ok(Cmd::Hello) => last = None,
+            Ok(Cmd::Search(q)) => {
+                let panel = reeve_app::overlay::EverythingPanel {
+                    query: q,
+                    items: app.everything(&view),
+                    sel: 0,
+                };
+                hits = panel.matches().into_iter().take(14).collect();
+                let found: Vec<Found> = hits
+                    .iter()
+                    .map(|h| Found {
+                        group: h.group,
+                        title: h.title.clone(),
+                        detail: h.detail.clone(),
+                        place: h.place.clone(),
+                    })
+                    .collect();
+                let _ = handle.emit(SEARCH_EVENT, found);
+            }
+            Ok(Cmd::Pick(i)) => match hits.get(i).map(|h| h.action.clone()) {
+                Some(a) if app.pw_reply.is_none() => app.perform(&mut view, a),
+                Some(_) => {
+                    let _ = handle.emit(NOTICE_EVENT, "Answer sudo's password question first.");
+                }
+                None => {}
+            },
             Ok(cmd) => {
                 if let Err(why) = handle_cmd(&mut app, &mut view, cmd) {
                     let _ = handle.emit(NOTICE_EVENT, why);
@@ -135,6 +180,11 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<(), String> {
             // must be answered, not dropped.
             if app.pw_reply.is_some() {
                 return Err("Answer sudo's password question first.".into());
+            }
+            if id == "settings" {
+                view.overlays.clear();
+                app.command(view, "/providers");
+                return Ok(());
             }
             let screen = state::screen_for(&id).ok_or_else(|| format!("no such area: {id}"))?;
             app.go(view, screen);
@@ -159,6 +209,151 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<(), String> {
             }
             app.perform(view, Action::Password(answer));
         }
+        Cmd::Act(v) => act(app, view, &v)?,
+        // Answered in the loop, which keeps the results.
+        Cmd::Search(_) | Cmd::Pick(_) => {}
+    }
+    Ok(())
+}
+
+fn text(v: &serde_json::Value, key: &str) -> Result<String, String> {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("missing {key}"))
+}
+
+/// What a button in an area asks for, as the controller's action. Only
+/// these can be asked for; anything else is refused.
+pub fn action(v: &serde_json::Value) -> Result<Action, String> {
+    use crate::area::{finding_status_named, layer_named};
+    let what = text(v, "do")?;
+    let id = || text(v, "id");
+    let layer = || {
+        let l = text(v, "layer")?;
+        layer_named(&l).ok_or_else(|| format!("no such memory layer: {l}"))
+    };
+    let conn = || text(v, "connection");
+    Ok(match what.as_str() {
+        "undo" => Action::Undo(v.get("seq").and_then(|x| x.as_u64()).ok_or("missing seq")?),
+        "verify_receipts" => Action::VerifyReceipts,
+        "finding" => {
+            let st = text(v, "status")?;
+            Action::FindingStatus(
+                id()?,
+                finding_status_named(&st).ok_or_else(|| format!("no such status: {st}"))?,
+            )
+        }
+        "diagnose" => Action::Diagnose(id()?),
+        "use_fix" => Action::UseProposal(id()?),
+        "order_toggle" => Action::OrderToggle(
+            id()?,
+            v.get("on").and_then(|x| x.as_bool()).ok_or("missing on")?,
+        ),
+        "order_run" => Action::OrderRun(id()?),
+        "order_delete" => Action::OrderDelete(id()?),
+        "memory_accept" => Action::MemoryAccept(layer()?, id()?),
+        "memory_retire" => Action::MemoryRetire(layer()?, id()?),
+        "memory_delete" => Action::MemoryDelete(layer()?, id()?),
+        "skill_delete" => Action::SkillDelete(id()?),
+        "survey" => Action::Survey,
+        "reflect" => Action::Reflect,
+        "system_report" => Action::SystemReport(
+            v.get("days")
+                .and_then(|x| x.as_u64())
+                .and_then(|d| u32::try_from(d).ok())
+                .filter(|d| (1..=90).contains(d))
+                .ok_or("days must be 1 to 90")?,
+        ),
+        "export_spend" => Action::ExportSpend,
+        "open_report" => Action::OpenReport,
+        "install_daemon" => Action::InstallDaemon,
+        "use" => Action::Use(conn()?),
+        "verify" => Action::Verify(conn()?),
+        "save_key" => Action::SaveKey {
+            connection: conn()?,
+            secret: text(v, "secret")?,
+            then_use: v.get("then_use").and_then(|x| x.as_bool()).unwrap_or(false),
+        },
+        "forget_key" => Action::ForgetKey(conn()?),
+        "models" => Action::OpenModels(conn()?),
+        "choose_model" => Action::ChooseModel {
+            connection: conn()?,
+            model: text(v, "model")?,
+        },
+        "close" => Action::Close,
+        other => return Err(format!("the window can't ask for {other}")),
+    })
+}
+
+/// A button in an area. Most map straight to the controller's actions;
+/// a few need the window's own handling first.
+fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<(), String> {
+    let what = text(v, "do")?;
+    match what.as_str() {
+        // The spend panel reloads for a range when its area reopens.
+        "spend_range" => {
+            let r = text(v, "range")?;
+            let range =
+                crate::area::range_named(&r).ok_or_else(|| format!("no such range: {r}"))?;
+            if let Some(reeve_app::overlay::Overlay::Spend(p)) = view.overlays.first_mut() {
+                p.range = range;
+            }
+            app.open_tile(view, reeve_app::view::Tile::Spend);
+        }
+        "yolo" => app.toggle_yolo(view),
+        "add_connection" => {
+            // The TUI's own form checks it, so both front ends accept and
+            // refuse the same connections.
+            let kind = text(v, "kind")?;
+            let mut form = reeve_app::overlay::AddForm::new();
+            form.kind = reeve_app::overlay::KINDS
+                .iter()
+                .position(|(k, _)| *k == kind)
+                .ok_or_else(|| format!("no such kind: {kind}"))?;
+            form.name = text(v, "name")?;
+            form.base_url = text(v, "base_url").unwrap_or_default();
+            if form.base_url.trim().is_empty() {
+                form.base_url = reeve_app::overlay::template_url(&kind);
+            }
+            form.model = text(v, "model").unwrap_or_default();
+            match form.submit() {
+                a @ Action::AddConnection { .. } => app.perform(view, a),
+                _ => {
+                    return Err(form
+                        .error
+                        .unwrap_or_else(|| "that connection doesn't work".into()));
+                }
+            }
+            // The TUI asks for the key next in a panel of its own; the
+            // window has its own key field, so that panel goes.
+            if matches!(
+                view.overlays.last(),
+                Some(reeve_app::overlay::Overlay::Key(_))
+            ) {
+                view.overlays.pop();
+            }
+        }
+        _ => {
+            let a = action(v)?;
+            let in_settings = matches!(crate::area::of(view), Some(crate::area::Area::Settings(_)));
+            let closes_picker = matches!(a, Action::Close | Action::ChooseModel { .. });
+            app.perform(view, a);
+            // The TUI's setup flow ends in the chat; in the window, a change
+            // made in Settings stays in Settings (a chosen model closes the
+            // picker, nothing more).
+            if in_settings
+                && app.pw_reply.is_none()
+                && !matches!(crate::area::of(view), Some(crate::area::Area::Settings(_)))
+            {
+                view.overlays.clear();
+                app.command(view, "/providers");
+            }
+            if closes_picker {
+                view.overlays
+                    .retain(|o| !matches!(o, reeve_app::overlay::Overlay::Models(_)));
+            }
+        }
     }
     Ok(())
 }
@@ -177,6 +372,37 @@ fn blocked(why: String, handle: &AppHandle, cmds: &Receiver<Cmd>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_button_maps_to_its_action_and_nothing_else() {
+        use serde_json::json;
+        assert_eq!(
+            action(&json!({"do": "undo", "seq": 12})),
+            Ok(Action::Undo(12))
+        );
+        assert_eq!(
+            action(&json!({"do": "finding", "id": "f1", "status": "dismissed"})),
+            Ok(Action::FindingStatus(
+                "f1".into(),
+                reeve_core::findings::FindingStatus::Dismissed
+            ))
+        );
+        assert_eq!(
+            action(&json!({"do": "memory_retire", "layer": "runbooks", "id": "n1"})),
+            Ok(Action::MemoryRetire(
+                reeve_core::memory::Layer::Runbooks,
+                "n1".into()
+            ))
+        );
+        assert!(action(&json!({"do": "undo"})).is_err(), "no receipt named");
+        assert!(action(&json!({"do": "finding", "id": "f1", "status": "gone"})).is_err());
+        assert!(action(&json!({"do": "system_report", "days": 0})).is_err());
+        assert!(action(&json!({"do": "system_report", "days": 400})).is_err());
+        // The window can't reach actions it has no business with.
+        assert!(action(&json!({"do": "uninstall_daemon"})).is_err());
+        assert!(action(&json!({"do": "memory_edit", "layer": "facts", "id": "x"})).is_err());
+        assert!(action(&json!({})).is_err());
+    }
 
     #[test]
     fn each_button_names_its_decision() {

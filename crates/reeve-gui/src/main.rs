@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod area;
 mod bridge;
 mod state;
 
@@ -66,6 +67,24 @@ fn password(secret: Option<String>, remember: bool, cmds: tauri::State<'_, mpsc:
     let _ = cmds.send(Cmd::Password(secret.map(|s| (s, remember))));
 }
 
+/// A button in an area (see `bridge::action`).
+#[tauri::command]
+fn act(action: serde_json::Value, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Act(action));
+}
+
+/// Search everything; the results come back as a "search" event.
+#[tauri::command]
+fn search(query: String, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Search(query));
+}
+
+/// Go to a search result.
+#[tauri::command]
+fn pick(index: usize, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Pick(index));
+}
+
 /// Reeve's config and home, made private as `reeve` does.
 fn start() -> bridge::Start {
     let home = config::home_dir();
@@ -99,7 +118,10 @@ fn main() -> ExitCode {
             stop,
             new_session,
             answer,
-            password
+            password,
+            act,
+            search,
+            pick
         ])
         .setup(move |app| {
             bridge::spawn(start(), app.handle().clone(), rx);

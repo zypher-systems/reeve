@@ -1,0 +1,583 @@
+// Reeve's window: each area opened in full, and Settings. Uses the helpers
+// in app.js (el, svg, icon, call, open, markdown, diffView, tierPill, usd…).
+// What the person has chosen on a page (the selected row, a filter, a tab)
+// lives in `ui` so a redraw keeps it.
+"use strict";
+
+const ui = {
+  activity: { sel: null, filter: "all", q: "" },
+  findings: { sel: null, filter: "live", q: "" },
+  memory: { tab: "facts", sel: null },
+  orders: {},
+  settings: { keyFor: null, q: "" },
+};
+
+const act = (what) => call("act", { action: what });
+
+// ── shared pieces ─────────────────────────────────────────────────────────
+
+// The controller's notes name the TUI's keys here and there; the window
+// says where the button is instead.
+const TUI_HINTS = [[/ · u undoes it$/, " · undo it from Activity"], [/\(\/observer\)/g, "(Start reeved)"]];
+function noteLine(n) {
+  if (!n) return null;
+  let text = n.text;
+  for (const [re, to] of TUI_HINTS) text = text.replace(re, to);
+  return el("div", { class: "area-note " + (n.ok ? "ok" : "err") }, text);
+}
+
+function head(title, sub, ...right) {
+  return el(
+    "div",
+    { class: "area-head" },
+    el("div", {}, el("h1", {}, title), sub ? el("p", { class: "area-sub" }, sub) : null),
+    el("div", { class: "area-tools" }, ...right),
+  );
+}
+
+function segmented(options, current, onpick) {
+  return el(
+    "div",
+    { class: "seg", role: "tablist" },
+    options.map(([value, text]) =>
+      el("button", { type: "button", role: "tab", class: "seg-btn", "aria-selected": value === current ? "true" : "false", onclick: () => onpick(value) }, text),
+    ),
+  );
+}
+
+function filterBox(placeholder, value, oninput, keep) {
+  const box = el("input", { type: "search", class: "filter", placeholder, value, "data-keep": keep, "aria-label": placeholder });
+  box.addEventListener("input", () => oninput(box.value));
+  return box;
+}
+
+function empty(title, text, ...buttons) {
+  return el("div", { class: "area-empty" }, el("h2", {}, title), el("p", {}, text), buttons.length ? el("div", { class: "row" }, ...buttons) : null);
+}
+
+function button(text, cls, onclick, attrs) {
+  return el("button", Object.assign({ type: "button", class: "btn " + cls, onclick }, attrs || {}), text);
+}
+
+// A right-click menu. `items` is [[label, fn, danger?] | null (separator)].
+function contextMenu(ev, items) {
+  ev.preventDefault();
+  closeContextMenu();
+  const m = el("div", { class: "ctx", role: "menu", id: "ctx-menu" });
+  // `false` is left out; `null` is a separator (never first, last or doubled).
+  const kept = items.filter((it) => it !== false && it !== undefined)
+    .filter((it, i, all) => it !== null || (i > 0 && i < all.length - 1 && all[i - 1] !== null));
+  for (const it of kept) {
+    if (!it) { m.append(el("div", { class: "ctx-sep" })); continue; }
+    const [text, fn, danger] = it;
+    m.append(el("button", { type: "button", class: "ctx-item" + (danger ? " danger" : ""), role: "menuitem", onclick: () => { closeContextMenu(); fn(); } }, text));
+  }
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(ev.clientX, window.innerWidth - r.width - 8) + "px";
+  m.style.top = Math.min(ev.clientY, window.innerHeight - r.height - 8) + "px";
+}
+function closeContextMenu() { const m = $("ctx-menu"); if (m) m.remove(); }
+document.addEventListener("click", closeContextMenu);
+document.addEventListener("scroll", closeContextMenu, true);
+
+// Ask before something that can't be taken back. Resolves true on yes.
+function confirmBox(title, text, okText, danger) {
+  return new Promise((resolve) => {
+    const m = $("confirm-modal");
+    $("confirm-title").textContent = title;
+    $("confirm-text").textContent = text;
+    const ok = $("confirm-ok");
+    ok.textContent = okText;
+    ok.className = "btn " + (danger ? "btn-danger" : "btn-primary");
+    const done = (v) => { m.hidden = true; ok.onclick = null; $("confirm-cancel").onclick = null; resolve(v); };
+    ok.onclick = () => done(true);
+    $("confirm-cancel").onclick = () => done(false);
+    m.hidden = false;
+    ok.focus();
+  });
+}
+
+// Put a question in the composer, ready to edit and send.
+function prefill(text) {
+  const box = $("input");
+  box.value = text;
+  autosize();
+  box.focus();
+  box.setSelectionRange(text.length, text.length);
+}
+function askReeve(text) {
+  if (!state.ready) { toast("Reeve isn't connected to a model yet: open Settings."); return; }
+  if (state.busy) { toast("Reeve is still working on the last message."); return; }
+  call("send", { text });
+}
+
+const sevPill = (sev) => el("span", { class: "pill sev sev-" + sev }, sev);
+
+// A list with a detail pane, the divider between them draggable.
+function twoPane(listNode, detailNode, key) {
+  const left = el("div", { class: "pane-list" }, listNode);
+  const right = el("div", { class: "pane-detail" }, detailNode);
+  const grip = el("div", { class: "pane-grip", role: "separator", "aria-orientation": "vertical", title: "Drag to resize" });
+  const wrap = el("div", { class: "panes" }, left, grip, right);
+  const saved = paneWidths[key];
+  if (saved) left.style.width = saved + "px";
+  grip.addEventListener("mousedown", (ev) => {
+    ev.preventDefault();
+    const startX = ev.clientX, startW = left.getBoundingClientRect().width;
+    const move = (e) => {
+      const w = Math.max(260, Math.min(startW + e.clientX - startX, wrap.clientWidth - 320));
+      left.style.width = w + "px";
+      paneWidths[key] = w;
+    };
+    const up = () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+  });
+  return wrap;
+}
+const paneWidths = {};
+
+// ── needs you ─────────────────────────────────────────────────────────────
+
+function drawNeeds(s, a) {
+  const items = [];
+  if (s.approval) {
+    items.push(el("div", { class: "card card-warn" },
+      el("div", { class: "card-head" }, tierPill(s.approval.tier, s.approval.tier_means), el("strong", {}, "Reeve is asking"), el("span", { class: "mono grow" }, s.approval.summary)),
+      el("div", { class: "row" }, button("Answer in the chat", "btn-primary", () => open("chat")))));
+  }
+  if (a.reboot) {
+    items.push(el("div", { class: "card" },
+      el("div", { class: "card-head" }, el("strong", {}, `Kernel ${a.reboot} is installed`), el("span", { class: "muted" }, "the machine still runs the old one")),
+      el("p", { class: "muted" }, "Reboot when it suits you; Reeve won't do it for you.")));
+  }
+  for (const f of a.fixes) {
+    items.push(el("div", { class: "card" },
+      el("div", { class: "card-head" }, sevPill(f.severity), el("strong", { class: "grow" }, f.title), el("span", { class: "muted small" }, `drafted ${f.drafted} by ${f.model}${f.usd !== null ? " · " + usd(f.usd) : ""}`)),
+      f.detail ? el("p", { class: "muted" }, f.detail) : null,
+      el("details", { class: "plan", open: a.fixes.length === 1 }, el("summary", {}, "The drafted plan"), markdown(f.plan)),
+      el("div", { class: "row" },
+        button("Use this fix", "btn-primary", () => act({ do: "use_fix", id: f.id }), { title: "Reeve re-checks the machine, then carries out the plan step by step; you approve each change" }),
+        button("Ask Reeve about it", "btn-secondary", () => act({ do: "diagnose", id: f.id })),
+        el("span", { class: "fill" }),
+        button("Dismiss", "btn-ghost", () => act({ do: "finding", id: f.id, status: "dismissed" })))));
+  }
+  return el("div", { class: "area" },
+    head("Needs you", "Approvals waiting, and fixes the drafter wrote while you were away."),
+    items.length ? el("div", { class: "stack" }, items) : empty("Nothing needs you", s.observer_alive ? "reeved is watching; drafted fixes appear here." : "Start reeved to have fixes drafted while you're away."));
+}
+
+// ── activity (receipts) ───────────────────────────────────────────────────
+
+function receiptDetail(r) {
+  if (!r) return empty("Pick a receipt", "Every action Reeve takes gets one, chained so none can be quietly removed.");
+  return el("div", { class: "detail" },
+    el("div", { class: "detail-head" }, el("span", { class: "mono muted" }, `#${r.seq}`), tierPill(r.tier), el("h2", { class: "mono" }, r.tool)),
+    el("div", { class: "mono detail-target" }, r.target || "—"),
+    el("div", { class: "kv kv-wide" },
+      el("span", {}, "When"), el("span", {}, r.at),
+      el("span", {}, "Result"), el("span", { class: (STATUS[r.status] || ["", ""])[1] }, (STATUS[r.status] || [r.status])[0]),
+      el("span", {}, "Approved"), el("span", {}, r.approved_by || "—"),
+      r.why ? el("span", {}, "Why") : null, r.why ? el("span", {}, r.why) : null,
+      el("span", {}, "Snapshot"), el("span", {}, r.snapshot ? "taken before and after" : "none"),
+      r.undoes !== null ? el("span", {}, "Undoes") : null, r.undoes !== null ? el("button", { type: "button", class: "link", onclick: () => { ui.activity.sel = r.undoes; redraw(); } }, `#${r.undoes}`) : null,
+      el("span", {}, "Session"), el("span", { class: "mono small" }, r.session)),
+    r.summary ? el("pre", { class: "tool-result" }, r.summary) : null,
+    el("div", { class: "row" },
+      r.undoable ? button("Undo", "btn-primary", () => undoReceipt(r)) : r.undone ? el("span", { class: "pill pill-undo" }, "undone") : el("span", { class: "muted small" }, "Nothing to undo"),
+      button("Ask Reeve about this", "btn-secondary", () => askReeve(`Tell me about receipt #${r.seq} (${r.tool} ${r.target}): what it did, and whether anything about it needs my attention.`))));
+}
+
+async function undoReceipt(r) {
+  const ok = await confirmBox(`Undo #${r.seq}?`, `${r.tool} ${r.target}\n\nReeve puts back what it changed, with a receipt of its own. Root changes may ask for your password.`, "Undo", false);
+  if (ok) act({ do: "undo", seq: r.seq });
+}
+
+function drawActivity(s, a) {
+  const st = ui.activity;
+  const q = st.q.toLowerCase();
+  const shown = a.receipts.filter((r) =>
+    (st.filter === "all" || (st.filter === "undoable" && r.undoable) || (st.filter === "changes" && r.tier !== "T0") || (st.filter === "failed" && r.status !== "ok"))
+    && (!q || `${r.seq} ${r.tool} ${r.target} ${r.summary}`.toLowerCase().includes(q)));
+  if (st.sel === null && shown.length) st.sel = shown[0].seq;
+  const sel = a.receipts.find((r) => r.seq === st.sel) || null;
+  const list = shown.length
+    ? el("ul", { class: "list" }, shown.map((r) => el("li", {},
+        el("button", {
+          type: "button", class: "list-row", "aria-current": r.seq === st.sel ? "true" : null,
+          onclick: () => { st.sel = r.seq; redraw(); },
+          oncontextmenu: (ev) => contextMenu(ev, [
+            r.undoable && ["Undo", () => undoReceipt(r)],
+            ["Ask Reeve about this", () => askReeve(`Tell me about receipt #${r.seq} (${r.tool} ${r.target}).`)],
+            ["Copy the target", () => navigator.clipboard.writeText(r.target)],
+          ]),
+        },
+        el("span", { class: "mono muted small" }, `#${r.seq}`), tierPill(r.tier),
+        el("span", { class: "grow" }, el("span", { class: "mono" }, r.tool), " ", el("span", { class: "mono muted" }, r.target)),
+        r.undone ? el("span", { class: "badge" }, "undone") : r.undoable ? el("span", { class: "badge badge-undo" }, "undo") : null,
+        el("span", { class: "small " + (STATUS[r.status] || ["", "muted"])[1] }, r.status === "ok" ? "" : (STATUS[r.status] || [r.status])[0]),
+        el("span", { class: "muted small" }, r.at)))))
+    : el("div", { class: "pad muted" }, a.receipts.length ? "Nothing matches." : "Nothing done yet.");
+  return el("div", { class: "area area-fill" },
+    head("Activity", "Every receipt: what Reeve did, and which of it can be undone.",
+      filterBox("Filter receipts", st.q, (v) => { st.q = v; redraw(); }, "activity-q"),
+      segmented([["all", "All"], ["changes", "Changes"], ["undoable", "Undoable"], ["failed", "Failed"]], st.filter, (v) => { st.filter = v; redraw(); }),
+      button("Check the chain", "btn-secondary", () => act({ do: "verify_receipts" }), { title: "Re-hash every receipt and check none is missing or altered" })),
+    noteLine(a.note),
+    twoPane(list, receiptDetail(sel), "activity"));
+}
+
+// ── findings ──────────────────────────────────────────────────────────────
+
+function findingDetail(f) {
+  if (!f) return empty("Pick a finding", "What reeved noticed on this machine.");
+  return el("div", { class: "detail" },
+    el("div", { class: "detail-head" }, sevPill(f.severity), el("h2", {}, f.title)),
+    el("div", { class: "muted small" }, `${f.status}${f.live ? " · still happening" : ""} · seen ${f.count}× · first ${f.first_seen} · last ${f.last_seen}`),
+    f.detail ? el("p", {}, f.detail) : null,
+    f.evidence.length ? el("details", { class: "plan", open: true }, el("summary", {}, "Evidence from the logs"), el("pre", { class: "tool-result" }, f.evidence.join("\n"))) : null,
+    f.plan ? el("details", { class: "plan" }, el("summary", {}, "The drafted fix"), markdown(f.plan)) : null,
+    el("div", { class: "row" },
+      f.plan ? button("Use the drafted fix", "btn-primary", () => act({ do: "use_fix", id: f.id })) : null,
+      button("Ask Reeve to look into it", f.plan ? "btn-secondary" : "btn-primary", () => act({ do: "diagnose", id: f.id }), { title: "Reeve investigates first and changes nothing until you approve" }),
+      el("span", { class: "fill" }),
+      f.status === "open" ? button("Acknowledge", "btn-ghost", () => act({ do: "finding", id: f.id, status: "acknowledged" })) : null,
+      f.status !== "dismissed" ? button("Dismiss", "btn-ghost", () => act({ do: "finding", id: f.id, status: "dismissed" })) : null,
+      f.status !== "open" ? button("Reopen", "btn-ghost", () => act({ do: "finding", id: f.id, status: "open" })) : null));
+}
+
+function drawFindings(s, a) {
+  const st = ui.findings;
+  const q = st.q.toLowerCase();
+  const shown = a.items.filter((f) =>
+    (st.filter === "all" || (st.filter === "live" && f.live && (f.status === "open" || f.status === "acknowledged")) || f.status === st.filter)
+    && (!q || `${f.title} ${f.detail}`.toLowerCase().includes(q)));
+  if (!shown.some((f) => f.id === st.sel)) st.sel = shown.length ? shown[0].id : null;
+  const sel = a.items.find((f) => f.id === st.sel) || null;
+  const list = shown.length
+    ? el("ul", { class: "list" }, shown.map((f) => el("li", {},
+        el("button", {
+          type: "button", class: "list-row", "aria-current": f.id === st.sel ? "true" : null,
+          onclick: () => { st.sel = f.id; redraw(); },
+          oncontextmenu: (ev) => contextMenu(ev, [
+            ["Ask Reeve to look into it", () => act({ do: "diagnose", id: f.id })],
+            !!f.plan && ["Use the drafted fix", () => act({ do: "use_fix", id: f.id })],
+            null,
+            f.status === "open" && ["Acknowledge", () => act({ do: "finding", id: f.id, status: "acknowledged" })],
+            f.status !== "dismissed" && ["Dismiss", () => act({ do: "finding", id: f.id, status: "dismissed" })],
+            f.status !== "open" && ["Reopen", () => act({ do: "finding", id: f.id, status: "open" })],
+          ]),
+        },
+        el("span", { class: "dot-sm " + SEV[f.severity] }),
+        el("span", { class: "grow" }, f.title),
+        f.plan ? el("span", { class: "badge badge-new" }, "fix ready") : null,
+        f.count > 1 ? el("span", { class: "muted small" }, `×${f.count}`) : null,
+        el("span", { class: "muted small" }, f.last_seen)))))
+    : el("div", { class: "pad muted" }, a.items.length ? "Nothing matches." : "Nothing found yet.");
+  return el("div", { class: "area area-fill" },
+    head("Findings", s.observer_alive ? "What reeved noticed, worst first." : "What reeved noticed. reeved isn't running, so nothing new is being noticed.",
+      filterBox("Filter findings", st.q, (v) => { st.q = v; redraw(); }, "findings-q"),
+      segmented([["live", "Live"], ["acknowledged", "Acknowledged"], ["dismissed", "Dismissed"], ["resolved", "Resolved"], ["all", "All"]], st.filter, (v) => { st.filter = v; redraw(); }),
+      !s.observer_alive ? button("Start reeved", "btn-secondary", () => act({ do: "install_daemon" })) : null),
+    twoPane(list, findingDetail(sel), "findings"));
+}
+
+// ── standing orders ───────────────────────────────────────────────────────
+
+function toggle(on, onchange, labelText) {
+  const input = el("input", { type: "checkbox", role: "switch", "aria-label": labelText });
+  input.checked = on;
+  input.addEventListener("change", () => onchange(input.checked));
+  return el("label", { class: "switch", title: labelText }, input, el("span", { class: "switch-track" }));
+}
+
+function drawOrders(s, a) {
+  const cards = a.items.map((o) => el("div", { class: "card" + (o.enabled ? "" : " card-off") },
+    el("div", { class: "card-head" },
+      toggle(o.enabled, (on) => act({ do: "order_toggle", id: o.id, on }), o.enabled ? "On: click to turn off" : "Off: click to turn on"),
+      el("strong", { class: "grow" }, o.name),
+      o.last_run ? el("span", { class: "muted small" }, `last ran ${o.last_run}`) : el("span", { class: "muted small" }, "hasn't run yet")),
+    el("ul", { class: "describe" }, o.describe.map((line) => el("li", {}, line))),
+    o.runs.length ? el("details", { class: "plan" }, el("summary", {}, "Recent runs"),
+      el("ul", { class: "runs" }, o.runs.map(([at, status, summary]) => el("li", {}, el("span", { class: "muted small" }, at), el("span", { class: "badge" }, status), el("span", {}, summary))))) : null,
+    el("div", { class: "row" },
+      button("Run now", "btn-secondary", () => act({ do: "order_run", id: o.id }), { title: "Ask reeved to run it within 10 seconds" }),
+      button("Change it", "btn-ghost", () => prefill(`Change my standing order "${o.name}" (${o.id}) so that `)),
+      el("span", { class: "fill" }),
+      button("Delete", "btn-ghost-danger", async () => {
+        if (await confirmBox(`Delete "${o.name}"?`, "Its file is removed, with a receipt, so `reeve undo` can bring it back.", "Delete", true)) act({ do: "order_delete", id: o.id });
+      }))));
+  return el("div", { class: "area" },
+    head("Standing orders", "Jobs Reeve does on its own: on a schedule, or when reeved notices something. They never do anything destructive.",
+      button("New order", "btn-primary", () => prefill("Make a standing order that "), { title: "Describe it to Reeve, who writes it and asks you before saving" })),
+    noteLine(a.note),
+    a.bad.length ? el("div", { class: "area-note err" }, a.bad.map(([file, why]) => el("div", {}, `${file}: ${why}`))) : null,
+    cards.length ? el("div", { class: "stack" }, cards) : empty("No standing orders yet", "Tell Reeve what to do and how often, such as \"every morning, check for failed services and tell me\".", button("New order", "btn-primary", () => prefill("Make a standing order that "))),
+    !s.observer_alive && a.items.length ? el("div", { class: "area-note err" }, "reeved isn't running, so orders won't run on their own.", " ", button("Start reeved", "btn-secondary btn-sm", () => act({ do: "install_daemon" }))) : null);
+}
+
+// ── memory and skills ─────────────────────────────────────────────────────
+
+const LAYERS = [["facts", "Facts"], ["runbooks", "Runbooks"], ["preferences", "Preferences"], ["baselines", "Baselines"], ["skills", "Skills"]];
+
+function drawMemory(s, a) {
+  const st = ui.memory;
+  let body;
+  if (st.tab === "skills") {
+    body = a.skills.length
+      ? el("div", { class: "stack" }, a.skills.map((k) => el("div", { class: "card" },
+          el("div", { class: "card-head" }, el("strong", { class: "mono" }, "/" + k.id), el("span", { class: "grow muted" }, k.description)),
+          el("details", { class: "plan" }, el("summary", {}, "What it says"), markdown(k.body)),
+          el("div", { class: "row" },
+            button("Run it", "btn-secondary", () => prefill("/" + k.id + " ")),
+            el("span", { class: "fill" }),
+            button("Delete", "btn-ghost-danger", async () => { if (await confirmBox(`Delete the skill /${k.id}?`, "It's removed with a receipt, so it can be undone.", "Delete", true)) act({ do: "skill_delete", id: k.id }); })))))
+      : empty("No skills", "A skill is a how-to Reeve follows when you ask, by /name or when a request fits.");
+    if (a.skill_errors.length) body = el("div", {}, el("div", { class: "area-note err" }, a.skill_errors.map(([f, w]) => el("div", {}, `${f}: ${w}`))), body);
+  } else {
+    const layer = a.layers.find((l) => l.layer === st.tab) || { notes: [] };
+    body = layer.notes.length
+      ? el("div", { class: "stack" }, layer.notes.map((n) => el("div", { class: "card" + (n.status === "retired" ? " card-off" : "") },
+          el("div", { class: "card-head" },
+            el("strong", { class: "grow" }, n.title),
+            n.status !== "active" ? el("span", { class: "badge " + (n.status === "retired" ? "" : "badge-new") }, n.status) : null,
+            el("span", { class: "muted small" }, `${n.source} · ${n.observed}`)),
+          el("details", { class: "plan" }, el("summary", {}, "What Reeve knows"), markdown(n.body)),
+          n.tags.length ? el("div", { class: "tags" }, n.tags.map((t) => el("span", { class: "badge" }, t))) : null,
+          el("div", { class: "row" },
+            n.status === "new" || n.status === "pending" ? button("Keep it", "btn-primary", () => act({ do: "memory_accept", layer: st.tab, id: n.id }), { title: "Put it in effect: Reeve uses it from now on" }) : null,
+            button(n.status === "retired" ? "Restore" : "Retire", "btn-ghost", () => act({ do: "memory_retire", layer: st.tab, id: n.id })),
+            el("span", { class: "fill" }),
+            button("Delete", "btn-ghost-danger", async () => { if (await confirmBox(`Delete "${n.title}"?`, "Its file is removed for good.", "Delete", true)) act({ do: "memory_delete", layer: st.tab, id: n.id }); })))))
+      : empty("Nothing here yet", st.tab === "facts" ? "Run a survey and Reeve learns how this machine is set up." : "Reeve adds notes as it learns; new ones wait for your yes.");
+  }
+  const counts = Object.fromEntries(a.layers.map((l) => [l.layer, l.notes.length]));
+  counts.skills = a.skills.length;
+  return el("div", { class: "area" },
+    head("Memory", "What Reeve knows about this machine and how you like things done.",
+      st.tab === "skills"
+        ? button("New skill", "btn-primary", () => prefill("Save a skill that "))
+        : button("Survey the machine", "btn-secondary", () => act({ do: "survey" }), { title: "Read-only: Reeve looks around and updates its facts" }),
+      button("Reflect on this session", "btn-ghost", () => act({ do: "reflect" }), { title: "One model call: Reeve proposes what it learned, for your yes" })),
+    segmented(LAYERS.map(([id, text]) => [id, `${text} ${counts[id] || 0}`]), st.tab, (v) => { st.tab = v; redraw(); }),
+    noteLine(a.note),
+    body);
+}
+
+// ── health and what changed ───────────────────────────────────────────────
+
+function line(points, max) {
+  const w = 600, h = 120;
+  const g = svg("svg", { class: "chart", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
+  const step = w / Math.max(points.length - 1, 1);
+  let d = "", pen = false;
+  points.forEach((p, i) => {
+    if (p === null) { pen = false; return; }
+    const y = h - 4 - (Math.min(max, Math.max(0, p)) / max) * (h - 8);
+    d += `${pen ? "L" : "M"}${(i * step).toFixed(1)},${y.toFixed(1)}`;
+    pen = true;
+  });
+  g.append(svg("path", { class: "line", d }));
+  return g;
+}
+
+function listBlock(title, items, fmt) {
+  if (!items.length) return null;
+  return el("div", { class: "card" }, el("div", { class: "card-head" }, el("strong", {}, title), el("span", { class: "muted small" }, String(items.length))),
+    el("ul", { class: "plain-list mono" }, items.slice(0, 60).map((x) => el("li", {}, fmt ? fmt(x) : x))), items.length > 60 ? el("div", { class: "muted small" }, `and ${items.length - 60} more`) : null);
+}
+
+function drawSystem(s, a) {
+  const r = a.report;
+  const title = a.changed ? "What changed" : "Health";
+  const days = segmented([[1, "Day"], [7, "Week"], [30, "Month"]], a.days, (d) => act({ do: "system_report", days: d }));
+  let body;
+  if (a.loading || !r) {
+    body = el("div", { class: "working" }, el("span", { class: "spinner" }), el("span", {}, "Gathering…"));
+  } else if (a.changed) {
+    body = el("div", { class: "stack" },
+      r.reboot_for ? el("div", { class: "card card-warn" }, el("strong", {}, `Kernel ${r.reboot_for} is installed: reboot to use it.`)) : null,
+      listBlock("Installed", r.installed), listBlock("Upgraded", r.upgraded), listBlock("Removed", r.removed),
+      listBlock(`Changed in /etc (${r.etc_total})`, r.etc, ([path, at, seq]) => [path, " ", el("span", { class: "muted" }, at), seq !== null ? el("span", { class: "badge badge-new" }, `Reeve #${seq}`) : null]),
+      listBlock("Services enabled", r.units_enabled), listBlock("Services disabled", r.units_disabled),
+      !(r.installed.length || r.upgraded.length || r.removed.length || r.etc.length || r.units_enabled.length || r.units_disabled.length) ? empty("Nothing changed", "No packages, /etc files or services changed in this window.") : null);
+  } else if (!r.coverage) {
+    body = el("div", { class: "stack" },
+      r.headlines.length ? el("div", { class: "card" }, el("ul", { class: "tile-rows" }, r.headlines.map(([tone, t]) => el("li", {}, el("span", { class: "dot-sm " + tone }), el("span", {}, t))))) : null,
+      empty("No history yet", "reeved records how the machine runs, a sample a minute. With it running, this fills in; the board's Health tile shows what's happening now.",
+        s.observer_alive ? null : button("Start reeved", "btn-primary", () => act({ do: "install_daemon" }))));
+  } else {
+    body = el("div", { class: "stack" },
+      r.headlines.length ? el("div", { class: "card" }, el("ul", { class: "tile-rows" }, r.headlines.map(([tone, t]) => el("li", {}, el("span", { class: "dot-sm " + tone }), el("span", {}, t))))) : null,
+      el("div", { class: "grid2" },
+        el("div", { class: "card" }, el("div", { class: "card-head" }, el("strong", {}, "CPU %")), line(r.cpu, 100)),
+        el("div", { class: "card" }, el("div", { class: "card-head" }, el("strong", {}, "Memory %")), line(r.mem, 100))),
+      el("div", { class: "card" }, el("table", { class: "table" },
+        el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Low"), el("th", {}, "Average"), el("th", {}, "Peak"))),
+        el("tbody", {}, r.stats.map(([what, lo, avg, hi]) => el("tr", {}, el("td", {}, what), el("td", {}, lo.toFixed(1)), el("td", {}, avg.toFixed(1)), el("td", {}, hi.toFixed(1))))))),
+      el("div", { class: "muted small" }, `reeved covered ${Math.round(r.coverage * 100)}% of this window · ${r.receipts} receipts by Reeve`));
+  }
+  return el("div", { class: "area" },
+    head(title, a.changed ? "Packages, /etc and services, and which of it Reeve did." : "How the machine has been running.", days,
+      button("Open the full report", "btn-ghost", () => act({ do: "open_report" }), { title: "The state of the machine for the last 7 days, in your browser" })),
+    body);
+}
+
+// ── spend ─────────────────────────────────────────────────────────────────
+
+function drawSpend(s, a) {
+  const { session: sessionCap, daily: dayCap, monthly: monthCap, drafter: drafterCap } = a.caps;
+  const capFor = { day: dayCap, week: 0, month: monthCap }[a.range];
+  return el("div", { class: "area" },
+    head("Spend", "What Reeve's model calls cost, by role and model.",
+      segmented([["day", "Today"], ["week", "7 days"], ["month", "This month"]], a.range, (v) => act({ do: "spend_range", range: v })),
+      button("Export CSV", "btn-ghost", () => act({ do: "export_spend" }))),
+    noteLine(a.note),
+    el("div", { class: "card" },
+      el("div", { class: "tile-big" }, usd(a.total), capFor ? el("span", { class: "unit" }, `of ${usd(capFor)}`) : null),
+      capFor ? meter(a.total, capFor) : null,
+      el("div", { class: "muted small" }, [sessionCap ? `Session cap ${usd(sessionCap)}` : "No session cap", dayCap ? `daily ${usd(dayCap)}` : "no daily cap", monthCap ? `monthly ${usd(monthCap)}` : "no monthly cap", drafterCap ? `drafter ${usd(drafterCap)}/day` : null].filter(Boolean).join(" · ") + ". Caps stop work; they're set in ~/.reeve/config.toml.")),
+    a.lines.length
+      ? el("div", { class: "card" }, el("table", { class: "table" },
+          el("thead", {}, el("tr", {}, el("th", {}, "Role"), el("th", {}, "Model"), el("th", {}, "Calls"), el("th", {}, "Cost"))),
+          el("tbody", {}, a.lines.map(([role, model, calls, cost]) => el("tr", {}, el("td", {}, role), el("td", { class: "mono" }, model), el("td", {}, String(calls)), el("td", { class: "mono" }, usd(cost)))))))
+      : empty("Nothing spent", "No model calls in this range."));
+}
+
+// ── settings ──────────────────────────────────────────────────────────────
+
+function keyForm(c) {
+  const input = el("input", { type: "password", class: "field-input", placeholder: `API key for ${c.name}`, "data-keep": "key-" + c.name, autocomplete: "off", spellcheck: "false" });
+  const save = () => {
+    if (!input.value.trim()) return;
+    act({ do: "save_key", connection: c.name, secret: input.value.trim(), then_use: false });
+    input.value = "";
+    ui.settings.keyFor = null;
+  };
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") save(); });
+  setTimeout(() => input.focus(), 0);
+  return el("div", { class: "row" }, input, button("Save key", "btn-primary", save), button("Cancel", "btn-ghost", () => { ui.settings.keyFor = null; redraw(); }),
+    el("span", { class: "muted small" }, "Stored in ~/.reeve/keys, readable only by you."));
+}
+
+function modelPicker(m) {
+  const st = ui.settings;
+  const q = st.q.toLowerCase();
+  const list = m.list.filter(([id, name]) => !q || id.toLowerCase().includes(q) || (name || "").toLowerCase().includes(q)).slice(0, 200);
+  const price = (v) => (v === null || v === undefined ? "—" : "$" + (v < 1 ? v.toFixed(2) : v.toFixed(v < 10 ? 2 : 0)));
+  return el("div", { class: "card picker" },
+    el("div", { class: "card-head" }, el("strong", {}, `Models on ${m.connection}`), m.current ? el("span", { class: "muted small" }, `now: ${m.current}`) : null, el("span", { class: "fill" }), button("Close", "btn-ghost btn-sm", () => act({ do: "close" }))),
+    el("div", { class: "row" }, filterBox("Search models, or type an id", st.q, (v) => { st.q = v; redraw(); }, "model-q"),
+      q && !m.list.some(([id]) => id.toLowerCase() === q) ? button(`Use "${st.q}"`, "btn-secondary", () => act({ do: "choose_model", connection: m.connection, model: st.q.trim() })) : null),
+    m.loading ? el("div", { class: "working" }, el("span", { class: "spinner" }), el("span", {}, "Asking for the list…")) : null,
+    m.error ? el("div", { class: "area-note err" }, m.error) : null,
+    el("div", { class: "picker-list" }, el("table", { class: "table" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Model"), el("th", {}, "In $/M"), el("th", {}, "Out $/M"), el("th", {}, "Context"))),
+      el("tbody", {}, list.map(([id, name, inp, out, ctx]) => el("tr", { class: "pick" + (id === m.current ? " current" : ""), onclick: () => act({ do: "choose_model", connection: m.connection, model: id }), title: "Use this model" },
+        el("td", {}, el("div", { class: "mono" }, id), name && name !== id ? el("div", { class: "muted small" }, name) : null),
+        el("td", { class: "mono" }, price(inp)), el("td", { class: "mono" }, price(out)), el("td", { class: "mono" }, ctx ? Math.round(ctx / 1000) + "k" : "—")))))));
+}
+
+function addForm(kinds) {
+  const name = el("input", { class: "field-input", placeholder: "name, e.g. work-openai", "data-keep": "add-name" });
+  const kind = el("select", { class: "field-input", "data-keep": "add-kind" }, kinds.map(([k, text]) => el("option", { value: k }, text)));
+  const url = el("input", { class: "field-input", placeholder: "base URL (blank: the kind's usual one)", "data-keep": "add-url" });
+  const model = el("input", { class: "field-input", placeholder: "default model (optional)", "data-keep": "add-model" });
+  return el("div", { class: "card" },
+    el("div", { class: "card-head" }, el("strong", {}, "Add a connection")),
+    el("div", { class: "form-grid" },
+      el("label", {}, "Name", name), el("label", {}, "Kind", kind), el("label", {}, "Base URL", url), el("label", {}, "Model", model)),
+    el("div", { class: "row" }, button("Add", "btn-primary", () => {
+      act({ do: "add_connection", name: name.value, kind: kind.value, base_url: url.value, model: model.value });
+      name.value = ""; url.value = ""; model.value = "";
+    }), el("span", { class: "muted small" }, "Then set its key and pick a model.")));
+}
+
+function drawSettings(s, a) {
+  const st = ui.settings;
+  const conns = a.connections.map((c) => el("div", { class: "card" + (c.active ? " card-active" : "") },
+    el("div", { class: "card-head" },
+      el("strong", {}, c.name),
+      c.active ? el("span", { class: "pill tier-t1" }, "in use") : null,
+      el("span", { class: "muted small" }, c.kind),
+      el("span", { class: "fill" }),
+      c.status ? el("span", { class: "small " + (c.status.ok ? "good" : "bad") }, c.status.text) : null),
+    el("div", { class: "kv kv-wide" },
+      el("span", {}, "Address"), el("span", { class: "mono" }, c.base_url),
+      el("span", {}, "Key"), el("span", {}, c.key || (c.kind === "local" ? "none needed" : "not set")),
+      el("span", {}, "Model"), el("span", { class: "mono" }, c.model || "—")),
+    st.keyFor === c.name ? keyForm(c) : el("div", { class: "row" },
+      !c.active ? button("Use it", "btn-primary", () => act({ do: "use", connection: c.name })) : null,
+      button("Choose model", "btn-secondary", () => { st.q = ""; act({ do: "models", connection: c.name }); }),
+      c.kind !== "local" ? button(c.key ? "Replace key" : "Set key", c.key ? "btn-ghost" : "btn-primary", () => { st.keyFor = c.name; redraw(); }) : null,
+      c.key ? button("Check key", "btn-ghost", () => act({ do: "verify", connection: c.name })) : null,
+      el("span", { class: "fill" }),
+      c.key && c.key.includes("keys/") ? button("Forget key", "btn-ghost-danger", async () => { if (await confirmBox(`Forget the key for ${c.name}?`, "Its file in ~/.reeve/keys is deleted.", "Forget", true)) act({ do: "forget_key", connection: c.name }); }) : null)));
+  return el("div", { class: "area" },
+    head("Settings", "Model connections, approvals and what Reeve may spend."),
+    el("h3", { class: "section" }, "Connections"),
+    a.models ? modelPicker(a.models) : null,
+    el("div", { class: "stack" }, conns),
+    addForm(a.kinds),
+    el("h3", { class: "section" }, "Approvals"),
+    el("div", { class: "card" },
+      el("div", { class: "card-head" }, toggle(a.yolo, () => act({ do: "yolo" }), "YOLO"), el("strong", {}, "YOLO: approve without asking"), el("span", { class: "fill" }), a.yolo ? el("span", { class: "pill pill-warn" }, "on") : null),
+      el("p", { class: "muted" }, "For this session only. T0–T2 steps run without asking; the safeguard floor (T3) still asks, every step still gets a receipt, and snapshots are still taken."),
+      el("div", { class: "muted small" }, a.auto_undo ? "Changes Reeve can undo run without asking ([approvals] undoable = true in config.toml)." : "Changes Reeve can undo still ask ([approvals] undoable in config.toml).")),
+    el("h3", { class: "section" }, "Spending caps"),
+    el("div", { class: "card" }, el("div", { class: "muted" }, `Today ${usd(s.spend.today_usd)}${s.spend.daily_cap ? " of " + usd(s.spend.daily_cap) : " (no daily cap)"} · this month ${usd(s.spend.month_usd)}${s.spend.monthly_cap ? " of " + usd(s.spend.monthly_cap) : " (no monthly cap)"}. Caps are set in ~/.reeve/config.toml under [spend].`)));
+}
+
+// ── dispatch ──────────────────────────────────────────────────────────────
+
+function drawArea(s) {
+  const a = s.area;
+  if (!a) return null;
+  switch (a.kind) {
+    case "needs": return drawNeeds(s, a);
+    case "activity": return drawActivity(s, a);
+    case "findings": return drawFindings(s, a);
+    case "orders": return drawOrders(s, a);
+    case "memory": return drawMemory(s, a);
+    case "system": return drawSystem(s, a);
+    case "spend": return drawSpend(s, a);
+    case "settings": return drawSettings(s, a);
+    default: return null;
+  }
+}
+
+// ── search (the TUI's ⌃K) ─────────────────────────────────────────────────
+
+let searchTimer = null;
+function wireSearch() {
+  const box = $("search");
+  const results = $("search-results");
+  const run = () => call("search", { query: box.value });
+  box.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(run, 120); });
+  box.addEventListener("focus", run);
+  box.addEventListener("keydown", (ev) => {
+    const rows = [...results.querySelectorAll(".search-row")];
+    const at = rows.indexOf(document.activeElement);
+    if (ev.key === "ArrowDown" && rows.length) { ev.preventDefault(); rows[0].focus(); }
+    if (ev.key === "Enter" && rows.length) { ev.preventDefault(); rows[0].click(); }
+    if (ev.key === "Escape") { box.blur(); results.hidden = true; }
+    void at;
+  });
+  results.addEventListener("keydown", (ev) => {
+    const rows = [...results.querySelectorAll(".search-row")];
+    const at = rows.indexOf(document.activeElement);
+    if (ev.key === "ArrowDown") { ev.preventDefault(); (rows[at + 1] || rows[at]).focus(); }
+    if (ev.key === "ArrowUp") { ev.preventDefault(); at <= 0 ? box.focus() : rows[at - 1].focus(); }
+    if (ev.key === "Escape") { results.hidden = true; box.blur(); }
+  });
+  document.addEventListener("mousedown", (ev) => { if (!ev.target.closest(".search")) results.hidden = true; });
+  tauri.event.listen("search", (e) => {
+    const found = e.payload;
+    results.replaceChildren(...found.map((h, i) => el("button", {
+      type: "button", class: "search-row",
+      onclick: () => { results.hidden = true; box.value = ""; call("pick", { index: i }); },
+    }, el("span", { class: "search-group" }, h.group), el("span", { class: "grow" }, el("span", {}, h.title), h.detail ? el("span", { class: "muted small" }, "  " + h.detail) : null), el("span", { class: "muted small" }, h.place))));
+    results.hidden = document.activeElement !== box && !results.contains(document.activeElement) || !found.length;
+  });
+}

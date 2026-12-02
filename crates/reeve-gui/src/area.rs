@@ -1,0 +1,701 @@
+//! What an opened area shows: the panel the shared controller keeps for it
+//! (the same one the TUI draws), as plain data for the window. Settings is
+//! the TUI's `/providers` and model picker.
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+
+use reeve_app::overlay::{Overlay, SpendRange};
+use reeve_app::view::View;
+use reeve_core::findings::FindingStatus;
+use reeve_core::memory::{Layer, NoteStatus};
+
+use crate::state::{severity, status, tier};
+
+/// The area on screen, by kind.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Area {
+    Needs(Needs),
+    Activity(Activity),
+    Findings(Findings),
+    Orders(Orders),
+    Memory(Memory),
+    System(System),
+    Spend(Spend),
+    Settings(Settings),
+}
+
+/// A short local time: `14:05` today, `Mon 14:05` this week, else the date.
+pub fn when(t: DateTime<Utc>) -> String {
+    let local = t.with_timezone(&reeve_app::view::offset());
+    let now = reeve_app::view::now();
+    let age = now.signed_duration_since(local);
+    if local.date_naive() == now.date_naive() {
+        local.format("%H:%M").to_string()
+    } else if age.num_days() < 6 {
+        local.format("%a %H:%M").to_string()
+    } else {
+        local.format("%b %-d").to_string()
+    }
+}
+
+fn note(n: &Option<Result<String, String>>) -> Option<Note> {
+    n.as_ref().map(|r| match r {
+        Ok(t) => Note {
+            ok: true,
+            text: t.clone(),
+        },
+        Err(t) => Note {
+            ok: false,
+            text: t.clone(),
+        },
+    })
+}
+
+/// A line from the controller after an action: what happened, or why not.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Note {
+    pub ok: bool,
+    pub text: String,
+}
+
+// ── needs you ───────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Needs {
+    /// An approval is waiting in the chat.
+    pub asking: bool,
+    pub fixes: Vec<Fix>,
+    /// A kernel waiting for a reboot.
+    pub reboot: Option<String>,
+}
+
+/// A drafted fix.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Fix {
+    pub id: String,
+    pub title: String,
+    pub severity: &'static str,
+    pub detail: String,
+    /// The plan, in Markdown.
+    pub plan: String,
+    pub drafted: String,
+    pub model: String,
+    pub usd: Option<f64>,
+}
+
+// ── activity ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Activity {
+    pub receipts: Vec<ReceiptItem>,
+    pub note: Option<Note>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReceiptItem {
+    pub seq: u64,
+    pub at: String,
+    pub tool: String,
+    pub target: String,
+    pub tier: &'static str,
+    pub status: &'static str,
+    pub summary: String,
+    pub approved_by: String,
+    pub why: Option<String>,
+    /// Reeve can undo it (and hasn't yet).
+    pub undoable: bool,
+    /// It was undone.
+    pub undone: bool,
+    /// It undid this receipt.
+    pub undoes: Option<u64>,
+    /// A snapshot pair was taken around it.
+    pub snapshot: bool,
+    pub session: String,
+}
+
+// ── findings ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Findings {
+    pub items: Vec<FindingItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FindingItem {
+    pub id: String,
+    pub severity: &'static str,
+    pub title: String,
+    pub detail: String,
+    pub evidence: Vec<String>,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub count: u64,
+    /// `open`, `acknowledged`, `resolved`, `dismissed`.
+    pub status: &'static str,
+    /// Still happening.
+    pub live: bool,
+    /// The drafter's plan, when there is one.
+    pub plan: Option<String>,
+}
+
+pub fn finding_status(s: FindingStatus) -> &'static str {
+    match s {
+        FindingStatus::Open => "open",
+        FindingStatus::Acknowledged => "acknowledged",
+        FindingStatus::Resolved => "resolved",
+        FindingStatus::Dismissed => "dismissed",
+    }
+}
+
+pub fn finding_status_named(s: &str) -> Option<FindingStatus> {
+    Some(match s {
+        "open" => FindingStatus::Open,
+        "acknowledged" => FindingStatus::Acknowledged,
+        "resolved" => FindingStatus::Resolved,
+        "dismissed" => FindingStatus::Dismissed,
+        _ => return None,
+    })
+}
+
+// ── standing orders ─────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Orders {
+    pub items: Vec<OrderItem>,
+    /// Files that didn't read as an order: (file, why).
+    pub bad: Vec<(String, String)>,
+    pub note: Option<Note>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OrderItem {
+    pub id: String,
+    pub name: String,
+    pub task: String,
+    pub enabled: bool,
+    /// The order in plain words, a sentence a line.
+    pub describe: Vec<String>,
+    pub last_run: Option<String>,
+    /// The latest runs: (when, status, summary).
+    pub runs: Vec<(String, String, String)>,
+}
+
+// ── memory ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Memory {
+    /// Facts, baselines, runbooks, preferences.
+    pub layers: Vec<MemoryLayer>,
+    pub skills: Vec<SkillItem>,
+    pub skill_errors: Vec<(String, String)>,
+    pub note: Option<Note>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MemoryLayer {
+    /// `facts`, `baselines`, `runbooks`, `preferences`.
+    pub layer: &'static str,
+    pub notes: Vec<NoteItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NoteItem {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    /// `active`, `new`, `pending`, `retired`.
+    pub status: &'static str,
+    pub source: String,
+    pub observed: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SkillItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub body: String,
+}
+
+pub fn layer_name(l: Layer) -> &'static str {
+    match l {
+        Layer::Facts => "facts",
+        Layer::Baselines => "baselines",
+        Layer::Runbooks => "runbooks",
+        Layer::Preferences => "preferences",
+    }
+}
+
+pub fn layer_named(s: &str) -> Option<Layer> {
+    Some(match s {
+        "facts" => Layer::Facts,
+        "baselines" => Layer::Baselines,
+        "runbooks" => Layer::Runbooks,
+        "preferences" => Layer::Preferences,
+        _ => return None,
+    })
+}
+
+fn note_status(s: NoteStatus) -> &'static str {
+    match s {
+        NoteStatus::Active => "active",
+        NoteStatus::New => "new",
+        NoteStatus::Pending => "pending",
+        NoteStatus::Retired => "retired",
+    }
+}
+
+// ── health and what changed ─────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct System {
+    /// The "what changed" view (else health).
+    pub changed: bool,
+    pub days: u32,
+    pub loading: bool,
+    pub report: Option<Report>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Report {
+    pub headlines: Vec<(&'static str, String)>,
+    /// (what, min, avg, max) for CPU %, memory %, swap %, load, temperature.
+    pub stats: Vec<(&'static str, f64, f64, f64)>,
+    /// CPU % over the window, a point per bucket (`None`: no data).
+    pub cpu: Vec<Option<f64>>,
+    pub mem: Vec<Option<f64>>,
+    pub coverage: f64,
+    pub installed: Vec<String>,
+    pub upgraded: Vec<String>,
+    pub removed: Vec<String>,
+    pub reboot_for: Option<String>,
+    /// (path, when, receipt that did it).
+    pub etc: Vec<(String, String, Option<u64>)>,
+    pub etc_total: usize,
+    pub units_enabled: Vec<String>,
+    pub units_disabled: Vec<String>,
+    pub receipts: usize,
+}
+
+// ── spend ───────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Spend {
+    /// `day`, `week`, `month`.
+    pub range: &'static str,
+    pub total: f64,
+    /// (role, model, calls, usd).
+    pub lines: Vec<(String, String, u64, f64)>,
+    pub caps: Caps,
+    pub note: Option<Note>,
+}
+
+/// Spending caps, USD: 0 is off.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Caps {
+    pub daily: f64,
+    pub session: f64,
+    pub monthly: f64,
+    /// The drafter's own daily budget, when it's on.
+    pub drafter: Option<f64>,
+}
+
+pub fn range_named(s: &str) -> Option<SpendRange> {
+    Some(match s {
+        "day" => SpendRange::Day,
+        "week" => SpendRange::Week,
+        "month" => SpendRange::Month,
+        _ => return None,
+    })
+}
+
+// ── settings ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Settings {
+    pub connections: Vec<Connection>,
+    /// The model picker, when it's open.
+    pub models: Option<Models>,
+    /// Connection kinds a new one can be: (kind, what it is).
+    pub kinds: Vec<(&'static str, &'static str)>,
+    pub yolo: bool,
+    /// Changes Reeve can undo run without asking.
+    pub auto_undo: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Connection {
+    pub name: String,
+    pub kind: String,
+    pub base_url: String,
+    /// Where its key comes from (never the key).
+    pub key: Option<String>,
+    pub active: bool,
+    pub model: Option<String>,
+    pub status: Option<Note>,
+}
+
+/// A model in the picker: id, name, input and output $/M, context.
+pub type ModelRow = (
+    String,
+    Option<String>,
+    Option<f64>,
+    Option<f64>,
+    Option<u64>,
+);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Models {
+    pub connection: String,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub current: Option<String>,
+    /// (id, name, input $/M, output $/M, context).
+    pub list: Vec<ModelRow>,
+}
+
+// ── building it ─────────────────────────────────────────────────────────────
+
+fn cut(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+fn names(p: &[reeve_observer::report::drift::Pkg]) -> Vec<String> {
+    p.iter()
+        .map(|p| match (&p.from, &p.to) {
+            (Some(a), Some(b)) => format!("{} {a} → {b}", p.name),
+            (None, Some(b)) => format!("{} {b}", p.name),
+            _ => p.name.clone(),
+        })
+        .collect()
+}
+
+fn report(r: &reeve_observer::report::Report) -> Report {
+    use reeve_observer::report::Tone;
+    let mut stats = vec![
+        ("CPU %", r.cpu.min, r.cpu.avg, r.cpu.max),
+        ("Memory %", r.mem.min, r.mem.avg, r.mem.max),
+        ("Swap %", r.swap.min, r.swap.avg, r.swap.max),
+        ("Load", r.load.min, r.load.avg, r.load.max),
+    ];
+    if let Some(t) = &r.temp {
+        stats.push(("Temp °C", t.min, t.avg, t.max));
+    }
+    let d = &r.drift;
+    Report {
+        headlines: r
+            .headlines
+            .iter()
+            .map(|h| {
+                let tone = match h.tone {
+                    Tone::Bad => "bad",
+                    Tone::Warn => "warn",
+                    Tone::Info => "info",
+                    Tone::Good => "good",
+                };
+                (tone, h.text.clone())
+            })
+            .collect(),
+        stats,
+        cpu: r
+            .points
+            .iter()
+            .map(|(_, p)| p.as_ref().map(|p| p.cpu))
+            .collect(),
+        mem: r
+            .points
+            .iter()
+            .map(|(_, p)| p.as_ref().map(|p| p.mem))
+            .collect(),
+        coverage: r.coverage,
+        installed: names(&d.installed),
+        upgraded: names(&d.upgraded),
+        removed: names(&d.removed),
+        reboot_for: d.reboot_for.clone(),
+        etc: d
+            .etc
+            .iter()
+            .map(|e| (e.path.clone(), when(e.at), e.by_reeve))
+            .collect(),
+        etc_total: d.etc_total,
+        units_enabled: d.units_enabled.clone(),
+        units_disabled: d.units_disabled.clone(),
+        receipts: r.receipts.len(),
+    }
+}
+
+/// The area that's open, read from the controller's panels.
+pub fn of(v: &View) -> Option<Area> {
+    // Settings sits on top of whatever was open.
+    if v.overlays.iter().any(|o| {
+        matches!(
+            o,
+            Overlay::Providers(_) | Overlay::Models(_) | Overlay::Key(_) | Overlay::Add(_)
+        )
+    }) {
+        return Some(Area::Settings(settings(v)));
+    }
+    Some(match v.overlays.first()? {
+        Overlay::Needs(p) => Area::Needs(Needs {
+            asking: v.approval.is_some(),
+            fixes: p
+                .fixes
+                .iter()
+                .filter_map(|f| {
+                    let pr = f.proposal.as_ref()?;
+                    Some(Fix {
+                        id: f.id.clone(),
+                        title: f.title.clone(),
+                        severity: severity(f.severity),
+                        detail: f.detail.clone(),
+                        plan: pr.text.clone(),
+                        drafted: when(pr.drafted_at),
+                        model: pr.model.clone(),
+                        usd: pr.usd,
+                    })
+                })
+                .collect(),
+            reboot: p.reboot.clone(),
+        }),
+        Overlay::Receipts(p) => Area::Activity(Activity {
+            receipts: p
+                .items
+                .iter()
+                .map(|r| {
+                    let undone = p.undone.contains(&r.seq);
+                    ReceiptItem {
+                        seq: r.seq,
+                        at: when(r.ts),
+                        tool: r.tool.clone(),
+                        target: r.target(),
+                        tier: tier(r.tier),
+                        status: status(r.outcome.status),
+                        summary: cut(&r.outcome.summary, 600),
+                        approved_by: r.approved_by.clone(),
+                        why: r.why.clone(),
+                        undoable: r.undo.is_some() && !undone,
+                        undone,
+                        undoes: r.undoes,
+                        snapshot: r.snapshot.is_some(),
+                        session: r.session.clone(),
+                    }
+                })
+                .collect(),
+            note: note(&p.note),
+        }),
+        Overlay::Findings(p) => Area::Findings(Findings {
+            items: p
+                .items
+                .iter()
+                .map(|f| FindingItem {
+                    id: f.id.clone(),
+                    severity: severity(f.severity),
+                    title: f.title.clone(),
+                    detail: f.detail.clone(),
+                    evidence: f.evidence.iter().take(12).cloned().collect(),
+                    first_seen: when(f.first_seen),
+                    last_seen: when(f.last_seen),
+                    count: f.count,
+                    status: finding_status(f.status),
+                    live: f.is_live(),
+                    plan: f.proposal.as_ref().map(|p| p.text.clone()),
+                })
+                .collect(),
+        }),
+        Overlay::Orders(p) => Area::Orders(Orders {
+            items: p
+                .items
+                .iter()
+                .map(|o| {
+                    let st = p.states.get(&o.id);
+                    OrderItem {
+                        id: o.id.clone(),
+                        name: o.name.clone(),
+                        task: o.task.clone(),
+                        enabled: o.enabled,
+                        describe: o.describe(),
+                        last_run: st.and_then(|s| s.last_run).map(when),
+                        runs: st
+                            .map(|s| {
+                                s.runs
+                                    .iter()
+                                    .rev()
+                                    .take(5)
+                                    .map(|r| (when(r.ts), r.status.clone(), r.summary.clone()))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    }
+                })
+                .collect(),
+            bad: p.bad.clone(),
+            note: note(&p.note),
+        }),
+        Overlay::Memory(p) => Area::Memory(Memory {
+            layers: [
+                Layer::Facts,
+                Layer::Baselines,
+                Layer::Runbooks,
+                Layer::Preferences,
+            ]
+            .into_iter()
+            .map(|l| MemoryLayer {
+                layer: layer_name(l),
+                notes: p
+                    .notes
+                    .iter()
+                    .flatten()
+                    .filter(|n| n.layer == l)
+                    .map(|n| NoteItem {
+                        id: n.id.clone(),
+                        title: n.title.clone(),
+                        body: cut(&n.body, 4000),
+                        tags: n.tags.clone(),
+                        status: note_status(n.status),
+                        source: n.source.clone(),
+                        observed: when(n.observed),
+                    })
+                    .collect(),
+            })
+            .collect(),
+            skills: p
+                .skills
+                .iter()
+                .map(|s| SkillItem {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    description: s.description.clone(),
+                    body: cut(&s.body, 4000),
+                })
+                .collect(),
+            skill_errors: p.skill_errors.clone(),
+            note: note(&p.note),
+        }),
+        Overlay::System(p) => Area::System(System {
+            changed: p.changed,
+            days: p.days,
+            loading: p.loading,
+            report: p.report.as_deref().map(report),
+        }),
+        Overlay::Spend(p) => Area::Spend(Spend {
+            range: match p.range {
+                SpendRange::Day => "day",
+                SpendRange::Week => "week",
+                SpendRange::Month => "month",
+            },
+            total: p.records.iter().filter_map(|r| r.usd).sum(),
+            lines: p
+                .lines()
+                .into_iter()
+                .map(|l| (l.role, l.model, l.calls, l.usd))
+                .collect(),
+            caps: Caps {
+                daily: p.caps.0,
+                session: p.caps.1,
+                monthly: p.caps.2,
+                drafter: p.drafter_cap,
+            },
+            note: note(&p.note),
+        }),
+        _ => return None,
+    })
+}
+
+fn settings(v: &View) -> Settings {
+    let rows = v.overlays.iter().find_map(|o| match o {
+        Overlay::Providers(p) => Some(&p.rows),
+        _ => None,
+    });
+    let models = v.overlays.iter().rev().find_map(|o| match o {
+        Overlay::Models(m) if !m.for_drafter => Some(Models {
+            connection: m.connection.clone(),
+            loading: m.loading,
+            error: m.error.clone(),
+            current: m.current.clone(),
+            list: m
+                .models
+                .iter()
+                .filter(|x| x.chat != Some(false))
+                .map(|x| {
+                    (
+                        x.id.clone(),
+                        x.name.clone(),
+                        x.input_per_million,
+                        x.output_per_million,
+                        x.context_length,
+                    )
+                })
+                .collect(),
+        }),
+        _ => None,
+    });
+    Settings {
+        connections: rows
+            .map(|rows| {
+                rows.iter()
+                    .map(|r| Connection {
+                        name: r.name.clone(),
+                        kind: r.kind.clone(),
+                        base_url: r.base_url.clone(),
+                        key: r.key.clone(),
+                        active: r.active,
+                        model: r.model.clone(),
+                        status: note(&r.status),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        models,
+        kinds: reeve_app::overlay::KINDS.to_vec(),
+        yolo: v.yolo,
+        auto_undo: v.auto_undo,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reeve_app::overlay::{Providers, ReceiptsPanel};
+    use reeve_observer::HostInfo;
+
+    #[test]
+    fn the_open_panel_is_the_area_and_settings_sits_on_top() {
+        let mut v = View::new(HostInfo::default());
+        assert_eq!(of(&v), None, "the board has no area");
+        v.overlays.push(Overlay::Receipts(ReceiptsPanel::default()));
+        assert!(matches!(of(&v), Some(Area::Activity(a)) if a.receipts.is_empty()));
+        v.overlays.push(Overlay::Providers(Providers::default()));
+        assert!(matches!(of(&v), Some(Area::Settings(_))));
+        assert_eq!(crate::state::of(&v).open, "settings");
+    }
+
+    #[test]
+    fn names_round_trip_for_the_buttons() {
+        for s in ["open", "acknowledged", "resolved", "dismissed"] {
+            assert_eq!(finding_status(finding_status_named(s).unwrap()), s);
+        }
+        for s in ["facts", "baselines", "runbooks", "preferences"] {
+            assert_eq!(layer_name(layer_named(s).unwrap()), s);
+        }
+        assert!(range_named("day").is_some() && range_named("year").is_none());
+    }
+
+    #[test]
+    fn spend_caps_keep_their_names() {
+        let mut v = View::new(HostInfo::default());
+        v.overlays.push(Overlay::Spend(reeve_app::overlay::SpendPanel {
+            caps: (2.0, 0.5, 30.0, 0.0),
+            drafter_cap: Some(1.0),
+            ..Default::default()
+        }));
+        let Some(Area::Spend(s)) = of(&v) else { panic!("spend") };
+        assert_eq!((s.caps.daily, s.caps.session, s.caps.monthly), (2.0, 0.5, 30.0));
+        assert_eq!(s.caps.drafter, Some(1.0));
+    }
+}

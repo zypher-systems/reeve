@@ -163,7 +163,7 @@ function drawNav(s) {
   });
 }
 
-const label = (s, id) => (s.nav.find((n) => n.id === id) || { label: id }).label;
+const label = (s, id) => (id === "settings" ? "Settings" : (s.nav.find((n) => n.id === id) || { label: id }).label);
 
 function drawCrumbs(s) {
   const c = $("crumbs");
@@ -186,6 +186,7 @@ function drawFrame(s) {
   $("observer").textContent = s.observer_alive ? "reeved is watching" : "reeved isn't running";
   $("spend-chip").textContent = `${usd(s.spend.today_usd)} today · ${usd(s.spend.month_usd)} month`;
   $("yolo-pill").hidden = !s.yolo;
+  $("settings-btn").setAttribute("aria-current", s.open === "settings" ? "page" : "false");
   $("composer-model").textContent = s.ready ? s.model : "";
 
   // An approval waiting while you're elsewhere.
@@ -558,7 +559,7 @@ function drawPassword(s) {
 let state = null;
 let boardKey = null;
 
-function draw(s) {
+function draw(s, force) {
   state = s;
   if (s.blocked) {
     $("blocked-why").textContent = s.blocked;
@@ -582,12 +583,45 @@ function draw(s) {
   }
   if (chatView.root) content.scrollTop = 0;
   chatView.root = null;
-  // The board changes every second (CPU); rebuild only when it did.
-  const key = s.open + JSON.stringify([s.board, s.vitals, s.cpu_hist, s.spend, s.approval && s.approval.summary, s.observer_alive]);
-  if (key === boardKey) return;
+  // The board changes every second (CPU); an area when its panel does.
+  // Rebuild only then (or when the person changed something on the page).
+  const key = s.open === "board"
+    ? "board" + JSON.stringify([s.board, s.vitals, s.cpu_hist, s.spend, s.approval && s.approval.summary, s.observer_alive])
+    : s.open + JSON.stringify([s.area, s.observer_alive, s.ready, s.busy, !!s.approval, s.spend]);
+  if (key === boardKey && !force) return;
   boardKey = key;
-  content.replaceChildren(s.open === "board" ? drawBoard(s) : drawSoon(s));
+  const page = s.open === "board" ? drawBoard(s) : (drawArea(s) || drawSoon(s));
+  replaceKeeping(content, page);
 }
+
+// Swap the page, keeping what was typed into fields marked `data-keep`
+// and where the cursor was, so a redraw mid-typing loses nothing.
+function replaceKeeping(content, page) {
+  const kept = {};
+  let focused = null, caret = null;
+  content.querySelectorAll("[data-keep]").forEach((f) => { kept[f.dataset.keep] = f.value; });
+  const a = document.activeElement;
+  if (a && content.contains(a) && a.dataset && a.dataset.keep) {
+    focused = a.dataset.keep;
+    try { caret = [a.selectionStart, a.selectionEnd]; } catch (_) { caret = null; }
+  }
+  const scroll = content.scrollTop;
+  const panes = [...content.querySelectorAll(".pane-list, .pane-detail, .picker-list")].map((p) => p.scrollTop);
+  content.replaceChildren(page);
+  content.querySelectorAll("[data-keep]").forEach((f) => {
+    if (kept[f.dataset.keep] !== undefined && f.type !== "password") f.value = kept[f.dataset.keep];
+    if (kept[f.dataset.keep] !== undefined && f.type === "password") f.value = kept[f.dataset.keep];
+  });
+  if (focused) {
+    const f = content.querySelector(`[data-keep="${CSS.escape(focused)}"]`);
+    if (f) { f.focus(); if (caret) { try { f.setSelectionRange(caret[0], caret[1]); } catch (_) { /* not a text field */ } } }
+  }
+  content.scrollTop = scroll;
+  [...content.querySelectorAll(".pane-list, .pane-detail, .picker-list")].forEach((p, i) => { if (panes[i] !== undefined) p.scrollTop = panes[i]; });
+}
+
+// Redraw after something changed on the page itself (a filter, a tab).
+function redraw() { if (state) draw(state, true); }
 
 // ── wiring ────────────────────────────────────────────────────────────────
 
@@ -604,6 +638,25 @@ function wire() {
   $("stop").addEventListener("click", () => call("stop"));
   $("new-session").addEventListener("click", () => call("new_session"));
   $("spend-chip").addEventListener("click", () => open("spend"));
+  $("settings-btn").addEventListener("click", () => open("settings"));
+  $("help-btn").addEventListener("click", () => { $("keys-modal").hidden = false; });
+  $("keys-close").addEventListener("click", () => { $("keys-modal").hidden = true; });
+  wireSearch();
+
+  // Shortcuts, for those who like them: the TUI's F-keys and a few more.
+  const AREAS = ["needs", "health", "findings", "activity", "spend", "changed", "orders", "memory"];
+  document.addEventListener("keydown", (ev) => {
+    const fk = ev.key.match(/^F([1-8])$/);
+    if (fk && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); open(AREAS[Number(fk[1]) - 1]); return; }
+    const mod = ev.ctrlKey || ev.metaKey;
+    if (mod && ev.key.toLowerCase() === "k") { ev.preventDefault(); $("search").focus(); $("search").select(); return; }
+    if (mod && ev.key === ",") { ev.preventDefault(); open("settings"); return; }
+    if (mod && ev.key.toLowerCase() === "n") { ev.preventDefault(); call("new_session"); return; }
+    if (mod && ev.key.toLowerCase() === "l") { ev.preventDefault(); open("chat"); $("input").focus(); return; }
+    if (mod && ev.key.toLowerCase() === "b") { ev.preventDefault(); open("board"); return; }
+    if (ev.key === "?" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) { $("keys-modal").hidden = false; }
+    if (ev.key === "Escape" && !$("keys-modal").hidden) { $("keys-modal").hidden = true; }
+  });
   $("needs-open").addEventListener("click", () => open("chat"));
 
   $("pw-form").addEventListener("submit", (ev) => {
@@ -641,7 +694,10 @@ function wire() {
   });
 }
 
-wire();
-tauri.event.listen("notice", (e) => toast(String(e.payload)));
-// Listen first, then ask: the answer is a "state" event.
-tauri.event.listen("state", (e) => draw(e.payload)).then(() => invoke("hello"));
+// Start once every script has loaded (areas.js comes after this one).
+document.addEventListener("DOMContentLoaded", () => {
+  wire();
+  tauri.event.listen("notice", (e) => toast(String(e.payload)));
+  // Listen first, then ask: the answer is a "state" event.
+  tauri.event.listen("state", (e) => draw(e.payload)).then(() => invoke("hello"));
+});

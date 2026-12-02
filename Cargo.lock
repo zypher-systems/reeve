@@ -3038,6 +3038,7 @@ dependencies = [
 name = "reeve-gui"
 version = "0.11.0"
 dependencies = [
+ "chrono",
  "reeve-app",
  "reeve-core",
  "reeve-observer",

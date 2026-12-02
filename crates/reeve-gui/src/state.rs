@@ -47,6 +47,8 @@ pub struct State {
     pub password: Option<PasswordAsk>,
     /// What the board's tiles show.
     pub board: BoardData,
+    /// The area opened, or settings.
+    pub area: Option<crate::area::Area>,
 }
 
 /// How much of the conversation the window is sent.
@@ -301,6 +303,9 @@ pub fn of(v: &View) -> State {
         });
     }
     let open = match v.screen() {
+        _ if matches!(crate::area::of(v), Some(crate::area::Area::Settings(_))) => {
+            "settings".to_string()
+        }
         Screen::Board => "board".to_string(),
         Screen::Chat => "chat".to_string(),
         Screen::Tile(t) => tile_id(t).to_string(),
@@ -341,6 +346,7 @@ pub fn of(v: &View) -> State {
         approval: v.approval.as_ref().map(|p| approval(&p.req)),
         password: password(v),
         board: board(v),
+        area: crate::area::of(v),
     }
 }
 
@@ -364,7 +370,7 @@ fn tier_means(t: Tier) -> &'static str {
     }
 }
 
-fn status(s: Status) -> &'static str {
+pub fn status(s: Status) -> &'static str {
     match s {
         Status::Ok => "ok",
         Status::Error => "error",
@@ -373,7 +379,7 @@ fn status(s: Status) -> &'static str {
     }
 }
 
-fn severity(s: Severity) -> &'static str {
+pub fn severity(s: Severity) -> &'static str {
     match s {
         Severity::Info => "info",
         Severity::Warning => "warning",
