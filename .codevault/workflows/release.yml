@@ -4,8 +4,8 @@ name: release
 # the source and vendor tarballs, and opens a *draft* release on codevault
 # with them, the installer, the checksums signed with the release key, a
 # ready AUR PKGBUILD, and the Fedora spec with its sources' checksums filled
-# in. A person reviews and publishes it, which offers it to every Reeve and
-# sends it on to the GitHub mirror.
+# in. A person reviews and publishes it, which offers it to every Reeve from
+# 0.9.2 on (older ones ask GitHub, which stops at 0.9.1).
 #
 # Running it by hand, or a pull request that changes packaging, builds
 # everything the release would carry as the `release-files` artifact,
