@@ -184,6 +184,7 @@ impl App {
                 view.approval = Some(Pending {
                     req: *req,
                     typed: String::new(),
+                    id: crate::view::next_approval_id(),
                 });
                 view.composing = false;
                 let alone = view.overlays.len() == 1;
@@ -2127,18 +2128,24 @@ impl App {
         self.command(view, "/new");
     }
 
-    /// Answer the approval on screen. The safeguard floor (T3) takes only
-    /// a yes with "yes" typed, or a no: nothing there can cover more than
-    /// this one step.
+    /// Answer the approval on screen, the one numbered `id`: an answer
+    /// meant for a card that's gone (answered, a new one up in its place)
+    /// is refused, never applied to the next request. The safeguard floor
+    /// (T3) takes only a yes with "yes" typed, or a no: nothing there can
+    /// cover more than this one step.
     pub fn answer_approval(
         &mut self,
         view: &mut View,
+        id: u64,
         d: Decision,
         typed: &str,
     ) -> Result<(), String> {
         let Some(p) = view.approval.as_ref() else {
             return Err("nothing is waiting for an answer".into());
         };
+        if p.id != id {
+            return Err("that request was already answered; look at the one up now".into());
+        }
         if p.req.tier == Tier::T3 {
             match d {
                 Decision::Deny(_) => {}
@@ -2290,6 +2297,7 @@ mod tests {
                 details: vec![],
             },
             typed: String::new(),
+            id: 0,
         }
     }
 
@@ -2311,15 +2319,15 @@ mod tests {
         let mut view = View::new(reeve_observer::HostInfo::default());
         let mut rx = wait_for(&mut view, &mut app, Tier::T3);
         assert!(
-            app.answer_approval(&mut view, Decision::Approve, "")
+            app.answer_approval(&mut view, 0, Decision::Approve, "")
                 .is_err()
         );
         assert!(
-            app.answer_approval(&mut view, Decision::AllowTurn, "yes")
+            app.answer_approval(&mut view, 0, Decision::AllowTurn, "yes")
                 .is_err()
         );
         assert!(view.approval.is_some(), "still asking");
-        app.answer_approval(&mut view, Decision::Approve, " YES ")
+        app.answer_approval(&mut view, 0, Decision::Approve, " YES ")
             .unwrap();
         assert!(view.approval.is_none());
         assert_eq!(rx.try_recv().unwrap(), Decision::Approve);
@@ -2332,22 +2340,22 @@ mod tests {
         let mut view = View::new(reeve_observer::HostInfo::default());
         let mut rx = wait_for(&mut view, &mut app, Tier::T2);
         assert!(
-            app.answer_approval(&mut view, Decision::AllowSession, "")
+            app.answer_approval(&mut view, 0, Decision::AllowSession, "")
                 .is_err()
         );
         assert!(
-            app.answer_approval(&mut view, Decision::AllowTurn, "")
+            app.answer_approval(&mut view, 0, Decision::AllowTurn, "")
                 .is_err()
         );
         assert!(
-            app.answer_approval(&mut view, Decision::AllowChange, "")
+            app.answer_approval(&mut view, 0, Decision::AllowChange, "")
                 .is_err()
         );
-        app.answer_approval(&mut view, Decision::Deny(None), "")
+        app.answer_approval(&mut view, 0, Decision::Deny(None), "")
             .unwrap();
         assert_eq!(rx.try_recv().unwrap(), Decision::Deny(None));
         assert!(
-            app.answer_approval(&mut view, Decision::Approve, "")
+            app.answer_approval(&mut view, 0, Decision::Approve, "")
                 .is_err(),
             "nothing left to answer"
         );
@@ -2403,6 +2411,36 @@ mod tests {
         assert_eq!(
             app.hint("u undoes it", "Activity can undo it"),
             "Activity can undo it"
+        );
+    }
+
+    #[test]
+    fn an_answer_meant_for_an_earlier_card_doesnt_answer_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        // Card A is answered; card B comes up before a second click on A lands.
+        let mut a = wait_for(&mut view, &mut app, Tier::T3);
+        view.approval.as_mut().unwrap().id = 7;
+        app.answer_approval(&mut view, 7, Decision::Approve, "yes")
+            .unwrap();
+        assert_eq!(a.try_recv().unwrap(), Decision::Approve);
+        let mut b = wait_for(&mut view, &mut app, Tier::T3);
+        view.approval.as_mut().unwrap().id = 8;
+        // The stray click, and the "yes" typed for A, go nowhere.
+        assert!(
+            app.answer_approval(&mut view, 7, Decision::Approve, "yes")
+                .is_err()
+        );
+        assert!(view.approval.is_some(), "B still asks");
+        assert!(b.try_recv().is_err());
+        app.answer_approval(&mut view, 8, Decision::Deny(None), "")
+            .unwrap();
+        assert_eq!(b.try_recv().unwrap(), Decision::Deny(None));
+        // Each new card's number is new.
+        assert_ne!(
+            crate::view::next_approval_id(),
+            crate::view::next_approval_id()
         );
     }
 }

@@ -48,12 +48,14 @@ fn new_session(cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
 /// Answer the approval card.
 #[tauri::command]
 fn answer(
+    id: u64,
     decision: String,
     typed: Option<String>,
     reason: Option<String>,
     cmds: tauri::State<'_, mpsc::Sender<Cmd>>,
 ) {
     let _ = cmds.send(Cmd::Answer {
+        id,
         decision,
         typed: typed.unwrap_or_default(),
         reason,

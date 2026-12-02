@@ -60,7 +60,7 @@ reeve = "*"
 gtk3 = "*"
 
 # `cargo deb -p reeve-gui --no-build --no-strip --target <triple>`: the same
-# files, for Debian 12+ and Ubuntu 24.04+.
+# files, for Debian 12+ and Ubuntu 22.04+ (the build is on 22.04 for that).
 [package.metadata.deb]
 name = "reeve-gui"
 maintainer = "Zypher Systems <zypher@zyphersystems.com>"

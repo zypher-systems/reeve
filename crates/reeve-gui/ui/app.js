@@ -208,7 +208,7 @@ function drawComposer(s) {
   $("stop").hidden = !s.busy;
   $("send").disabled = s.busy || !s.ready;
   $("composer-hint").textContent = !s.ready
-    ? "No model connected: add one with /providers in the TUI (Settings come to the window in 0.11)"
+    ? "No model connected: open Settings (the gear at the bottom left) to add a key and pick a model"
     : s.busy
       ? (s.approval ? "Waiting for your answer above" : "Reeve is working… Stop ends this turn")
       : "Enter sends · Shift+Enter for a new line";
@@ -353,10 +353,10 @@ function approvalCard(a) {
     const yes = el("button", { type: "button", class: "btn btn-danger", disabled: true }, "Approve");
     typed.addEventListener("input", () => { yes.disabled = typed.value.trim().toLowerCase() !== "yes"; });
     typed.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !yes.disabled) yes.click(); });
-    yes.addEventListener("click", () => call("answer", { decision: "approve", typed: typed.value }));
+    yes.addEventListener("click", () => call("answer", { id: a.id, decision: "approve", typed: typed.value }));
     buttons.append(el("span", { class: "floor-note" }, "The safeguard floor: type yes to approve this one step."), typed, yes);
   } else {
-    buttons.append(el("button", { type: "button", class: "btn btn-primary", onclick: () => call("answer", { decision: "approve" }) }, "Approve"));
+    buttons.append(el("button", { type: "button", class: "btn btn-primary", onclick: () => call("answer", { id: a.id, decision: "approve" }) }, "Approve"));
     const wider = [];
     if (a.allow_change !== null) wider.push(["allow_change", "Allow the rest of this change", a.allow_change]);
     else if (a.allow_turn) wider.push(["allow_turn", "Allow for this request", "Every other change to your own files until Reeve finishes this request"]);
@@ -365,7 +365,7 @@ function approvalCard(a) {
       const menu = el("div", { class: "menu", hidden: true, role: "menu" });
       for (const [decision, text, sub] of wider) {
         menu.append(
-          el("button", { type: "button", class: "menu-item", role: "menuitem", onclick: () => call("answer", { decision }) },
+          el("button", { type: "button", class: "menu-item", role: "menuitem", onclick: () => call("answer", { id: a.id, decision }) },
             el("span", {}, text), sub ? el("span", { class: "menu-sub" }, sub) : null),
         );
       }
@@ -377,8 +377,8 @@ function approvalCard(a) {
     }
   }
   const reason = el("input", { type: "text", class: "reason", placeholder: "Why not? (optional, Reeve reads it)", "aria-label": "Why not" });
-  reason.addEventListener("keydown", (ev) => { if (ev.key === "Enter") call("answer", { decision: "deny", reason: reason.value }); });
-  buttons.append(el("span", { class: "fill" }), reason, el("button", { type: "button", class: "btn btn-ghost-danger", onclick: () => call("answer", { decision: "deny", reason: reason.value }) }, "Deny"));
+  reason.addEventListener("keydown", (ev) => { if (ev.key === "Enter") call("answer", { id: a.id, decision: "deny", reason: reason.value }); });
+  buttons.append(el("span", { class: "fill" }), reason, el("button", { type: "button", class: "btn btn-ghost-danger", onclick: () => call("answer", { id: a.id, decision: "deny", reason: reason.value }) }, "Deny"));
   card.append(buttons);
   return card;
 }
@@ -544,7 +544,7 @@ function drawSoon(s) {
     "div",
     { class: "soon" },
     el("h2", {}, label(s, s.open)),
-    el("p", {}, "This area isn't in the window yet: it comes in 0.11. Its summary is on the board, and the TUI (reeve in a terminal) has it in full today."),
+    el("p", {}, "This area has nothing to show right now. Its summary is on the board."),
     el("button", { type: "button", class: "btn btn-secondary", onclick: () => open("board") }, "Back to the board"),
   );
 }

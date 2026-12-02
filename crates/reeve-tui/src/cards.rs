@@ -520,6 +520,7 @@ mod tests {
         v.approval = Some(Pending {
             req: req(Tier::T1),
             typed: String::new(),
+            id: 0,
         });
         let s = render(&v);
         for needle in [
@@ -554,6 +555,7 @@ mod tests {
         v.approval = Some(Pending {
             req: r,
             typed: String::new(),
+            id: 0,
         });
         let s = render(&v);
         for needle in [
@@ -584,6 +586,7 @@ mod tests {
         v.approval = Some(Pending {
             req: r,
             typed: String::new(),
+            id: 0,
         });
         let s = render(&v);
         for needle in [
@@ -648,6 +651,7 @@ mod tests {
         v.approval = Some(Pending {
             req: r,
             typed: "ye".into(),
+            id: 0,
         });
         let s = render(&v);
         assert!(

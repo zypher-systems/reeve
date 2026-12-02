@@ -91,6 +91,8 @@ pub struct ToolCard {
 /// The approval card.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Approval {
+    /// The request's own number: the answer sends it back.
+    pub id: u64,
     pub tool: String,
     pub summary: String,
     pub tier: &'static str,
@@ -352,7 +354,7 @@ pub fn of(v: &View) -> State {
         open,
         chat: chat(v),
         streaming: v.streaming,
-        approval: v.approval.as_ref().map(|p| approval(&p.req)),
+        approval: v.approval.as_ref().map(|p| approval(p.id, &p.req)),
         password: password(v),
         board: board(v),
         area: crate::area::of(v),
@@ -446,9 +448,10 @@ fn chat(v: &View) -> Vec<ChatEntry> {
     v.entries.iter().skip(skip).map(entry).collect()
 }
 
-fn approval(r: &reeve_core::agent::ApprovalRequest) -> Approval {
+fn approval(id: u64, r: &reeve_core::agent::ApprovalRequest) -> Approval {
     let floor = r.tier == Tier::T3;
     Approval {
+        id,
         tool: r.tool.clone(),
         summary: r.summary.clone(),
         tier: tier(r.tier),

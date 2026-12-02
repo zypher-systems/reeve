@@ -113,11 +113,12 @@ if [ "$uninstall" -eq 1 ]; then
     fi
     for d in "$unitdir" /usr/local/lib/systemd/user /etc/systemd/user "${XDG_DATA_HOME:-$HOME/.local/share}/systemd/user" "$HOME/.config/systemd/user"; do
         f="$d/reeved.service"
-        if [ -f "$f" ] && grep -q "$MARK" "$f"; then
+        # Only the unit for the copy being removed: another install's (a
+        # system one during a --user uninstall, or the reverse) stays.
+        if [ -f "$f" ] && grep -q "$MARK" "$f" && grep -q "^ExecStart=$bindir/reeve " "$f"; then
             case "$f" in
                 "$HOME"/*) rm -f "$f" ;;
-                # A --user uninstall leaves a system install's unit alone.
-                *) [ "$mode" = user ] && continue; as_root rm -f "$f" ;;
+                *) as_root rm -f "$f" ;;
             esac
             say "removed $f"
         fi

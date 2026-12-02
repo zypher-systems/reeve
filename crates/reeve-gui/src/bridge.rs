@@ -41,6 +41,8 @@ pub enum Cmd {
     /// `allow_session` or `deny` (with an optional reason), and for the
     /// safeguard floor the confirmation typed.
     Answer {
+        /// The card's own number (see `reeve_app::view::Pending::id`).
+        id: u64,
         decision: String,
         typed: String,
         reason: Option<String>,
@@ -284,12 +286,13 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<Option<String>
         Cmd::Stop => app.stop(view),
         Cmd::NewSession => app.new_session(view),
         Cmd::Answer {
+            id,
             decision: name,
             typed,
             reason,
         } => {
             let d = decision(&name, reason).ok_or_else(|| format!("no such answer: {name}"))?;
-            app.answer_approval(view, d, &typed)?;
+            app.answer_approval(view, id, d, &typed)?;
         }
         Cmd::Password(answer) => {
             if app.pw_reply.is_none() {
@@ -330,7 +333,19 @@ pub fn reeve_binary() -> Option<PathBuf> {
 pub fn action(v: &serde_json::Value) -> Result<Action, String> {
     use crate::area::{finding_status_named, layer_named};
     let what = text(v, "do")?;
-    let id = || text(v, "id");
+    // Ids become file names: one plain name, nothing that could lead out
+    // of its folder (`known` then checks the thing exists).
+    let id = || {
+        let id = text(v, "id")?;
+        if reeve_core::names::is_component(&id) {
+            Ok(id)
+        } else {
+            Err(format!("{id:?} isn't an id"))
+        }
+    };
+    // Finding ids aren't file names (`disk-full:/home`): the store names
+    // its files itself, and `known` checks the finding exists.
+    let finding_id = || text(v, "id");
     let layer = || {
         let l = text(v, "layer")?;
         layer_named(&l).ok_or_else(|| format!("no such memory layer: {l}"))
@@ -342,12 +357,12 @@ pub fn action(v: &serde_json::Value) -> Result<Action, String> {
         "finding" => {
             let st = text(v, "status")?;
             Action::FindingStatus(
-                id()?,
+                finding_id()?,
                 finding_status_named(&st).ok_or_else(|| format!("no such status: {st}"))?,
             )
         }
-        "diagnose" => Action::Diagnose(id()?),
-        "use_fix" => Action::UseProposal(id()?),
+        "diagnose" => Action::Diagnose(finding_id()?),
+        "use_fix" => Action::UseProposal(finding_id()?),
         "order_toggle" => Action::OrderToggle(
             id()?,
             v.get("on").and_then(|x| x.as_bool()).ok_or("missing on")?,
@@ -391,6 +406,43 @@ pub fn action(v: &serde_json::Value) -> Result<Action, String> {
         "close" => Action::Close,
         other => return Err(format!("the window can't ask for {other}")),
     })
+}
+
+/// The order, skill, note or finding a button names exists, so an id from
+/// the page only ever reaches something Reeve already has.
+fn known(app: &App, v: &serde_json::Value) -> Result<(), String> {
+    let what = text(v, "do")?;
+    let Ok(id) = text(v, "id") else {
+        return Ok(());
+    };
+    let finding = matches!(what.as_str(), "finding" | "diagnose" | "use_fix");
+    if !finding && !reeve_core::names::is_component(&id) {
+        return Err(format!("{id:?} isn't an id"));
+    }
+    let exists = match what.as_str() {
+        "order_toggle" | "order_run" | "order_delete" | "order_edit" | "order_sudoers"
+        | "order_form" => reeve_core::orders::Orders::new(&app.home)
+            .path(&id)
+            .is_file(),
+        "skill_delete" | "skill_edit" => reeve_core::skills::Skills::new(&app.home)
+            .path(&id)
+            .is_file(),
+        "memory_accept" | "memory_retire" | "memory_delete" | "memory_edit" => {
+            let layer = text(v, "layer")?;
+            let layer = crate::area::layer_named(&layer)
+                .ok_or_else(|| format!("no such memory layer: {layer}"))?;
+            app.memory.path(layer, &id).is_file()
+        }
+        "finding" | "diagnose" | "use_fix" => reeve_core::findings::FindingStore::new(&app.home)
+            .get(&id)
+            .is_some(),
+        _ => true,
+    };
+    if exists {
+        Ok(())
+    } else {
+        Err(format!("there's no {id} here any more"))
+    }
 }
 
 /// A button in an area. Most map straight to the controller's actions;
@@ -488,6 +540,7 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<S
             }
         }
         _ => {
+            known(app, v)?;
             let a = action(v)?;
             let in_settings = matches!(crate::area::of(view), Some(crate::area::Area::Settings(_)));
             let closes_picker = matches!(a, Action::Close | Action::ChooseModel { .. });
@@ -549,6 +602,11 @@ mod tests {
         );
         assert!(action(&json!({"do": "undo"})).is_err(), "no receipt named");
         assert!(action(&json!({"do": "finding", "id": "f1", "status": "gone"})).is_err());
+        // A finding's id may hold a path: it names a finding, not a file.
+        assert!(
+            action(&json!({"do": "finding", "id": "disk-full:/home", "status": "dismissed"}))
+                .is_ok()
+        );
         assert!(action(&json!({"do": "system_report", "days": 0})).is_err());
         assert!(action(&json!({"do": "system_report", "days": 400})).is_err());
         // The window can't reach actions it has no business with.
@@ -557,6 +615,21 @@ mod tests {
         assert!(action(&json!({"do": "install_daemon"})).is_err());
         assert!(action(&json!({"do": "memory_edit", "layer": "nowhere", "id": "x"})).is_err());
         assert!(action(&json!({})).is_err());
+        // Ids are one plain file name, whatever the page sends.
+        for bad in ["/home/me/.bashrc", "../../x", "..", ".hidden", "a/b", ""] {
+            assert!(
+                action(&json!({"do": "order_run", "id": bad})).is_err(),
+                "{bad:?}"
+            );
+            assert!(
+                action(&json!({"do": "skill_edit", "id": bad})).is_err(),
+                "{bad:?}"
+            );
+            assert!(
+                action(&json!({"do": "memory_delete", "layer": "facts", "id": bad})).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

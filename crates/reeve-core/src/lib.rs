@@ -15,6 +15,7 @@ pub mod ledger;
 pub mod llm;
 pub mod lockfile;
 pub mod memory;
+pub mod names;
 pub mod orders;
 pub mod pacman;
 pub mod policy;

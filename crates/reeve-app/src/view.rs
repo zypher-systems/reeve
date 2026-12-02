@@ -221,6 +221,16 @@ pub struct Pending {
     pub req: ApprovalRequest,
     /// For T3: the confirmation typed so far.
     pub typed: String,
+    /// This request's own number: an answer names it, so one meant for an
+    /// earlier card can't answer this one.
+    pub id: u64,
+}
+
+/// A new approval's number, never one used before in this run.
+pub fn next_approval_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Receipts kept for the rail.

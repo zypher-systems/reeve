@@ -15,7 +15,8 @@ depends=('bash' 'sudo' 'util-linux' 'systemd')
 optdepends=('libnotify: desktop notifications for findings'
             'snapper: snapshots around root changes'
             'reeve-gui-bin: Reeve in a desktop window')
-provides=('reeve')
+# Versioned, so reeve-gui-bin's reeve=$pkgver is satisfied.
+provides=("reeve=$pkgver")
 conflicts=('reeve')
 source_x86_64=("$url/releases/download/v$pkgver/reeve-x86_64-unknown-linux-musl.tar.gz")
 sha256sums_x86_64=('@SHA256_X86_64@')
