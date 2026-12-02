@@ -243,11 +243,15 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>) {
                     }
                 }
             }
-            Ok(cmd) => {
-                if let Err(why) = handle_cmd(&mut app, &mut view, cmd) {
+            Ok(cmd) => match handle_cmd(&mut app, &mut view, cmd) {
+                Ok(Some(said)) => {
+                    let _ = handle.emit(NOTICE_EVENT, said);
+                }
+                Ok(None) => {}
+                Err(why) => {
                     let _ = handle.emit(NOTICE_EVENT, why);
                 }
-            }
+            },
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -255,7 +259,8 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>) {
 }
 
 /// Do what the window asked. An error is said in the window.
-fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<(), String> {
+/// Do what the window asked; `Some` is a line to show it.
+fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<Option<String>, String> {
     match cmd {
         Cmd::Hello => {}
         Cmd::Open(id) => {
@@ -267,7 +272,7 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<(), String> {
             if id == "settings" {
                 view.overlays.clear();
                 app.command(view, "/providers");
-                return Ok(());
+                return Ok(None);
             }
             let screen = state::screen_for(&id).ok_or_else(|| format!("no such area: {id}"))?;
             app.go(view, screen);
@@ -292,11 +297,11 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<(), String> {
             }
             app.perform(view, Action::Password(answer));
         }
-        Cmd::Act(v) => act(app, view, &v)?,
+        Cmd::Act(v) => return act(app, view, &v),
         // Answered in the loop, which keeps the results.
         Cmd::Search(_) | Cmd::Pick(_) | Cmd::EditSave(_) => {}
     }
-    Ok(())
+    Ok(None)
 }
 
 fn text(v: &serde_json::Value, key: &str) -> Result<String, String> {
@@ -304,6 +309,20 @@ fn text(v: &serde_json::Value, key: &str) -> Result<String, String> {
         .and_then(|x| x.as_str())
         .map(str::to_string)
         .ok_or_else(|| format!("missing {key}"))
+}
+
+/// The `reeve` binary: beside this one (a package installs both in
+/// /usr/bin), else the first on PATH.
+pub fn reeve_binary() -> Option<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("reeve")))
+        .filter(|f| f.is_file());
+    beside.or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|d| d.join("reeve"))
+            .find(|f| f.is_file())
+    })
 }
 
 /// What a button in an area asks for, as the controller's action. Only
@@ -356,7 +375,6 @@ pub fn action(v: &serde_json::Value) -> Result<Action, String> {
         ),
         "export_spend" => Action::ExportSpend,
         "open_report" => Action::OpenReport,
-        "install_daemon" => Action::InstallDaemon,
         "use" => Action::Use(conn()?),
         "verify" => Action::Verify(conn()?),
         "save_key" => Action::SaveKey {
@@ -377,7 +395,7 @@ pub fn action(v: &serde_json::Value) -> Result<Action, String> {
 
 /// A button in an area. Most map straight to the controller's actions;
 /// a few need the window's own handling first.
-fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<(), String> {
+fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<String>, String> {
     let what = text(v, "do")?;
     match what.as_str() {
         // The spend panel reloads for a range when its area reopens.
@@ -391,6 +409,17 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<(), Stri
             app.open_tile(view, reeve_app::view::Tile::Spend);
         }
         "yolo" => app.toggle_yolo(view),
+        // reeved is `reeve daemon run`: a unit written for this binary
+        // would open a window instead. Start it with `reeve`.
+        "install_daemon" => {
+            let reeve = reeve_binary().ok_or(
+                "reeved comes with the reeve command, which isn't installed here: install the reeve package (or run install.sh), then start reeved",
+            )?;
+            let custom = std::env::var_os("REEVE_HOME").map(PathBuf::from);
+            let said = reeve_observer::service::install(&reeve, custom.as_deref())?;
+            app.poll_observer(view);
+            return Ok(Some(said));
+        }
         // The order form: its values from the window's controls, an example
         // to start from, and save, all on the shared form.
         "order_values" | "order_example" | "order_save" => {
@@ -479,7 +508,7 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<(), Stri
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Reeve can't run here: keep telling the window why.
@@ -524,6 +553,8 @@ mod tests {
         assert!(action(&json!({"do": "system_report", "days": 400})).is_err());
         // The window can't reach actions it has no business with.
         assert!(action(&json!({"do": "uninstall_daemon"})).is_err());
+        // Starting reeved goes through `reeve`, never this binary's path.
+        assert!(action(&json!({"do": "install_daemon"})).is_err());
         assert!(action(&json!({"do": "memory_edit", "layer": "nowhere", "id": "x"})).is_err());
         assert!(action(&json!({})).is_err());
     }
