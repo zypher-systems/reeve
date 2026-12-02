@@ -31,6 +31,8 @@ function svg(tag, attrs, ...kids) {
   return n;
 }
 
+const $ = (id) => document.getElementById(id);
+
 // Line icons, 24×24, drawn with the text color.
 const ICONS = {
   chat: "M4 5h16v11H8l-4 4z",
@@ -57,21 +59,90 @@ function icon(id) {
 
 const usd = (v) => "$" + (v < 10 ? v.toFixed(2) : v.toFixed(0));
 const gib = (b) => (b / 1073741824).toFixed(1) + " GiB";
+const pct = (x) => Math.round(x * 100) + "%";
 function uptime(s) {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-// ── actions ───────────────────────────────────────────────────────────────
-
-function open(id) {
-  invoke("open", { id }).catch((e) => console.error("open", e));
+// A small, safe Markdown subset for Reeve's replies: paragraphs, headings,
+// bullet and numbered lists, fenced code, `code`, **bold** and *italic*.
+function inline(text) {
+  const out = [];
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const t = m[0];
+    if (t.startsWith("`")) out.push(el("code", {}, t.slice(1, -1)));
+    else if (t.startsWith("**")) out.push(el("strong", {}, t.slice(2, -2)));
+    else out.push(el("em", {}, t.slice(1, -1)));
+    last = m.index + t.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
 }
 
-// ── drawing ───────────────────────────────────────────────────────────────
+function markdown(src) {
+  const root = el("div", { class: "md" });
+  const lines = src.replace(/\r/g, "").split("\n");
+  let para = [], list = null;
+  const flushPara = () => {
+    if (para.length) root.append(el("p", {}, inline(para.join(" "))));
+    para = [];
+  };
+  const flushList = () => { if (list) root.append(list); list = null; };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      flushPara(); flushList();
+      const code = [];
+      for (i++; i < lines.length && !lines[i].startsWith("```"); i++) code.push(lines[i]);
+      root.append(el("pre", {}, el("code", {}, code.join("\n"))));
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    const ul = line.match(/^\s*[-*•]\s+(.*)$/);
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (h) {
+      flushPara(); flushList();
+      root.append(el("h4", {}, inline(h[2])));
+    } else if (ul || ol) {
+      flushPara();
+      const tag = ul ? "ul" : "ol";
+      if (!list || list.tagName.toLowerCase() !== tag) { flushList(); list = el(tag); }
+      list.append(el("li", {}, inline((ul || ol)[1])));
+    } else if (!line.trim()) {
+      flushPara(); flushList();
+    } else {
+      flushList();
+      para.push(line.trim());
+    }
+  }
+  flushPara(); flushList();
+  return root;
+}
+
+// ── actions ───────────────────────────────────────────────────────────────
+
+function call(cmd, args) {
+  return invoke(cmd, args || {}).catch((e) => toast(String(e)));
+}
+const open = (id) => call("open", { id });
+
+let toastTimer = null;
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+}
+
+// ── the frame: sidebar, title bar, banner ─────────────────────────────────
 
 function drawNav(s) {
-  const nav = document.getElementById("nav");
+  const nav = $("nav");
   nav.replaceChildren();
   s.nav.forEach((item, i) => {
     if (i === 2) nav.append(el("div", { class: "nav-sep", role: "separator" }));
@@ -92,106 +163,359 @@ function drawNav(s) {
   });
 }
 
-function label(s, id) {
-  const item = s.nav.find((n) => n.id === id);
-  return item ? item.label : id;
-}
+const label = (s, id) => (s.nav.find((n) => n.id === id) || { label: id }).label;
 
 function drawCrumbs(s) {
-  const c = document.getElementById("crumbs");
+  const c = $("crumbs");
   c.replaceChildren();
   if (s.open === "board") {
     c.append(el("span", { class: "here" }, "Board"));
   } else {
     c.append(
       el("button", { type: "button", title: "Back to the board", onclick: () => open("board") }, "Board"),
-      el("span", { "aria-hidden": "true" }, "/"),
+      el("span", { class: "sep", "aria-hidden": "true" }, "/"),
       el("span", { class: "here" }, label(s, s.open)),
     );
   }
 }
 
 function drawFrame(s) {
-  document.getElementById("host-name").textContent = s.host.name || "this machine";
-  const dot = document.getElementById("conn-dot");
-  dot.className = "dot " + (s.ready ? "dot-good" : "dot-warn");
-  document.getElementById("conn-text").textContent = s.ready
-    ? `${s.connection} · ${s.model}`
-    : "no model connected";
-  document.getElementById("observer").textContent = s.observer_alive
-    ? "reeved is watching"
-    : "reeved isn't running";
-  const sp = s.spend;
-  document.getElementById("spend-chip").textContent = `${usd(sp.today_usd)} today · ${usd(sp.month_usd)} month`;
-  document.getElementById("spend-chip").onclick = () => open("spend");
-  document.getElementById("yolo-pill").hidden = !s.yolo;
+  $("host-name").textContent = s.host.name || "this machine";
+  $("conn-dot").className = "dot " + (s.ready ? "dot-good" : "dot-warn");
+  $("conn-text").textContent = s.ready ? `${s.connection} · ${s.model}` : "no model connected";
+  $("observer").textContent = s.observer_alive ? "reeved is watching" : "reeved isn't running";
+  $("spend-chip").textContent = `${usd(s.spend.today_usd)} today · ${usd(s.spend.month_usd)} month`;
+  $("yolo-pill").hidden = !s.yolo;
+  $("composer-model").textContent = s.ready ? s.model : "";
+
+  // An approval waiting while you're elsewhere.
+  const b = $("needs-banner");
+  if (s.approval && s.open !== "chat") {
+    $("needs-tier").textContent = s.approval.tier;
+    $("needs-text").textContent = "Reeve is asking: " + s.approval.summary;
+    b.hidden = false;
+  } else {
+    b.hidden = true;
+  }
 }
 
-function spark(points) {
-  const w = 240, h = 56;
+// ── the composer ──────────────────────────────────────────────────────────
+
+function drawComposer(s) {
+  $("stop").hidden = !s.busy;
+  $("send").disabled = s.busy || !s.ready;
+  $("composer-hint").textContent = !s.ready
+    ? "No model connected: add one with /providers in the TUI (Settings come to the window in 0.11)"
+    : s.busy
+      ? (s.approval ? "Waiting for your answer above" : "Reeve is working… Stop ends this turn")
+      : "Enter sends · Shift+Enter for a new line";
+}
+
+function sendInput() {
+  const box = $("input");
+  const text = box.value;
+  if (!text.trim()) return;
+  if (!state || !state.ready) { toast("Reeve isn't connected to a model yet."); return; }
+  if (state.busy) { toast("Reeve is still working on the last message."); return; }
+  box.value = "";
+  autosize();
+  call("send", { text });
+}
+
+function autosize() {
+  const box = $("input");
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 200) + "px";
+}
+
+// ── the chat ──────────────────────────────────────────────────────────────
+
+const WHO = { user: "You", reeve: "Reeve", system: "Reeve", error: "Error", reeved: "reeved", drafter: "Drafter" };
+
+function diffView(d) {
+  if (!d || !d.lines || !d.lines.length) return null;
+  const rows = d.lines.map((l) => {
+    const kind = String(l.kind).toLowerCase();
+    const sign = kind === "add" ? "+" : kind === "remove" ? "−" : kind === "gap" ? "⋯" : " ";
+    return el(
+      "div",
+      { class: "diff-row diff-" + kind },
+      el("span", { class: "diff-num" }, l.line === null || kind === "gap" ? "" : String(l.line)),
+      el("span", { class: "diff-sign" }, sign),
+      el("span", { class: "diff-text" }, kind === "gap" ? "" : l.text),
+    );
+  });
+  return el(
+    "div",
+    { class: "diff" },
+    el("div", { class: "diff-head" }, el("span", { class: "add" }, `+${d.added}`), " ", el("span", { class: "del" }, `−${d.removed}`), d.truncated ? "  (more not shown)" : ""),
+    rows,
+  );
+}
+
+function tierPill(tier, title) {
+  return el("span", { class: "pill tier tier-" + tier.toLowerCase(), title: title || null }, tier);
+}
+
+const STATUS = { ok: ["done", "good"], error: ["failed", "bad"], denied: ["you said no", "muted"], refused: ["refused", "bad"] };
+
+function toolCard(t) {
+  const [word, tone] = t.status ? STATUS[t.status] : ["running…", "run"];
+  const details = el("details", { class: "tool" });
+  details.append(
+    el(
+      "summary",
+      {},
+      tierPill(t.tier),
+      el("span", { class: "tool-name mono" }, t.tool),
+      el("span", { class: "tool-summary mono" }, t.summary),
+      el("span", { class: "tool-status " + tone }, word),
+      t.seq ? el("span", { class: "tool-seq mono", title: t.undoable ? "Its receipt; Reeve can undo it" : "Its receipt" }, `#${t.seq}`) : null,
+      t.undoable && t.status === "ok" ? el("span", { class: "badge badge-undo", title: "Reeve kept what it needs to undo this" }, "undoable") : null,
+    ),
+  );
+  const body = el("div", { class: "tool-body" });
+  if (t.approved_by) body.append(el("div", { class: "tool-meta" }, `approved by ${t.approved_by}`));
+  const d = diffView(t.diff);
+  if (d) body.append(d);
+  if (t.result) body.append(el("pre", { class: "tool-result" }, t.result));
+  details.append(body);
+  if (t.diff && t.diff.lines && t.diff.lines.length && t.diff.lines.length <= 40) details.open = true;
+  return details;
+}
+
+function chatEntry(e) {
+  if (e.who === "tool" && e.tool) return el("div", { class: "entry entry-tool" }, toolCard(e.tool));
+  const body = e.who === "reeve" || e.who === "drafter" ? markdown(e.text) : el("div", { class: "plain" }, e.text);
+  return el(
+    "div",
+    { class: "entry entry-" + e.who },
+    el(
+      "div",
+      { class: "entry-head" },
+      el("span", { class: "entry-who" }, WHO[e.who] || e.who),
+      el("span", { class: "entry-at" }, e.at),
+      e.usd !== null && e.usd !== undefined ? el("span", { class: "entry-cost mono" }, usd(e.usd)) : null,
+    ),
+    body,
+  );
+}
+
+// The chat is redrawn entry by entry: only entries that changed are
+// rebuilt, so a streaming reply doesn't redraw the whole conversation and
+// an open tool card stays open.
+const chatView = { root: null, list: null, keys: [], approvalKey: null, approval: null, working: null };
+
+function approvalCard(a) {
+  const card = el("div", { class: "approval" + (a.floor ? " approval-floor" : "") });
+  card.append(
+    el(
+      "div",
+      { class: "approval-head" },
+      tierPill(a.tier, a.tier_means),
+      el("span", { class: "approval-title" }, "Reeve is asking"),
+      a.sudo ? el("span", { class: "pill pill-root", title: "Runs as root through sudo" }, "root") : null,
+      a.undoable ? el("span", { class: "pill pill-undo", title: "Reeve keeps what it needs to undo this" }, "can be undone") : null,
+    ),
+    el("div", { class: "approval-summary mono" }, a.summary),
+  );
+  if (a.why) card.append(el("div", { class: "approval-why" }, el("strong", {}, "Why: "), a.why));
+  if (a.command) card.append(el("pre", { class: "approval-cmd" }, a.command));
+  if (a.paths.length) card.append(el("div", { class: "approval-paths mono" }, a.paths.join("\n")));
+  const d = diffView(a.preview);
+  if (d) card.append(d);
+  if (a.details.length) card.append(el("ul", { class: "approval-details" }, a.details.map((x) => el("li", {}, x))));
+  if (a.reasons.length) card.append(el("div", { class: "approval-reasons" }, `${a.tier}: ${a.reasons.join("; ")}`));
+
+  const buttons = el("div", { class: "approval-buttons" });
+  if (a.floor) {
+    const typed = el("input", { type: "text", class: "confirm", placeholder: "type yes", "aria-label": "Type yes to approve", spellcheck: "false" });
+    const yes = el("button", { type: "button", class: "btn btn-danger", disabled: true }, "Approve");
+    typed.addEventListener("input", () => { yes.disabled = typed.value.trim().toLowerCase() !== "yes"; });
+    typed.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !yes.disabled) yes.click(); });
+    yes.addEventListener("click", () => call("answer", { decision: "approve", typed: typed.value }));
+    buttons.append(el("span", { class: "floor-note" }, "The safeguard floor: type yes to approve this one step."), typed, yes);
+  } else {
+    buttons.append(el("button", { type: "button", class: "btn btn-primary", onclick: () => call("answer", { decision: "approve" }) }, "Approve"));
+    const wider = [];
+    if (a.allow_change !== null) wider.push(["allow_change", "Allow the rest of this change", a.allow_change]);
+    else if (a.allow_turn) wider.push(["allow_turn", "Allow for this request", "Every other change to your own files until Reeve finishes this request"]);
+    if (a.allow_session !== null) wider.push(["allow_session", "Allow for this session", a.allow_session || "The same kind of step, for the rest of this session"]);
+    if (wider.length) {
+      const menu = el("div", { class: "menu", hidden: true, role: "menu" });
+      for (const [decision, text, sub] of wider) {
+        menu.append(
+          el("button", { type: "button", class: "menu-item", role: "menuitem", onclick: () => call("answer", { decision }) },
+            el("span", {}, text), sub ? el("span", { class: "menu-sub" }, sub) : null),
+        );
+      }
+      const chevron = svg("svg", { viewBox: "0 0 12 12", class: "chev", "aria-hidden": "true" }, svg("path", { d: "M3 4.5l3 3 3-3" }));
+      const toggle = el("button", { type: "button", class: "btn btn-secondary", "aria-haspopup": "menu" }, "Allow", chevron);
+      toggle.addEventListener("click", (ev) => { ev.stopPropagation(); menu.hidden = !menu.hidden; });
+      document.addEventListener("click", () => { menu.hidden = true; });
+      buttons.append(el("div", { class: "split" }, toggle, menu));
+    }
+  }
+  const reason = el("input", { type: "text", class: "reason", placeholder: "Why not? (optional, Reeve reads it)", "aria-label": "Why not" });
+  reason.addEventListener("keydown", (ev) => { if (ev.key === "Enter") call("answer", { decision: "deny", reason: reason.value }); });
+  buttons.append(el("span", { class: "fill" }), reason, el("button", { type: "button", class: "btn btn-ghost-danger", onclick: () => call("answer", { decision: "deny", reason: reason.value }) }, "Deny"));
+  card.append(buttons);
+  return card;
+}
+
+function drawChat(s, content) {
+  if (!chatView.root || chatView.root.parentNode !== content) {
+    chatView.list = el("div", { class: "chat-list" });
+    chatView.approval = el("div", { class: "chat-approval" });
+    chatView.working = el("div", { class: "working", hidden: true }, el("span", { class: "spinner" }), el("span", {}, "Reeve is working…"));
+    chatView.root = el("div", { class: "chat" }, chatView.list, chatView.working, chatView.approval);
+    chatView.keys = [];
+    chatView.approvalKey = null;
+    content.replaceChildren(chatView.root);
+  }
+  const nearBottom = content.scrollHeight - content.scrollTop - content.clientHeight < 80;
+  const list = chatView.list;
+  const keys = s.chat.map((e) => JSON.stringify(e));
+  // Entries dropped from the front (the window keeps the last few hundred).
+  while (chatView.keys.length && list.firstChild && chatView.keys.length > keys.length) {
+    list.firstChild.remove();
+    chatView.keys.shift();
+  }
+  keys.forEach((k, i) => {
+    if (chatView.keys[i] === k) return;
+    const node = chatEntry(s.chat[i]);
+    if (list.children[i]) list.replaceChild(node, list.children[i]);
+    else list.append(node);
+    chatView.keys[i] = k;
+  });
+  while (list.children.length > keys.length) list.lastChild.remove();
+  chatView.keys.length = keys.length;
+  if (!s.chat.length) {
+    if (!list.children.length) list.append(el("div", { class: "empty" }, el("h2", {}, "What should Reeve look into?"), el("p", {}, "Ask about this machine, or ask Reeve to change something. Every change is approved by you first, receipted, and can usually be undone.")));
+  }
+  chatView.working.hidden = !(s.busy && !s.streaming && !s.approval);
+  const ak = s.approval ? JSON.stringify(s.approval) : null;
+  if (ak !== chatView.approvalKey) {
+    chatView.approval.replaceChildren(s.approval ? approvalCard(s.approval) : "");
+    chatView.approvalKey = ak;
+    if (s.approval) requestAnimationFrame(() => { content.scrollTop = content.scrollHeight; });
+  }
+  if (nearBottom) content.scrollTop = content.scrollHeight;
+}
+
+// ── the board ─────────────────────────────────────────────────────────────
+
+function spark(points, max) {
+  const w = 240, h = 48;
   const g = svg("svg", { class: "spark", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
   if (points.length < 2) return g;
+  const top = max || Math.max(...points, 0.0001);
   const step = w / (points.length - 1);
-  const xy = points.map((p, i) => [i * step, h - 2 - (Math.min(100, Math.max(0, p)) / 100) * (h - 4)]);
+  const xy = points.map((p, i) => [i * step, h - 2 - (Math.min(top, Math.max(0, p)) / top) * (h - 4)]);
   const line = xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
   g.append(svg("path", { class: "area", d: `${line}L${w},${h}L0,${h}Z` }), svg("path", { class: "line", d: line }));
   return g;
 }
 
-function meter(used, cap) {
-  if (!cap) return null;
-  const pct = Math.min(100, (used / cap) * 100);
-  const bar = el("span", { class: pct >= 80 ? "warn" : null });
-  bar.style.width = pct.toFixed(1) + "%";
-  return el("div", { class: "meter", role: "meter", "aria-valuemin": "0", "aria-valuemax": String(cap), "aria-valuenow": String(used) }, bar);
+function bars(values) {
+  const w = 240, h = 40;
+  const g = svg("svg", { class: "bars", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
+  const top = Math.max(...values, 0.0001);
+  const bw = w / Math.max(values.length, 1);
+  values.forEach((v, i) => {
+    const bh = v > 0 ? Math.max(2, (v / top) * (h - 2)) : 1;
+    g.append(svg("rect", { x: (i * bw + 1).toFixed(1), y: (h - bh).toFixed(1), width: (bw - 2).toFixed(1), height: bh.toFixed(1), rx: "1.5", class: v > 0 ? "bar" : "bar bar-empty" }));
+  });
+  return g;
 }
 
+function meter(used, cap, title) {
+  const share = cap ? Math.min(1, used / cap) : 0;
+  const bar = el("span", { class: share >= 0.85 ? "bad" : share >= 0.7 ? "warn" : null });
+  bar.style.width = (share * 100).toFixed(1) + "%";
+  return el("div", { class: "meter", title: title || null }, bar);
+}
+
+function rows(items, render, empty) {
+  if (!items.length) return el("div", { class: "tile-empty" }, empty);
+  return el("ul", { class: "tile-rows" }, items.map((x) => el("li", {}, render(x))));
+}
+
+const SEV = { critical: "bad", warning: "warn", info: "muted" };
+
 function tile(id, title, meta, ...body) {
+  // An approval waiting is answered in the chat, so Needs you goes there.
+  const target = id === "needs" && state && state.approval ? "chat" : id;
   return el(
     "button",
-    { type: "button", class: "tile", onclick: () => open(id), title: `Open ${title}` },
-    el("div", { class: "tile-head" }, el("span", { class: "tile-title" }, title), meta),
+    { type: "button", class: "tile tile-" + id, onclick: () => open(target), title: `Open ${title}` },
+    el("div", { class: "tile-head" }, icon(id), el("span", { class: "tile-title" }, title), el("span", { class: "tile-meta" }, meta || "")),
     ...body,
   );
 }
 
 function drawBoard(s) {
-  const v = s.vitals;
+  const b = s.board, v = s.vitals;
   const cpu = v.cpu_pct === null ? "…" : Math.round(v.cpu_pct) + "%";
+  const needsCount = (s.approval ? 1 : 0) + b.fixes.length;
   const tiles = [
     tile(
-      "health",
-      "Health",
-      el("span", { class: "tile-sub" }, "live"),
-      el("div", { class: "tile-big" }, cpu, el("span", { class: "tile-sub" }, "  CPU")),
-      spark(s.cpu_hist),
-      el("div", { class: "tile-sub" }, `${gib(v.mem_used)} of ${gib(v.mem_total)} memory · up ${uptime(v.uptime_secs)}`),
+      "needs", "Needs you", needsCount ? `${needsCount} waiting` : "",
+      s.approval
+        ? el("div", { class: "need" }, tierPill(s.approval.tier), el("span", { class: "mono" }, s.approval.summary))
+        : null,
+      rows(b.fixes, ([title, sev]) => [el("span", { class: "dot-sm " + SEV[sev] }), el("span", {}, "Fix ready: " + title)], s.approval ? "" : "Nothing needs you."),
     ),
     tile(
-      "spend",
-      "Spend",
-      el("span", { class: "tile-sub" }, "today"),
-      el("div", { class: "tile-big" }, usd(s.spend.today_usd)),
-      meter(s.spend.today_usd, s.spend.daily_cap),
-      el("div", { class: "tile-sub" }, `${usd(s.spend.month_usd)} this month` + (s.spend.monthly_cap ? ` of ${usd(s.spend.monthly_cap)}` : "")),
+      "health", "Health", "live",
+      el("div", { class: "tile-big" }, cpu, el("span", { class: "unit" }, "CPU")),
+      spark(s.cpu_hist, 100),
+      el("div", { class: "kv" },
+        el("span", {}, "Memory"), el("span", {}, `${gib(v.mem_used)} / ${gib(v.mem_total)}`),
+        b.swap_total ? el("span", {}, "Swap") : null, b.swap_total ? el("span", {}, `${gib(b.swap_used)} / ${gib(b.swap_total)}`) : null,
+        b.temp_c !== null ? el("span", {}, "Temp") : null, b.temp_c !== null ? el("span", {}, `${Math.round(b.temp_c)}°C`) : null,
+        el("span", {}, "Up"), el("span", {}, uptime(v.uptime_secs)),
+      ),
+      b.failed && b.failed.length ? el("div", { class: "bad small" }, `Failed: ${b.failed.join(", ")}`) : null,
+    ),
+    tile(
+      "findings", "Findings", b.findings.length ? `${b.findings.length} open` : "",
+      rows(b.findings, ([title, sev, count]) => [el("span", { class: "dot-sm " + SEV[sev] }), el("span", { class: "grow" }, title), count > 1 ? el("span", { class: "muted small" }, `×${count}`) : null], s.observer_alive ? "Nothing found. reeved is watching." : "Nothing found. Start reeved to watch the machine."),
+    ),
+    tile(
+      "activity", "Activity", "receipts",
+      rows(b.receipts, (r) => [el("span", { class: "mono muted small" }, `#${r.seq}`), el("span", { class: "grow mono" }, r.title), r.undoable ? el("span", { class: "badge badge-undo", title: "Can be undone" }, "undo") : null, el("span", { class: "muted small" }, r.at)], "Nothing done yet."),
+    ),
+    tile(
+      "spend", "Spend", "today",
+      el("div", { class: "tile-big" }, usd(s.spend.today_usd), s.spend.daily_cap ? el("span", { class: "unit" }, `of ${usd(s.spend.daily_cap)}`) : null),
+      s.spend.daily_cap ? meter(s.spend.today_usd, s.spend.daily_cap, "Today against the daily cap") : null,
+      b.hours.length ? bars(b.hours) : null,
+      el("div", { class: "muted small" }, `${usd(s.spend.month_usd)} this month` + (s.spend.monthly_cap ? ` of ${usd(s.spend.monthly_cap)}` : "")),
+    ),
+    tile(
+      "changed", "Changed", "24h",
+      rows(b.changed, (line) => el("span", {}, line), "Gathering…"),
+      b.headlines.length ? rows(b.headlines, ([tone, text]) => [el("span", { class: "dot-sm " + tone }), el("span", {}, text)], "") : null,
+    ),
+    tile(
+      "orders", "Standing orders", b.orders.length ? `${b.orders.filter((o) => o[1]).length} of ${b.orders.length} on` : "",
+      rows(b.orders, ([name, on, when]) => [el("span", { class: "dot-sm " + (on ? "good" : "muted") }), el("span", { class: "grow" }, name), el("span", { class: "muted small" }, when)], "No standing orders yet."),
+    ),
+    tile(
+      "memory", "Memory", `${b.layers[0]} facts · ${b.layers[1]} runbooks`,
+      rows(b.notes, ([title, isNew]) => [el("span", { class: "grow" }, title), isNew ? el("span", { class: "badge badge-new" }, "new") : null], "Reeve hasn't learned anything yet."),
     ),
   ];
-  for (const item of s.nav.slice(2)) {
-    if (item.id === "health" || item.id === "spend") continue;
-    tiles.push(
-      tile(
-        item.id,
-        item.label,
-        item.badge ? el("span", { class: "badge" + (item.alert ? " badge-alert" : "") }, item.badge) : null,
-        el("div", { class: "tile-sub" }, item.badge ? "" : "Nothing new."),
-      ),
-    );
-  }
+  const disks = b.disks.length
+    ? el("div", { class: "disks" }, b.disks.map(([mount, share]) => el("div", { class: "disk" }, el("span", { class: "mono" }, mount), meter(share, 1, `${pct(share)} used`), el("span", { class: "muted small" }, pct(share)))))
+    : null;
   return el(
     "div",
-    {},
-    el("div", { class: "tile-sub machine" }, `${s.host.os} · kernel ${s.host.kernel} · ${s.host.cpus} CPUs`),
+    { class: "board" },
+    el("div", { class: "machine" }, el("strong", {}, s.host.name), ` · ${s.host.os} · kernel ${s.host.kernel} · ${s.host.cpus} CPUs`),
     el("div", { class: "tiles" }, tiles),
+    disks,
   );
 }
 
@@ -200,25 +524,124 @@ function drawSoon(s) {
     "div",
     { class: "soon" },
     el("h2", {}, label(s, s.open)),
-    el("p", {}, "This area isn't in the window yet; it comes in the next updates. The TUI (reeve in a terminal) has it today."),
+    el("p", {}, "This area isn't in the window yet: it comes in 0.11. Its summary is on the board, and the TUI (reeve in a terminal) has it in full today."),
+    el("button", { type: "button", class: "btn btn-secondary", onclick: () => open("board") }, "Back to the board"),
   );
 }
 
-function draw(s) {
-  const blocked = document.getElementById("blocked");
-  if (s.blocked) {
-    document.getElementById("blocked-why").textContent = s.blocked;
-    blocked.hidden = false;
-    document.getElementById("app").hidden = true;
+// ── sudo's password ───────────────────────────────────────────────────────
+
+let pwShown = null;
+function drawPassword(s) {
+  const m = $("pw-modal");
+  const p = s.password;
+  const key = p ? JSON.stringify(p) : null;
+  if (key === pwShown) return;
+  pwShown = key;
+  if (!p) {
+    m.hidden = true;
+    $("pw-input").value = "";
     return;
   }
-  blocked.hidden = true;
-  document.getElementById("app").hidden = false;
+  $("pw-action").textContent = p.action || "a root step";
+  $("pw-prompt").textContent = p.prompt.replace(/:\s*$/, "") || "Password";
+  $("pw-remember-row").hidden = !p.minutes;
+  $("pw-remember").checked = p.minutes > 0;
+  $("pw-remember-text").textContent = `Keep it for ${p.minutes} minutes, for the steps that follow`;
+  $("pw-input").value = "";
+  m.hidden = false;
+  setTimeout(() => $("pw-input").focus(), 0);
+}
+
+// ── drawing it all ────────────────────────────────────────────────────────
+
+let state = null;
+let boardKey = null;
+
+function draw(s) {
+  state = s;
+  if (s.blocked) {
+    $("blocked-why").textContent = s.blocked;
+    $("blocked").hidden = false;
+    $("app").hidden = true;
+    return;
+  }
+  $("blocked").hidden = true;
+  $("app").hidden = false;
   drawNav(s);
   drawCrumbs(s);
   drawFrame(s);
-  document.getElementById("content").replaceChildren(s.open === "board" ? drawBoard(s) : drawSoon(s));
+  drawComposer(s);
+  drawPassword(s);
+  const content = $("content");
+  content.classList.toggle("content-chat", s.open === "chat");
+  if (s.open === "chat") {
+    boardKey = null;
+    drawChat(s, content);
+    return;
+  }
+  if (chatView.root) content.scrollTop = 0;
+  chatView.root = null;
+  // The board changes every second (CPU); rebuild only when it did.
+  const key = s.open + JSON.stringify([s.board, s.vitals, s.cpu_hist, s.spend, s.approval && s.approval.summary, s.observer_alive]);
+  if (key === boardKey) return;
+  boardKey = key;
+  content.replaceChildren(s.open === "board" ? drawBoard(s) : drawSoon(s));
 }
 
+// ── wiring ────────────────────────────────────────────────────────────────
+
+function wire() {
+  const box = $("input");
+  box.addEventListener("input", autosize);
+  box.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.altKey && !ev.isComposing) {
+      ev.preventDefault();
+      sendInput();
+    }
+  });
+  $("composer").addEventListener("submit", (ev) => { ev.preventDefault(); sendInput(); });
+  $("stop").addEventListener("click", () => call("stop"));
+  $("new-session").addEventListener("click", () => call("new_session"));
+  $("spend-chip").addEventListener("click", () => open("spend"));
+  $("needs-open").addEventListener("click", () => open("chat"));
+
+  $("pw-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const secret = $("pw-input").value;
+    $("pw-input").value = "";
+    call("password", { secret, remember: $("pw-remember").checked });
+  });
+  $("pw-cancel").addEventListener("click", () => {
+    $("pw-input").value = "";
+    call("password", { secret: null, remember: false });
+  });
+
+  const win = tauri.window.getCurrentWindow();
+  $("win-min").addEventListener("click", () => win.minimize());
+  $("win-max").addEventListener("click", () => win.toggleMaximize());
+  $("win-close").addEventListener("click", () => win.close());
+  $("blocked-close").addEventListener("click", () => win.close());
+  // Double-clicking the title bar maximises, as window managers do.
+  document.querySelector(".titlebar").addEventListener("dblclick", (ev) => {
+    if (ev.target.closest("button")) return;
+    win.toggleMaximize();
+  });
+
+  // Esc closes an open menu. Only in the message box does it stop a
+  // running turn: anywhere else a stray Esc would end the turn unasked.
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    const menus = [...document.querySelectorAll(".menu")].filter((m) => !m.hidden);
+    if (menus.length) {
+      menus.forEach((m) => { m.hidden = true; });
+      return;
+    }
+    if (document.activeElement === $("input") && state && state.busy && $("pw-modal").hidden) call("stop");
+  });
+}
+
+wire();
+tauri.event.listen("notice", (e) => toast(String(e.payload)));
 // Listen first, then ask: the answer is a "state" event.
 tauri.event.listen("state", (e) => draw(e.payload)).then(() => invoke("hello"));

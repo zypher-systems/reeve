@@ -26,6 +26,46 @@ fn open(id: String, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
     let _ = cmds.send(Cmd::Open(id));
 }
 
+/// Send a message to Reeve.
+#[tauri::command]
+fn send(text: String, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Send(text));
+}
+
+/// Stop the running turn.
+#[tauri::command]
+fn stop(cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Stop);
+}
+
+/// Start a new session.
+#[tauri::command]
+fn new_session(cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::NewSession);
+}
+
+/// Answer the approval card.
+#[tauri::command]
+fn answer(
+    decision: String,
+    typed: Option<String>,
+    reason: Option<String>,
+    cmds: tauri::State<'_, mpsc::Sender<Cmd>>,
+) {
+    let _ = cmds.send(Cmd::Answer {
+        decision,
+        typed: typed.unwrap_or_default(),
+        reason,
+    });
+}
+
+/// The sudo password (`None`: cancel). It goes straight to the controller,
+/// which hands it to sudo through askpass; nothing here keeps it.
+#[tauri::command]
+fn password(secret: Option<String>, remember: bool, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Password(secret.map(|s| (s, remember))));
+}
+
 /// Reeve's config and home, made private as `reeve` does.
 fn start() -> bridge::Start {
     let home = config::home_dir();
@@ -52,7 +92,15 @@ fn main() -> ExitCode {
     let (tx, rx) = mpsc::channel::<Cmd>();
     let result = tauri::Builder::default()
         .manage(tx)
-        .invoke_handler(tauri::generate_handler![hello, open])
+        .invoke_handler(tauri::generate_handler![
+            hello,
+            open,
+            send,
+            stop,
+            new_session,
+            answer,
+            password
+        ])
         .setup(move |app| {
             bridge::spawn(start(), app.handle().clone(), rx);
             Ok(())

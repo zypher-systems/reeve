@@ -9,9 +9,9 @@
 <body>
   <div id="app" class="app">
     <aside class="sidebar" aria-label="Reeve">
-      <div class="brand">
+      <div class="brand" data-tauri-drag-region>
         <span class="mark" aria-hidden="true"></span>
-        <div>
+        <div data-tauri-drag-region>
           <div class="brand-name">Reeve</div>
           <div class="brand-host" id="host-name">…</div>
         </div>
@@ -27,22 +27,82 @@
     </aside>
 
     <main class="main">
-      <header class="topbar">
+      <header class="titlebar" data-tauri-drag-region>
         <div class="crumbs" id="crumbs"></div>
-        <div class="topbar-right">
-          <button class="chip" id="spend-chip" type="button" title="Spend today and this month"></button>
-          <span class="pill pill-warn" id="yolo-pill" hidden title="Auto-approve is on: approvals are answered yes, receipts and snapshots are still taken">YOLO</span>
+        <div class="titlebar-fill" data-tauri-drag-region></div>
+        <div class="titlebar-right">
+          <span class="pill pill-warn" id="yolo-pill" hidden title="Auto-approve is on: approvals are answered yes; receipts and snapshots are still taken, and the safeguard floor still asks">YOLO</span>
+          <button class="chip" id="spend-chip" type="button" title="Open spend"></button>
+          <div class="winbtns">
+            <button type="button" class="winbtn" id="win-min" title="Minimise" aria-label="Minimise">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg>
+            </button>
+            <button type="button" class="winbtn" id="win-max" title="Maximise" aria-label="Maximise">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1"/></svg>
+            </button>
+            <button type="button" class="winbtn winbtn-close" id="win-close" title="Close" aria-label="Close">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>
+            </button>
+          </div>
         </div>
       </header>
-      <section class="content" id="content" aria-live="polite"></section>
+
+      <div class="banner" id="needs-banner" hidden>
+        <span class="pill pill-warn" id="needs-tier"></span>
+        <span id="needs-text"></span>
+        <button type="button" class="btn btn-primary btn-sm" id="needs-open">Review</button>
+      </div>
+
+      <section class="content" id="content"></section>
+
+      <form class="composer" id="composer" autocomplete="off">
+        <div class="composer-box">
+          <textarea id="input" rows="1" placeholder="Ask Reeve to look into something, or to change something…" aria-label="Message"></textarea>
+          <div class="composer-row">
+            <div class="composer-left">
+              <button type="button" class="btn btn-ghost btn-sm" id="new-session" title="Start a new session">New session</button>
+              <span class="composer-model" id="composer-model"></span>
+            </div>
+            <div class="composer-right">
+              <span class="hint" id="composer-hint">Enter sends · Shift+Enter for a new line</span>
+              <button type="button" class="btn btn-danger btn-sm" id="stop" hidden>Stop</button>
+              <button type="submit" class="btn btn-primary btn-sm" id="send">Send</button>
+            </div>
+          </div>
+        </div>
+      </form>
     </main>
   </div>
 
-  <div id="blocked" class="blocked" hidden>
+  <div class="modal" id="pw-modal" hidden role="dialog" aria-modal="true" aria-labelledby="pw-title">
+    <form class="modal-card" id="pw-form" autocomplete="off">
+      <h2 id="pw-title">sudo needs your password</h2>
+      <p class="modal-sub">For the step you approved:</p>
+      <div class="modal-action mono" id="pw-action"></div>
+      <label class="field">
+        <span id="pw-prompt">Password</span>
+        <input type="password" id="pw-input" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="check" id="pw-remember-row">
+        <input type="checkbox" id="pw-remember">
+        <span id="pw-remember-text"></span>
+      </label>
+      <p class="modal-note">It goes to sudo through Reeve's askpass and is never shown to the model or written to a receipt.</p>
+      <div class="modal-buttons">
+        <button type="button" class="btn btn-ghost" id="pw-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="pw-ok">Authorize</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="toast" id="toast" hidden role="status"></div>
+
+  <div id="blocked" class="blocked" hidden data-tauri-drag-region>
     <div class="blocked-card">
       <span class="mark mark-lg" aria-hidden="true"></span>
       <h1>Reeve can't open here</h1>
       <p id="blocked-why"></p>
+      <button type="button" class="btn btn-ghost" id="blocked-close">Close</button>
     </div>
   </div>
 

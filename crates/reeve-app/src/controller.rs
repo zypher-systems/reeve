@@ -573,12 +573,7 @@ impl App {
                     return;
                 }
                 if let Some(text) = view.take_input() {
-                    view.push(Speaker::User, text.clone());
-                    view.busy = true;
-                    view.chat = true;
-                    // `/tidy-downloads only the PDFs` runs that skill.
-                    let text = self.skill_typed(&text).unwrap_or(text);
-                    let _ = self.work.send(Work::Send(text));
+                    let _ = self.send_message(view, text);
                 }
             }
             KeyCode::Esc => {
@@ -2052,11 +2047,95 @@ impl App {
             _ => None,
         };
         if let Some(d) = decision {
-            if let Some(reply) = self.reply.take() {
-                let _ = reply.send(d);
-            }
-            view.approval = None;
+            self.decide(view, d);
         }
+    }
+}
+
+/// What every front end can do without a key: the TUI's keys and the
+/// window's buttons both come here.
+impl App {
+    /// Send a message to Reeve, as Enter in the composer does. Refused,
+    /// with why, while a turn runs or before a model is connected.
+    pub fn send_message(&mut self, view: &mut View, text: String) -> Result<(), String> {
+        let text = text.trim_end().to_string();
+        if text.trim().is_empty() {
+            return Err("nothing to send".into());
+        }
+        if view.busy {
+            view.enter_while_busy();
+            return Err("Reeve is still working on the last message".into());
+        }
+        if !view.ready {
+            return Err("Reeve isn't connected to a model yet".into());
+        }
+        view.push(Speaker::User, text.clone());
+        view.busy = true;
+        view.chat = true;
+        // `/tidy-downloads only the PDFs` runs that skill.
+        let text = self.skill_typed(&text).unwrap_or(text);
+        let _ = self.work.send(Work::Send(text));
+        Ok(())
+    }
+
+    /// Stop the running turn. An approval on screen is dropped, which
+    /// reads as a no.
+    pub fn stop(&mut self, view: &mut View) {
+        if view.approval.take().is_some() {
+            self.reply = None;
+        }
+        if view.busy {
+            self.cancel.notify_one();
+        }
+    }
+
+    /// Start a new session (`/new`).
+    pub fn new_session(&mut self, view: &mut View) {
+        self.command(view, "/new");
+    }
+
+    /// Answer the approval on screen. The safeguard floor (T3) takes only
+    /// a yes with "yes" typed, or a no: nothing there can cover more than
+    /// this one step.
+    pub fn answer_approval(
+        &mut self,
+        view: &mut View,
+        d: Decision,
+        typed: &str,
+    ) -> Result<(), String> {
+        let Some(p) = view.approval.as_ref() else {
+            return Err("nothing is waiting for an answer".into());
+        };
+        if p.req.tier == Tier::T3 {
+            match d {
+                Decision::Deny(_) => {}
+                Decision::Approve if typed.trim().eq_ignore_ascii_case("yes") => {}
+                Decision::Approve => return Err("type yes to approve this one".into()),
+                _ => return Err("this step can only be approved on its own".into()),
+            }
+        }
+        match d {
+            Decision::AllowChange if p.req.txn.is_none() => {
+                return Err("this step isn't part of a change".into());
+            }
+            Decision::AllowTurn if !p.req.can_allow_turn => {
+                return Err("this step can't be allowed for the whole request".into());
+            }
+            Decision::AllowSession if !p.req.can_allow_session => {
+                return Err("this step can't be allowed for the session".into());
+            }
+            _ => {}
+        }
+        self.decide(view, d);
+        Ok(())
+    }
+
+    /// Send the answer and take the card down.
+    fn decide(&mut self, view: &mut View, d: Decision) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(d);
+        }
+        view.approval = None;
     }
 }
 
@@ -2124,4 +2203,157 @@ pub fn export_spend(
     }
     std::fs::write(&path, csv).map_err(|e| e.to_string())?;
     Ok(format!("wrote {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reeve_core::agent::ApprovalRequest;
+
+    /// A controller with no worker behind it: what it sends the worker
+    /// lands in the returned receiver.
+    fn app(home: &std::path::Path) -> (App, tokio::sync::mpsc::UnboundedReceiver<Work>) {
+        let (work, rx) = unbounded_channel();
+        let app = App {
+            cfg: Config::default(),
+            home: home.to_path_buf(),
+            work,
+            cancel: Arc::new(Notify::new()),
+            catalog: HashMap::new(),
+            yolo: Arc::new(AtomicBool::new(false)),
+            reply: None,
+            session: "test".into(),
+            pw_reply: None,
+            last_action: String::new(),
+            memory: Memory::new(home),
+            started: chrono::Utc::now(),
+            announced: std::collections::HashSet::new(),
+            board_at: None,
+            report_at: None,
+            order_drafts: HashMap::new(),
+            front_lock: crate::frontlock::take(home, "test").unwrap(),
+        };
+        (app, rx)
+    }
+
+    fn asking(tier: Tier) -> Pending {
+        Pending {
+            req: ApprovalRequest {
+                tool: "fs_write".into(),
+                summary: "write /etc/systemd/zram-generator.conf".into(),
+                tier,
+                reasons: vec![],
+                sudo: true,
+                why: None,
+                preview: None,
+                undoable: true,
+                can_allow_session: false,
+                session_scope: None,
+                can_allow_turn: false,
+                command: None,
+                paths: vec![],
+                txn: None,
+                details: vec![],
+            },
+            typed: String::new(),
+        }
+    }
+
+    fn wait_for(
+        view: &mut View,
+        app: &mut App,
+        tier: Tier,
+    ) -> tokio::sync::oneshot::Receiver<Decision> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.reply = Some(tx);
+        view.approval = Some(asking(tier));
+        rx
+    }
+
+    #[test]
+    fn the_floor_takes_only_a_typed_yes_or_a_no() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let mut rx = wait_for(&mut view, &mut app, Tier::T3);
+        assert!(
+            app.answer_approval(&mut view, Decision::Approve, "")
+                .is_err()
+        );
+        assert!(
+            app.answer_approval(&mut view, Decision::AllowTurn, "yes")
+                .is_err()
+        );
+        assert!(view.approval.is_some(), "still asking");
+        app.answer_approval(&mut view, Decision::Approve, " YES ")
+            .unwrap();
+        assert!(view.approval.is_none());
+        assert_eq!(rx.try_recv().unwrap(), Decision::Approve);
+    }
+
+    #[test]
+    fn a_wider_yes_is_refused_where_the_card_doesnt_offer_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let mut rx = wait_for(&mut view, &mut app, Tier::T2);
+        assert!(
+            app.answer_approval(&mut view, Decision::AllowSession, "")
+                .is_err()
+        );
+        assert!(
+            app.answer_approval(&mut view, Decision::AllowTurn, "")
+                .is_err()
+        );
+        assert!(
+            app.answer_approval(&mut view, Decision::AllowChange, "")
+                .is_err()
+        );
+        app.answer_approval(&mut view, Decision::Deny(None), "")
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), Decision::Deny(None));
+        assert!(
+            app.answer_approval(&mut view, Decision::Approve, "")
+                .is_err(),
+            "nothing left to answer"
+        );
+    }
+
+    #[test]
+    fn a_message_goes_to_the_worker_only_when_reeve_can_take_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        assert!(
+            app.send_message(&mut view, "hello".into()).is_err(),
+            "not connected"
+        );
+        view.ready = true;
+        assert!(app.send_message(&mut view, "   ".into()).is_err(), "empty");
+        app.send_message(&mut view, "what's using my disk?\n".into())
+            .unwrap();
+        assert!(view.busy && view.chat);
+        assert_eq!(view.entries.last().unwrap().text, "what's using my disk?");
+        assert!(matches!(work.try_recv(), Ok(Work::Send(t)) if t == "what's using my disk?"));
+        assert!(
+            app.send_message(&mut view, "and now?".into()).is_err(),
+            "busy"
+        );
+        assert!(work.try_recv().is_err());
+    }
+
+    #[test]
+    fn stop_drops_the_card_as_a_no() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.busy = true;
+        let mut rx = wait_for(&mut view, &mut app, Tier::T1);
+        app.stop(&mut view);
+        assert!(view.approval.is_none());
+        assert!(
+            rx.try_recv().is_err(),
+            "the reply is dropped, which the agent reads as no"
+        );
+    }
 }

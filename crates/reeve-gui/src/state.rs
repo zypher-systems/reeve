@@ -4,7 +4,11 @@
 
 use serde::Serialize;
 
-use reeve_app::view::{Screen, Tile, View};
+use reeve_app::view::{Entry, Screen, Speaker, Tile, ToolView, View};
+use reeve_core::diff::FileDiff;
+use reeve_core::findings::Severity;
+use reeve_core::policy::Tier;
+use reeve_core::receipts::Status;
 
 /// How many CPU samples the window's sparkline gets (one a second).
 pub const CPU_POINTS: usize = 60;
@@ -33,6 +37,133 @@ pub struct State {
     pub nav: Vec<NavItem>,
     /// Which sidebar item is open (its `id`).
     pub open: String,
+    /// The conversation, oldest first (the last [`CHAT_ENTRIES`]).
+    pub chat: Vec<ChatEntry>,
+    /// The reply in flight is still arriving.
+    pub streaming: bool,
+    /// The approval waiting for an answer.
+    pub approval: Option<Approval>,
+    /// sudo wants the password (never the password itself).
+    pub password: Option<PasswordAsk>,
+    /// What the board's tiles show.
+    pub board: BoardData,
+}
+
+/// How much of the conversation the window is sent.
+pub const CHAT_ENTRIES: usize = 300;
+/// A tool's output, cut to this many characters for the window.
+const RESULT_CHARS: usize = 4000;
+
+/// One message or tool call in the chat.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChatEntry {
+    /// `user`, `reeve`, `system`, `error`, `tool`, `reeved`, `drafter`.
+    pub who: &'static str,
+    pub text: String,
+    /// `14:05`.
+    pub at: String,
+    pub tool: Option<ToolCard>,
+    /// What this round cost, USD.
+    pub usd: Option<f64>,
+}
+
+/// A tool call as its card shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToolCard {
+    pub tool: String,
+    /// `T0` … `T3`.
+    pub tier: &'static str,
+    pub summary: String,
+    /// `None` while it runs; else `ok`, `error`, `denied`, `refused`.
+    pub status: Option<&'static str>,
+    pub result: String,
+    pub diff: Option<FileDiff>,
+    /// Its receipt.
+    pub seq: Option<u64>,
+    pub undoable: bool,
+    pub approved_by: Option<String>,
+}
+
+/// The approval card.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Approval {
+    pub tool: String,
+    pub summary: String,
+    pub tier: &'static str,
+    /// What the tier means, for the pill's tooltip.
+    pub tier_means: &'static str,
+    /// Why the policy put it at this tier.
+    pub reasons: Vec<String>,
+    /// It runs as root.
+    pub sudo: bool,
+    /// The model's reason for it.
+    pub why: Option<String>,
+    pub command: Option<String>,
+    pub paths: Vec<String>,
+    pub preview: Option<FileDiff>,
+    pub details: Vec<String>,
+    pub undoable: bool,
+    /// The safeguard floor: only "yes" typed out, or no.
+    pub floor: bool,
+    /// "Allow for this request": the verified change's other steps, or
+    /// every user-level change until this request is answered.
+    pub allow_change: Option<String>,
+    pub allow_turn: bool,
+    /// "Allow for this session", and what it covers.
+    pub allow_session: Option<String>,
+}
+
+/// sudo is asking.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PasswordAsk {
+    /// What sudo said.
+    pub prompt: String,
+    /// The approved step it's for.
+    pub action: String,
+    /// Reeve can keep it this many minutes (0: never).
+    pub minutes: u64,
+}
+
+/// The board's tiles.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+pub struct BoardData {
+    /// Drafted fixes waiting: (title, severity).
+    pub fixes: Vec<(String, &'static str)>,
+    /// Open findings, worst first: (title, severity, times seen).
+    pub findings: Vec<(String, &'static str, u64)>,
+    /// Newest receipts.
+    pub receipts: Vec<ReceiptRow>,
+    /// Today's spend by role: (role, USD).
+    pub roles: Vec<(String, f64)>,
+    /// Today's spend per hour.
+    pub hours: Vec<f64>,
+    /// What changed on the machine in the last day, one line each.
+    pub changed: Vec<String>,
+    /// The day report's headlines: (tone, text).
+    pub headlines: Vec<(&'static str, String)>,
+    /// Standing orders: (name, on, when).
+    pub orders: Vec<(String, bool, String)>,
+    /// Memory notes, newest first: (title, new).
+    pub notes: Vec<(String, bool)>,
+    /// Notes by layer: facts, runbooks, preferences, baselines.
+    pub layers: [usize; 4],
+    /// Disks: (mount, used share 0–1).
+    pub disks: Vec<(String, f64)>,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    pub temp_c: Option<f32>,
+    /// Failed units (`None` until checked).
+    pub failed: Option<Vec<String>>,
+}
+
+/// A receipt on the board.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReceiptRow {
+    pub seq: u64,
+    pub title: String,
+    pub status: &'static str,
+    pub undoable: bool,
+    pub at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -205,6 +336,241 @@ pub fn of(v: &View) -> State {
         },
         nav,
         open,
+        chat: chat(v),
+        streaming: v.streaming,
+        approval: v.approval.as_ref().map(|p| approval(&p.req)),
+        password: password(v),
+        board: board(v),
+    }
+}
+
+pub fn tier(t: Tier) -> &'static str {
+    match t {
+        Tier::T0 => "T0",
+        Tier::T1 => "T1",
+        Tier::T2 => "T2",
+        Tier::T3 => "T3",
+    }
+}
+
+fn tier_means(t: Tier) -> &'static str {
+    match t {
+        Tier::T0 => "Looks only: reads, lists and checks.",
+        Tier::T1 => "Changes your own files and settings, as you.",
+        Tier::T2 => "Changes the system: packages, services, files outside your home, as root.",
+        Tier::T3 => {
+            "The safeguard floor: changes that could break the machine. Asked every time, never covered by YOLO."
+        }
+    }
+}
+
+fn status(s: Status) -> &'static str {
+    match s {
+        Status::Ok => "ok",
+        Status::Error => "error",
+        Status::Denied => "denied",
+        Status::Refused => "refused",
+    }
+}
+
+fn severity(s: Severity) -> &'static str {
+    match s {
+        Severity::Info => "info",
+        Severity::Warning => "warning",
+        Severity::Critical => "critical",
+    }
+}
+
+fn who(s: Speaker) -> &'static str {
+    match s {
+        Speaker::User => "user",
+        Speaker::Reeve => "reeve",
+        Speaker::System => "system",
+        Speaker::Error => "error",
+        Speaker::Tool => "tool",
+        Speaker::Reeved => "reeved",
+        Speaker::Drafter => "drafter",
+    }
+}
+
+/// At most `n` characters, cut on a character boundary.
+fn cut(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+fn card(t: &ToolView) -> ToolCard {
+    ToolCard {
+        tool: t.tool.clone(),
+        tier: tier(t.tier),
+        summary: t.summary.clone(),
+        status: t.status.map(status),
+        result: cut(&t.result, RESULT_CHARS),
+        diff: t.diff.clone(),
+        seq: t.seq,
+        undoable: t.undoable,
+        approved_by: t.approved_by.clone(),
+    }
+}
+
+fn entry(e: &Entry) -> ChatEntry {
+    ChatEntry {
+        who: who(e.who),
+        text: e.text.clone(),
+        at: e.at.format("%H:%M").to_string(),
+        tool: e.tool.as_ref().map(card),
+        usd: e.cost.and_then(|c| c.usd),
+    }
+}
+
+fn chat(v: &View) -> Vec<ChatEntry> {
+    let skip = v.entries.len().saturating_sub(CHAT_ENTRIES);
+    v.entries.iter().skip(skip).map(entry).collect()
+}
+
+fn approval(r: &reeve_core::agent::ApprovalRequest) -> Approval {
+    let floor = r.tier == Tier::T3;
+    Approval {
+        tool: r.tool.clone(),
+        summary: r.summary.clone(),
+        tier: tier(r.tier),
+        tier_means: tier_means(r.tier),
+        reasons: r.reasons.clone(),
+        sudo: r.sudo,
+        why: r.why.clone(),
+        command: r.command.clone(),
+        paths: r.paths.clone(),
+        preview: r.preview.clone(),
+        details: r.details.clone(),
+        undoable: r.undoable,
+        floor,
+        allow_change: r.txn.as_ref().filter(|_| !floor).map(|t| t.goal.clone()),
+        allow_turn: r.can_allow_turn && !floor,
+        allow_session: (r.can_allow_session && !floor)
+            .then(|| r.session_scope.clone().unwrap_or_default()),
+    }
+}
+
+fn password(v: &View) -> Option<PasswordAsk> {
+    v.overlays.iter().rev().find_map(|o| match o {
+        reeve_app::overlay::Overlay::Password(p) => Some(PasswordAsk {
+            prompt: p.prompt.clone(),
+            action: p.action.clone(),
+            minutes: p.minutes,
+        }),
+        _ => None,
+    })
+}
+
+fn changed(v: &View) -> Vec<String> {
+    let Some(rep) = &v.board.report else {
+        return vec![];
+    };
+    let d = &rep.drift;
+    let mut out = Vec::new();
+    let pk = d.installed.len() + d.upgraded.len() + d.touched.len();
+    if pk > 0 {
+        let mut line = plural(pk, "package changed", "packages changed");
+        if !d.removed.is_empty() {
+            line += &format!(", {} removed", d.removed.len());
+        }
+        out.push(line);
+    }
+    if let Some(k) = &d.reboot_for {
+        out.push(format!("kernel {k}: reboot to use it"));
+    }
+    if d.etc_total > 0 {
+        let mine = d.etc.iter().filter(|e| e.by_reeve.is_some()).count();
+        out.push(format!(
+            "{} in /etc, {}",
+            plural(d.etc_total, "file", "files"),
+            if mine > 0 {
+                format!("{mine} by Reeve")
+            } else {
+                "none by Reeve".into()
+            }
+        ));
+    }
+    let units = d.units_enabled.len() + d.units_disabled.len();
+    if units > 0 {
+        out.push(format!(
+            "{} enabled or disabled",
+            plural(units, "service", "services")
+        ));
+    }
+    if out.is_empty() {
+        out.push("nothing changed".into());
+    }
+    out
+}
+
+fn board(v: &View) -> BoardData {
+    use reeve_observer::report::Tone;
+    BoardData {
+        fixes: reeve_app::board::fixes(v)
+            .into_iter()
+            .map(|f| (f.title.clone(), severity(f.severity)))
+            .collect(),
+        findings: reeve_app::board::worst_first(v)
+            .into_iter()
+            .take(6)
+            .map(|f| (f.title.clone(), severity(f.severity), f.count))
+            .collect(),
+        receipts: v
+            .receipts
+            .iter()
+            .take(6)
+            .map(|r| ReceiptRow {
+                seq: r.seq,
+                title: reeve_app::board::receipt_title(r),
+                status: status(r.outcome.status),
+                undoable: r.undo.is_some(),
+                at: r
+                    .ts
+                    .with_timezone(&reeve_app::view::offset())
+                    .format("%H:%M")
+                    .to_string(),
+            })
+            .collect(),
+        roles: v.board.roles.iter().map(|r| (r.0.clone(), r.1)).collect(),
+        hours: v.board.hours.clone(),
+        changed: changed(v),
+        headlines: v
+            .board
+            .report
+            .as_ref()
+            .map(|r| {
+                r.headlines
+                    .iter()
+                    .take(4)
+                    .map(|h| {
+                        let tone = match h.tone {
+                            Tone::Bad => "bad",
+                            Tone::Warn => "warn",
+                            Tone::Info => "info",
+                            Tone::Good => "good",
+                        };
+                        (tone, h.text.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        orders: v.board.orders.clone(),
+        notes: v.board.notes.iter().take(6).cloned().collect(),
+        layers: v.board.layers,
+        disks: v
+            .snap
+            .disks
+            .iter()
+            .filter(|d| d.total > 0)
+            .map(|d| (d.mount.clone(), d.used as f64 / d.total as f64))
+            .collect(),
+        swap_used: v.snap.swap_used,
+        swap_total: v.snap.swap_total,
+        temp_c: v.snap.temp_c,
+        failed: v.failed.clone(),
     }
 }
 

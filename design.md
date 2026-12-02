@@ -59,7 +59,7 @@ askpass socket is the only socket. The diagram is the original plan.*
 | `reeve-observer` | lib | samplers, journal follower, detectors, baselines, findings, notifications, standing-order scheduler |
 | `reeve-app` | lib | what every front end shares: screen state (`View`, overlays, the order form's fields), the controller (`App`: what a worker message, a key or an action does), the worker thread that owns the agent, and a key type of its own so any front end can hand keys in |
 | `reeve-tui` | lib | mission-control UI in a terminal: drawing, the theme, crossterm input, the terminal loop |
-| `reeve-gui` | bin `reeve-gui` | the window (Tauri 2): a controller thread runs `App` as the TUI's loop does and sends the page a serializable `State`; the page (`ui/`, static files, no bundler) sends back commands. Answers sudo as `reeve` does (askpass link, `reeve-gui root`) |
+| `reeve-gui` | bin `reeve-gui` | the window (Tauri 2): a controller thread runs `App` as the TUI's loop does and sends the page a serializable `State`; the page (`ui/`, static files, no bundler) sends back commands (send, stop, answer, password), which call the same `App` actions as the TUI's keys. Answers sudo as `reeve` does (askpass link, `reeve-gui root`) |
 | `reeve-cli` | bin `reeve` | TUI by default; subcommands `receipts`, `undo`, `memory`, `orders`, `daemon`, `key`, `doctor`, `update`, `askpass` |
 | `reeved` | bin | thin `main` around `reeve-observer` |
 
