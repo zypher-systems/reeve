@@ -259,8 +259,10 @@ jobs:
         with:
           name: release-files
           path: dist
-      # With the job's own token, through codevault's API. The notes are
-      # docs/releases/<tag>.md, or what changed since the last release.
+      # With the job's own token, through codevault's API (the guide's
+      # "Publish from CI": make a draft, attach its files). The notes are
+      # docs/releases/<tag>.md; a tag without them stops before any draft.
+      # JSON goes through python3, which the runner image has (jq it may not).
       - name: draft release
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -268,18 +270,16 @@ jobs:
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           api="${GITHUB_SERVER_URL}/api/repos/${GITHUB_REPOSITORY/\//\~}/releases"
-          auth=(-H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json")
-          if [ -f "docs/releases/${tag}.md" ]; then
-            notes=$(cat "docs/releases/${tag}.md")
-          else
-            notes=$(curl -fsS -X POST "${auth[@]}" --data "$(jq -n --arg tag "$tag" '{tag: $tag}')" "$api/notes" | jq -r .notes)
-          fi
-          body=$(jq -n --arg tag "$tag" --arg title "Reeve ${tag}" --arg notes "$notes" \
-            '{tag: $tag, title: $title, notes: $notes, draft: true}')
-          id=$(curl -fsS -X POST "${auth[@]}" --data "$body" "$api" | jq -r .id)
+          notes="docs/releases/${tag}.md"
+          test -f "$notes" || { echo "::error::no release notes: write $notes"; exit 1; }
+          body=$(python3 -c 'import json,sys; print(json.dumps({"tag": sys.argv[1], "title": "Reeve " + sys.argv[1], "notes": open(sys.argv[2]).read(), "draft": True}))' "$tag" "$notes")
+          answer=$(curl -fsS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" --data "$body" "$api")
+          id=$(printf '%s' "$answer" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("id"); print(v if isinstance(v, int) else "")')
+          test -n "$id" || { echo "::error::codevault's answer had no release id: $answer"; exit 1; }
           for f in dist/*.tar.gz dist/*.rpm dist/*.deb dist/*.tar.xz dist/SHA256SUMS dist/SHA256SUMS.sig dist/install.sh dist/PKGBUILD dist/reeve.spec; do
             curl -fsS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/octet-stream" \
-              --data-binary "@$f" "$api/$id/assets?name=$(basename "$f")" > /dev/null
+              --data-binary "@$f" "$api/$id/assets?name=$(basename "$f")" > /dev/null \
+              || { echo "::error::attaching $(basename "$f") failed: draft $id is incomplete; delete it before tagging again"; exit 1; }
             echo "attached $(basename "$f")"
           done
           echo "draft: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}"
