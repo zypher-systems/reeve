@@ -6,6 +6,7 @@
 
 pub mod board;
 pub mod controller;
+pub mod frontlock;
 pub mod key;
 pub mod orderform;
 pub mod overlay;

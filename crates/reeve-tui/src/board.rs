@@ -14,7 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use reeve_core::findings::{Finding, Severity};
+use reeve_core::findings::Severity;
 use reeve_core::policy::Tier;
 use reeve_core::receipts::Status;
 use reeve_core::spend::format_usd;
@@ -23,7 +23,7 @@ use crate::draw::{
     SPINNER, braille, char_wrap, cursor_pos, gib, pad, rate, short_model, truncate, uptime,
 };
 use crate::theme::Theme;
-use reeve_app::board::{chip, last_reeve, receipt_title};
+use reeve_app::board::{chip, fixes, last_reeve, receipt_title, worst_first};
 use reeve_app::view::{Screen, Tile, View};
 
 /// Wide enough for the strip's eight mini tiles; below it, one row of pills.
@@ -625,21 +625,6 @@ fn head(tile: Tile, v: &View, t: &Theme) -> (Vec<Span<'static>>, Body) {
             )
         }
     }
-}
-
-/// Live findings with a drafted fix.
-pub(crate) fn fixes(v: &View) -> Vec<&Finding> {
-    v.findings
-        .iter()
-        .filter(|f| f.is_live() && f.proposal.is_some())
-        .collect()
-}
-
-/// Findings, worst first, then the most frequent.
-pub(crate) fn worst_first(v: &View) -> Vec<&Finding> {
-    let mut out: Vec<&Finding> = v.findings.iter().filter(|f| f.is_live()).collect();
-    out.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.count.cmp(&a.count)));
-    out
 }
 
 fn count(n: u64) -> String {

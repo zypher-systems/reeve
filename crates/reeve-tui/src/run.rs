@@ -41,7 +41,7 @@ pub fn run(cfg: Config, home: PathBuf) -> io::Result<()> {
     let mut theme = theme_source
         .changed()
         .unwrap_or_else(|| Theme::named(&cfg.ui.theme, mode));
-    let (mut app, mut view, ui_rx) = App::start(cfg, home, "tui");
+    let (mut app, mut view, ui_rx) = App::start(cfg, home, "tui").map_err(io::Error::other)?;
 
     let mouse = app.cfg.ui.mouse;
     let mut term = setup(mouse)?;

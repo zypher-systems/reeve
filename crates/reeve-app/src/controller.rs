@@ -61,6 +61,8 @@ pub struct App {
     /// new one): `n` (or `e` on the order) brings one back, until Reeve
     /// quits.
     pub order_drafts: HashMap<Option<String>, Box<crate::orderform::OrderForm>>,
+    /// One front end at a time: held until this one exits.
+    pub front_lock: crate::frontlock::FrontLock,
 }
 
 impl App {
@@ -70,7 +72,15 @@ impl App {
     /// The front end then draws the `View`, hands keys in with
     /// [`App::on_key`], and passes every message from the receiver to
     /// [`App::receive`].
-    pub fn start(cfg: Config, home: PathBuf, front: &str) -> (App, View, Receiver<UiMsg>) {
+    ///
+    /// Only one front end runs at a time: while another holds
+    /// `~/.reeve/frontend.lock`, this says which one, and starts nothing.
+    pub fn start(
+        cfg: Config,
+        home: PathBuf,
+        front: &str,
+    ) -> Result<(App, View, Receiver<UiMsg>), String> {
+        let front_lock = crate::frontlock::take(&home, front)?;
         // The starter skills, once: deleted ones stay deleted.
         let _ = reeve_core::skills::Skills::new(&home).seed_examples_once();
         let host = HostInfo::read();
@@ -126,12 +136,13 @@ impl App {
             board_at: None,
             report_at: None,
             order_drafts: HashMap::new(),
+            front_lock,
         };
         view.memory = app.memory.counts();
         app.poll_observer(&mut view);
         app.refresh_board(&mut view);
         app.connect_quietly(&mut view);
-        (app, view, ui_rx)
+        Ok((app, view, ui_rx))
     }
 }
 

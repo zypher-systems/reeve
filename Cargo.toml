@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/reeve-core", "crates/reeve-observer", "crates/reeve-app", "crates/reeve-tui", "crates/reeve-cli"]
+members = ["crates/reeve-core", "crates/reeve-observer", "crates/reeve-app", "crates/reeve-tui", "crates/reeve-gui", "crates/reeve-cli"]
 default-members = ["crates/reeve-cli"]
 
 [workspace.package]
-version = "0.9.3"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"

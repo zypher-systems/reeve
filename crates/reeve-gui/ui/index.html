@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reeve</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <aside class="sidebar" aria-label="Reeve">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <div>
+          <div class="brand-name">Reeve</div>
+          <div class="brand-host" id="host-name">…</div>
+        </div>
+      </div>
+      <nav id="nav" class="nav"></nav>
+      <div class="sidebar-foot">
+        <div class="conn" id="conn">
+          <span class="dot" id="conn-dot"></span>
+          <span id="conn-text">connecting…</span>
+        </div>
+        <div class="observer" id="observer"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs" id="crumbs"></div>
+        <div class="topbar-right">
+          <button class="chip" id="spend-chip" type="button" title="Spend today and this month"></button>
+          <span class="pill pill-warn" id="yolo-pill" hidden title="Auto-approve is on: approvals are answered yes, receipts and snapshots are still taken">YOLO</span>
+        </div>
+      </header>
+      <section class="content" id="content" aria-live="polite"></section>
+    </main>
+  </div>
+
+  <div id="blocked" class="blocked" hidden>
+    <div class="blocked-card">
+      <span class="mark mark-lg" aria-hidden="true"></span>
+      <h1>Reeve can't open here</h1>
+      <p id="blocked-why"></p>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

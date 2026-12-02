@@ -146,3 +146,19 @@ pub fn chip(v: &View) -> Option<String> {
         _ => return None,
     })
 }
+
+/// Live findings with a drafted fix.
+pub fn fixes(v: &View) -> Vec<&reeve_core::findings::Finding> {
+    v.findings
+        .iter()
+        .filter(|f| f.is_live() && f.proposal.is_some())
+        .collect()
+}
+
+/// Findings, worst first, then the most frequent.
+pub fn worst_first(v: &View) -> Vec<&reeve_core::findings::Finding> {
+    let mut out: Vec<&reeve_core::findings::Finding> =
+        v.findings.iter().filter(|f| f.is_live()).collect();
+    out.sort_by(|a, b| b.severity.cmp(&a.severity).then(b.count.cmp(&a.count)));
+    out
+}

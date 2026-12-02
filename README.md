@@ -283,6 +283,19 @@ Reeve reads your machine, so what it sends a model could include keys from dotfi
 
 It's pattern matching, not a guarantee: a secret in a format Reeve doesn't recognize gets through.
 
+## The window (early)
+
+`reeve-gui` is Reeve in a desktop window, beside the TUI rather than in place of it: the same agent,
+approvals and receipts, made for the mouse. It is early: the sidebar and the board are there, and the
+chat, approvals and each area come in the next releases. Only one front end runs at a time, so a
+window opened while the TUI runs (or the other way round) says which one is open. It isn't packaged
+yet; from source it needs the webkit2gtk 4.1 development files (`webkit2gtk4.1-devel` on Fedora,
+`libwebkit2gtk-4.1-dev` on Debian and Ubuntu, `webkit2gtk-4.1` on Arch):
+
+```sh
+cargo run --release -p reeve-gui
+```
+
 ## The TUI
 
 Home is the **board**: every tile at a glance, each on its own function key.
@@ -341,5 +354,6 @@ crates/reeve-core      config, keys, providers, pricing, ledger, agent, policy (
 crates/reeve-observer  sampler, journal follower, baselines, detectors, notifications, drafter, the reeved loop
 crates/reeve-app       what every front end shares: screen state, the controller, the worker that owns the agent
 crates/reeve-tui       the board, the chat, and the tiles, drawn in a terminal
+crates/reeve-gui       the `reeve-gui` window (Tauri): the same controller, drawn by a web view
 crates/reeve-cli       the `reeve` binary
 ```

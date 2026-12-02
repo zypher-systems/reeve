@@ -1,0 +1,68 @@
+//! `reeve-gui`: Reeve in a window. The same controller and worker as the
+//! TUI (`reeve-app`), drawn by a web view. Only one front end runs at a
+//! time; a window opened while the TUI runs says so.
+
+#![forbid(unsafe_code)]
+
+mod bridge;
+mod state;
+
+use std::process::ExitCode;
+use std::sync::mpsc;
+
+use reeve_core::config;
+
+use bridge::Cmd;
+
+/// The page loaded: send it the state.
+#[tauri::command]
+fn hello(cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Hello);
+}
+
+/// Open a sidebar item.
+#[tauri::command]
+fn open(id: String, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Open(id));
+}
+
+/// Reeve's config and home, made private as `reeve` does.
+fn start() -> bridge::Start {
+    let home = config::home_dir();
+    config::private_dir(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let cfg = config::load_at(&home).map_err(|e| e.to_string())?;
+    Ok((cfg, home))
+}
+
+fn main() -> ExitCode {
+    // sudo runs this binary too: as the askpass link, and as `reeve-gui
+    // root` for the root file helper (both are `current_exe()`), exactly
+    // as it runs `reeve`. Neither reads Reeve's config or opens a window.
+    let argv0 = std::env::args().next().unwrap_or_default();
+    if std::path::Path::new(&argv0)
+        .file_name()
+        .is_some_and(|n| n == reeve_core::sudo::HELPER_NAME)
+    {
+        return ExitCode::from(reeve_core::sudo::helper_main() as u8);
+    }
+    if std::env::args().nth(1).as_deref() == Some("root") {
+        return ExitCode::from(reeve_core::root::root_main() as u8);
+    }
+
+    let (tx, rx) = mpsc::channel::<Cmd>();
+    let result = tauri::Builder::default()
+        .manage(tx)
+        .invoke_handler(tauri::generate_handler![hello, open])
+        .setup(move |app| {
+            bridge::spawn(start(), app.handle().clone(), rx);
+            Ok(())
+        })
+        .run(tauri::generate_context!());
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("reeve-gui: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

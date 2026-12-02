@@ -13,6 +13,7 @@ reeve-observer.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true
 chrono.workspace = true
+rustix.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
 
