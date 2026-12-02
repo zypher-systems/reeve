@@ -144,16 +144,17 @@ jobs:
           set -eu
           version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="reeve-gui"))')
           sed -i -e "s/^reeve = \"\*\"$/reeve = \"= $version\"/" \
-                 -e "s/^depends = \"reeve, /depends = \"reeve (= $version), /" crates/reeve-gui/Cargo.toml
+                 -e "s/^depends = \"reeve, /depends = \"reeve (= $version-1), /" crates/reeve-gui/Cargo.toml
           grep -q "^reeve = \"= $version\"$" crates/reeve-gui/Cargo.toml
-          grep -q "^depends = \"reeve (= $version), " crates/reeve-gui/Cargo.toml
+          grep -q "^depends = \"reeve (= $version-1), " crates/reeve-gui/Cargo.toml
           cargo install cargo-generate-rpm --locked --version 0.16.1
           cargo generate-rpm -p crates/reeve-gui --target "$GUI_TARGET" -o dist/
           rpm -qpR dist/reeve-gui-*.rpm | grep -q "^reeve = $version"
           rpm -qlp dist/reeve-gui-*.rpm | grep -q /usr/share/applications/systems.zypher.reeve.desktop
           cargo install cargo-deb --locked --version 3.8.0
           cargo deb -p reeve-gui --no-build --no-strip --target "$GUI_TARGET" -o dist/
-          dpkg-deb --field dist/reeve-gui_*.deb Depends | grep -q "reeve (= $version)"
+          # Debian versions carry the package revision: reeve's is $version-1.
+          dpkg-deb --field dist/reeve-gui_*.deb Depends | grep -q "reeve (= $version-1)"
           dpkg-deb --contents dist/reeve-gui_*.deb | grep -q usr/share/icons/hicolor/512x512/apps/systems.zypher.reeve.png
           ls -l dist/
       - uses: actions/upload-artifact@v4
@@ -249,7 +250,7 @@ jobs:
           set -eu
           rm -f /etc/dpkg/dpkg.cfg.d/excludes
           apt-get update -qq
-          apt-get install -y -qq ./dist/reeve_*.deb ./dist/reeve-gui_*.deb > /dev/null
+          apt-get install -y --no-install-recommends ./dist/reeve_*.deb ./dist/reeve-gui_*.deb
           /usr/bin/reeve-gui --version
           test -f /usr/share/applications/systems.zypher.reeve.desktop
           apt-get remove -y -qq reeve-gui reeve > /dev/null
