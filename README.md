@@ -23,15 +23,19 @@ curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh
 This installs `/usr/local/bin/reeve` (using sudo for the copy) and the `reeved` user service, starts the
 observer, and checks the release's `SHA256SUMS` against Reeve's release key (`release/reeve-release.pub.pem`,
 with OpenSSL) and every download against those sums. Options: `--user` (everything under `~/.local`, no sudo),
-`--no-start`, `--version v0.1.0`, `--uninstall`. Your data in `~/.reeve` is never touched.
+`--gui` (Reeve's window too, with its entry in your applications menu), `--no-start`, `--version v0.1.0`,
+`--uninstall`. Your data in `~/.reeve` is never touched.
 
 Packages:
 
-- **Fedora:** `sudo dnf install ./reeve-<version>-1.x86_64.rpm` from the release, or build from source with
-  the release's `reeve.spec` (offline, from the release's source and vendored-crates tarballs, their
-  checksums filled in): `spectool -g -R reeve.spec && rpmbuild -ba reeve.spec`.
-- **Debian / Ubuntu:** `sudo apt install ./reeve_<version>-1_amd64.deb` from the release.
-- **Arch / Omarchy:** the release's `PKGBUILD` (`reeve-bin`), or `packaging/arch/reeve` to build from source.
+- **Fedora:** `sudo dnf install ./reeve-<version>-1.x86_64.rpm` from the release (and
+  `./reeve-gui-<version>-1.x86_64.rpm` for the window), or build from source with the release's `reeve.spec`
+  (offline, from the release's source and vendored-crates tarballs, their checksums filled in):
+  `spectool -g -R reeve.spec && rpmbuild -ba reeve.spec` (`--without gui` skips the window's subpackage).
+- **Debian / Ubuntu:** `sudo apt install ./reeve_<version>-1_amd64.deb` from the release (and
+  `./reeve-gui_<version>-1_amd64.deb`; Debian 12 or Ubuntu 22.04 and later).
+- **Arch / Omarchy:** the release's `PKGBUILD` (`reeve-bin`) and `reeve-gui-bin.PKGBUILD`, or
+  `packaging/arch/reeve` to build both from source.
 - **Anything else:** the installer above; the binaries are static, so they run on any Linux on x86_64. Releases after 0.9.1 have no aarch64 build; build from source there: `cargo install --git https://codevault.sh/zypher-systems/Reeve reeve-cli`.
 
 Every archive and package carries `third-party/`: the licenses of the crates built into Reeve.
@@ -283,6 +287,22 @@ Reeve reads your machine, so what it sends a model could include keys from dotfi
 
 It's pattern matching, not a guarantee: a secret in a format Reeve doesn't recognize gets through.
 
+## The window (early)
+
+`reeve-gui` is Reeve in a desktop window, beside the TUI rather than in place of it: the same agent,
+approvals and receipts, made for the mouse. The board, the chat, approval cards, sudo's password dialog,
+every area (undo from Activity, findings, orders, memory and skills, health, spend), Settings for
+connections, keys and models, search, the standing-order form and an editor for notes, skills and
+order files are there. Only one front end runs at a time, so a
+window opened while the TUI runs (or the other way round) says which one is open. It comes as
+the `reeve-gui` package beside `reeve` (or `install.sh --gui`), and `reeve update` updates both. From source
+it needs the webkit2gtk 4.1 development files (`webkit2gtk4.1-devel` on Fedora, `libwebkit2gtk-4.1-dev` on
+Debian and Ubuntu, `webkit2gtk-4.1` on Arch):
+
+```sh
+cargo run --release -p reeve-gui
+```
+
 ## The TUI
 
 Home is the **board**: every tile at a glance, each on its own function key.
@@ -339,6 +359,8 @@ of your own goes in `~/.reeve/themes/<name>.toml` with the keys of Omarchy's `co
 ```
 crates/reeve-core      config, keys, providers, pricing, ledger, agent, policy (tiers), tools, receipts, undo
 crates/reeve-observer  sampler, journal follower, baselines, detectors, notifications, drafter, the reeved loop
-crates/reeve-tui       the board, the chat, and the tiles
+crates/reeve-app       what every front end shares: screen state, the controller, the worker that owns the agent
+crates/reeve-tui       the board, the chat, and the tiles, drawn in a terminal
+crates/reeve-gui       the `reeve-gui` window (Tauri): the same controller, drawn by a web view
 crates/reeve-cli       the `reeve` binary
 ```

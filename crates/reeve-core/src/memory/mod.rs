@@ -335,7 +335,9 @@ impl Memory {
 
     /// A note's file.
     pub fn path(&self, layer: Layer, id: &str) -> PathBuf {
-        self.dir.join(layer.dir()).join(format!("{id}.md"))
+        self.dir
+            .join(layer.dir())
+            .join(format!("{}.md", crate::names::component(id)))
     }
 
     /// Every note in a layer, newest first.

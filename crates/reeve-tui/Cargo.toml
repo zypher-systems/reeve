@@ -10,6 +10,7 @@ description = "Mission-control TUI for Reeve"
 [dependencies]
 reeve-core.workspace = true
 reeve-observer.workspace = true
+reeve-app.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 tokio.workspace = true

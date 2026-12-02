@@ -4,15 +4,106 @@ name: ci
 on:
   push:
     branches: [main, dev, "*-patch", "*-hotfix"]
+    # Keep in step with IGNORED_* in tools/ci/decide.py.
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
+  # Skips the long jobs when an earlier push or PR run of this same commit
+  # already passed them: a patch branch reaches dev, and dev reaches main,
+  # by fast-forward, so the commit is usually one CI has tested.
+  decide:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The job's own token reads this repository's runs; `checks: read` lets it.
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+      reason: ${{ steps.check.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The script comes from a trusted copy: the PR's base, the previous tip
+      # for a push to dev or main, or dev for any other branch. None (the
+      # first run after it lands, say) means a full run.
+      - id: check
+        shell: bash
+        run: |
+          set -uo pipefail
+          case "$EVENT:$CI_REF" in
+            pull_request:*) base=$PR_BASE ;;
+            push:refs/heads/dev | push:refs/heads/main) base=$PUSH_BEFORE ;;
+            *) base=$(git rev-parse -q --verify origin/dev) ;;
+          esac
+          script=$(mktemp -d)/decide.py
+          if [ -n "$base" ] && [ "${base//0/}" != "" ] && git show "$base:tools/ci/decide.py" > "$script" 2>/dev/null; then
+            CI_BASE=$base python3 "$script"
+          else
+            echo "Running everything: no trusted copy of the decision script (base: ${base:-none})"
+            { echo "skip=false"; echo "reason=no trusted decision script"; } >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CI_API: https://codevault.sh/api
+          CI_REPO: ${{ github.repository }}
+          CI_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_REF: ${{ github.ref }}
+          CI_WORKFLOW: ${{ github.workflow }}
+          CI_LONG_JOBS: clippy,test,gui
+          CI_TOKEN: ${{ github.token }}
+
+  # Quick checks that build nothing: always run.
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup from rust-lang.org; rust-toolchain.toml picks 1.88.0 with
+      # rustfmt and clippy on the first cargo call.
+      - name: Rust
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: installer syntax
+        run: sh -n install.sh && sh -n packaging/dist.sh && sh -n packaging/dist-gui.sh
+      - name: decision script
+        run: python3 -m py_compile tools/ci/decide.py
+
+  # Everything but the GUI, which needs the webkit2gtk libraries (see `gui`).
+  clippy:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: clippy
+        run: cargo clippy --workspace --exclude reeve-gui --all-targets -- -D warnings
+
+  test:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     # As on a machine: --init reaps what a test leaves behind when its parent
     # is gone, and the checks run as an ordinary account with sudo, not as
     # root, as GitHub's runner user did (a root process reads and writes
@@ -24,9 +115,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # rustup from rust-lang.org; rust-toolchain.toml picks 1.88.0 with
-      # rustfmt and clippy on the first cargo call. as-ci runs a command as
-      # the account, in the checkout.
+      # as-ci runs a command as the account, in the checkout.
       - name: Account and Rust
         run: |
           set -eu
@@ -40,13 +129,39 @@ jobs:
           SH
           chmod 0755 /usr/local/bin/as-ci
           as-ci sh -c "curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none"
-      - name: fmt
-        run: as-ci cargo fmt --all -- --check
-      - name: clippy
-        run: as-ci cargo clippy --workspace --all-targets -- -D warnings
+      # cargo test runs each crate's tests in parallel threads.
       - name: test
-        run: as-ci cargo test --workspace
+        run: as-ci cargo test --workspace --exclude reeve-gui
       - name: version
         run: as-ci cargo run -p reeve-cli -- --version
-      - name: installer syntax
-        run: sh -n install.sh && sh -n packaging/dist.sh
+
+  # The window (Tauri) links webkit2gtk, so it builds where those libraries
+  # are, in a job of its own. Its clippy and tests share one job because both
+  # compile webkit's bindings, the slow part, and the second reuses the first.
+  gui:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: webkit2gtk and Rust
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev > /dev/null
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: clippy
+        run: cargo clippy -p reeve-gui --all-targets -- -D warnings
+      - name: test
+        run: cargo test -p reeve-gui
+
+  skipped:
+    needs: decide
+    if: needs.decide.outputs.skip == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "Long jobs skipped. ${{ needs.decide.outputs.reason }}"

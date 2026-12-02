@@ -12,6 +12,9 @@
 //! - A pacman package: hand off to the AUR helper.
 //! - A cargo build: refuse, and say how to rebuild.
 //!
+//! Reeve's window (reeve-gui), where it's installed beside reeve, goes in the
+//! same step: it needs reeve of the same version.
+//!
 //! Rolling back installs the version the last update replaced, from its own
 //! release, checked the same way. Nothing kept in your home is ever copied
 //! into a system directory.
@@ -44,19 +47,28 @@ enum Kind {
         prefix: PathBuf,
         user: bool,
         has_unit: bool,
+        /// The window is installed there too.
+        gui: bool,
     },
-    /// The release RPM, through dnf.
-    Rpm { dnf: String, downgrade: bool },
-    /// The release .deb, through apt-get.
-    Deb { downgrade: bool },
+    /// The release RPM (and the window's), through dnf.
+    Rpm {
+        dnf: String,
+        downgrade: bool,
+        gui: bool,
+    },
+    /// The release .deb (and the window's), through apt-get.
+    Deb { downgrade: bool, gui: bool },
     /// The repository the package came from, through its package manager.
     Repo {
         /// `dnf5 upgrade -y reeve-0.8.1`, run with sudo.
         command: Vec<String>,
         repo: String,
     },
-    /// The AUR helper.
-    Aur { helper: String, package: String },
+    /// The AUR helper, for reeve's package and the window's.
+    Aur {
+        helper: String,
+        packages: Vec<String>,
+    },
 }
 
 struct Plan {
@@ -121,7 +133,16 @@ pub fn run(home: &Path, opts: Opts) -> Result<(), String> {
         .map_err(|e| format!("can't tell where this reeve is: {e}"))?;
     let me = update::user_home().unwrap_or_default();
     let install = update::classify(&bin, &me, update::package_owner);
-    let plan = plan(&install, &me, running, to, latest, &Distro::detect())?;
+    let gui = gui_beside(&install);
+    let plan = plan(
+        &install,
+        &me,
+        running,
+        to,
+        latest,
+        &Distro::detect(),
+        gui.as_deref(),
+    )?;
     println!("{}", plan.describe);
     if let Some(u) = &notes {
         println!("What's new: {u}");
@@ -145,6 +166,19 @@ pub fn run(home: &Path, opts: Opts) -> Result<(), String> {
             s.installed = after.map(|v| v.to_string());
         });
     }
+    // The window went in the same step; say so if it didn't follow.
+    if gui.is_some() {
+        if let Some(g) = bin.parent().map(|d| d.join("reeve-gui")) {
+            match version_of(&g) {
+                Some(v) if v == to => {}
+                v => eprintln!(
+                    "note: {} reports {}, not {to}",
+                    g.display(),
+                    v.map_or("no version".into(), |v| v.to_string())
+                ),
+            }
+        }
+    }
     let aur = matches!(plan.kind, Kind::Aur { .. });
     let result = match (outcome, after) {
         (Err(e), _) => Err(e),
@@ -161,8 +195,9 @@ pub fn run(home: &Path, opts: Opts) -> Result<(), String> {
         )),
     };
     let back = match &plan.kind {
-        Kind::Aur { package, .. } => format!(
-            "To go back, install {running} from the pacman cache: ls /var/cache/pacman/pkg/{package}-*, then sudo pacman -U <file>."
+        Kind::Aur { packages, .. } => format!(
+            "To go back, install {running} from the pacman cache: ls /var/cache/pacman/pkg/{}-*, then sudo pacman -U <file>.",
+            packages[0]
         ),
         _ => format!("`reeve update --rollback` goes back to {running}."),
     };
@@ -208,6 +243,21 @@ pub fn run(home: &Path, opts: Opts) -> Result<(), String> {
     Ok(())
 }
 
+/// The window's package (or `reeve-gui` for an installer copy), when it's
+/// installed beside this reeve.
+fn gui_beside(install: &Install) -> Option<String> {
+    match install {
+        Install::Copied { prefix, .. } => prefix
+            .join("bin/reeve-gui")
+            .is_file()
+            .then(|| "reeve-gui".into()),
+        Install::Rpm { .. } => update::gui_package("rpm"),
+        Install::Deb { .. } => update::gui_package("dpkg"),
+        Install::Pacman { .. } => update::gui_package("pacman"),
+        Install::Source(_) | Install::Unknown(_) => None,
+    }
+}
+
 fn plan(
     install: &Install,
     me: &Path,
@@ -215,8 +265,12 @@ fn plan(
     to: Version,
     latest: bool,
     distro: &Distro,
+    gui: Option<&str>,
 ) -> Result<Plan, String> {
-    let head = format!("Reeve {running} → {to}");
+    let head = match gui {
+        Some(g) => format!("Reeve {running} → {to}, with the window ({g})"),
+        None => format!("Reeve {running} → {to}"),
+    };
     match install {
         Install::Source(p) => Err(format!(
             "{} was built from source; update the checkout and rebuild it (cargo install --path crates/reeve-cli)",
@@ -248,6 +302,7 @@ fn plan(
                     prefix: prefix.clone(),
                     user: *user,
                     has_unit,
+                    gui: gui.is_some(),
                 },
             })
         }
@@ -268,7 +323,9 @@ fn plan(
                 // comes from that repository and no other, signed its way,
                 // or nothing changes.
                 Source::Repo(repo) => {
-                    let spec = format!("{package}-{to}");
+                    let mut specs = vec![format!("{package}-{to}")];
+                    specs.extend(gui.map(|g| format!("{g}-{to}")));
+                    let spec = specs.join(" ");
                     // dnf5 takes the named items from the repository and
                     // dependencies from anywhere; dnf 4 can only narrow to it.
                     let only = if dnf == "dnf5" {
@@ -283,7 +340,7 @@ fn plan(
                             "{head} ({package} comes from the {repo} repository)\nRun: sudo {dnf} {verb} -y {only} {spec}. If {repo} doesn't have {to} yet, nothing changes."
                         ),
                         kind: Kind::Repo {
-                            command: vec![dnf, verb.into(), "-y".into(), only, spec],
+                            command: [vec![dnf, verb.into(), "-y".into(), only], specs].concat(),
                             repo: repo.clone(),
                         },
                     })
@@ -295,11 +352,24 @@ fn plan(
                     method: "rpm".into(),
                     tier: Tier::T2,
                     describe: format!(
-                        "{head} ({package} is an RPM)\nDownload {} from {}, check it against SHA256SUMS, then run: sudo {dnf} {verb} -y <that file>",
-                        update::rpm_name(to),
-                        update::download_base(to)
+                        "{head} ({package} is an RPM)\nDownload {} from {}, check it against SHA256SUMS, then run: sudo {dnf} {verb} -y <{}>",
+                        if gui.is_some() {
+                            format!("{} and {}", update::rpm_name(to), update::gui_rpm_name(to))
+                        } else {
+                            update::rpm_name(to)
+                        },
+                        update::download_base(to),
+                        if gui.is_some() {
+                            "those files"
+                        } else {
+                            "that file"
+                        }
                     ),
-                    kind: Kind::Rpm { dnf, downgrade },
+                    kind: Kind::Rpm {
+                        dnf,
+                        downgrade,
+                        gui: gui.is_some(),
+                    },
                 }),
             }
         }
@@ -325,12 +395,15 @@ fn plan(
                             repo.name
                         ));
                     };
-                    let spec = format!("{package}={version}");
+                    let mut specs = vec![format!("{package}={version}")];
+                    // The window's package carries the same version.
+                    specs.extend(gui.map(|g| format!("{g}={version}")));
+                    let spec = specs.join(" ");
                     let mut command = vec!["apt-get".to_string(), "install".into(), "-y".into()];
                     if downgrade {
                         command.push("--allow-downgrades".into());
                     }
-                    command.push(spec.clone());
+                    command.extend(specs);
                     Ok(Plan {
                         method: format!("deb ({})", repo.name),
                         tier: Tier::T2,
@@ -351,11 +424,23 @@ fn plan(
                     method: "deb".into(),
                     tier: Tier::T2,
                     describe: format!(
-                        "{head} ({package} is a Debian package)\nDownload {} from {}, check it against SHA256SUMS, then run: sudo apt-get install -y{allow} <that file>",
-                        update::deb_name(to),
-                        update::download_base(to)
+                        "{head} ({package} is a Debian package)\nDownload {} from {}, check it against SHA256SUMS, then run: sudo apt-get install -y{allow} <{}>",
+                        if gui.is_some() {
+                            format!("{} and {}", update::deb_name(to), update::gui_deb_name(to))
+                        } else {
+                            update::deb_name(to)
+                        },
+                        update::download_base(to),
+                        if gui.is_some() {
+                            "those files"
+                        } else {
+                            "that file"
+                        }
                     ),
-                    kind: Kind::Deb { downgrade },
+                    kind: Kind::Deb {
+                        downgrade,
+                        gui: gui.is_some(),
+                    },
                 }),
             }
         }
@@ -375,16 +460,16 @@ fn plan(
                     update::download_base(to)
                 ));
             };
+            let mut packages = vec![package.clone()];
+            packages.extend(gui.map(String::from));
             Ok(Plan {
                 method: "aur".into(),
                 tier: Tier::T2,
                 describe: format!(
-                    "{head} ({package} comes from pacman)\nRun: {helper} -S {package}"
+                    "{head} ({package} comes from pacman)\nRun: {helper} -S {}",
+                    packages.join(" ")
                 ),
-                kind: Kind::Aur {
-                    helper,
-                    package: package.clone(),
-                },
+                kind: Kind::Aur { helper, packages },
             })
         }
     }
@@ -396,10 +481,19 @@ async fn execute(plan: &Plan, to: Version, dir: &Path) -> Result<String, String>
             prefix,
             user,
             has_unit,
+            gui,
         } => {
             let target = update::target().ok_or("there's no prebuilt Reeve for this CPU")?;
             let asset = update::tarball_name(target);
-            let tar = fetch_checked(dir, to, &asset).await?;
+            let mut names = vec![asset];
+            if *gui {
+                names.push(
+                    update::gui_tarball_name().ok_or("there's no prebuilt window for this CPU")?,
+                );
+            }
+            let got = fetch_checked(dir, to, &names).await?;
+            let tar = got[0].clone();
+            let gui_tar = got.get(1).cloned();
             status(
                 Command::new("tar").arg("-C").arg(dir).arg("-xzf").arg(&tar),
                 "tar",
@@ -414,7 +508,7 @@ async fn execute(plan: &Plan, to: Version, dir: &Path) -> Result<String, String>
                     ));
                 }
             }
-            let args = update::installer_args(&tar, prefix, *user, *has_unit);
+            let args = update::installer_args(&tar, prefix, *user, *has_unit, gui_tar.as_deref());
             status(
                 Command::new("sh").arg(src.join("install.sh")).args(&args),
                 "the installer",
@@ -424,25 +518,38 @@ async fn execute(plan: &Plan, to: Version, dir: &Path) -> Result<String, String>
                 prefix.join("bin").display()
             ))
         }
-        Kind::Rpm { dnf, downgrade } => {
-            let rpm = fetch_checked(dir, to, &update::rpm_name(to)).await?;
+        Kind::Rpm {
+            dnf,
+            downgrade,
+            gui,
+        } => {
+            let mut names = vec![update::rpm_name(to)];
+            if *gui {
+                names.push(update::gui_rpm_name(to));
+            }
+            // One transaction: the window needs reeve of its own version.
+            let rpms = fetch_checked(dir, to, &names).await?;
             let verb = if *downgrade { "downgrade" } else { "upgrade" };
             status(
                 Command::new("sudo")
                     .args([dnf.as_str(), verb, "-y"])
-                    .arg(&rpm),
+                    .args(&rpms),
                 dnf,
             )?;
             Ok(format!("Reeve {to} installed with {dnf}"))
         }
-        Kind::Deb { downgrade } => {
-            let deb = fetch_checked(dir, to, &update::deb_name(to)).await?;
+        Kind::Deb { downgrade, gui } => {
+            let mut names = vec![update::deb_name(to)];
+            if *gui {
+                names.push(update::gui_deb_name(to));
+            }
+            let debs = fetch_checked(dir, to, &names).await?;
             let mut cmd = Command::new("sudo");
             cmd.args(["apt-get", "install", "-y"]);
             if *downgrade {
                 cmd.arg("--allow-downgrades");
             }
-            status(cmd.arg(&deb), "apt-get")?;
+            status(cmd.args(&debs), "apt-get")?;
             Ok(format!("Reeve {to} installed with apt-get"))
         }
         Kind::Repo { command, repo } => {
@@ -461,24 +568,26 @@ async fn execute(plan: &Plan, to: Version, dir: &Path) -> Result<String, String>
                 "Reeve {to} installed from the {repo} repository with {tool}"
             ))
         }
-        Kind::Aur { helper, package } => {
-            status(Command::new(helper).args(["-S", package.as_str()]), helper)?;
-            Ok(format!("{package} reinstalled with {helper}"))
+        Kind::Aur { helper, packages } => {
+            status(Command::new(helper).arg("-S").args(packages), helper)?;
+            Ok(format!(
+                "{} reinstalled with {helper}",
+                packages.join(" and ")
+            ))
         }
     }
 }
 
 /// Download the release's `SHA256SUMS` and its signature into `dir`, refuse
-/// them unless Reeve's release key signed them, then download `name` and
-/// refuse it unless it matches.
-async fn fetch_checked(dir: &Path, to: Version, name: &str) -> Result<PathBuf, String> {
+/// them unless Reeve's release key signed them, then download each of
+/// `names` and refuse it unless it matches. Nothing is returned unless every
+/// file checked out.
+async fn fetch_checked(dir: &Path, to: Version, names: &[String]) -> Result<Vec<PathBuf>, String> {
     let _ = fs::remove_dir_all(dir);
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let base = update::download_base(to);
     let sums = dir.join("SHA256SUMS");
     let sig = dir.join("SHA256SUMS.sig");
-    let file = dir.join(name);
-    println!("downloading {name}…");
     update::download(&format!("{base}/SHA256SUMS"), &sums).await?;
     update::download(&format!("{base}/SHA256SUMS.sig"), &sig)
         .await
@@ -491,13 +600,24 @@ async fn fetch_checked(dir: &Path, to: Version, name: &str) -> Result<PathBuf, S
     let sig = fs::read_to_string(&sig).map_err(|e| e.to_string())?;
     update::signed_sums(&listed, &sig)?;
     println!("SHA256SUMS is signed with Reeve's release key");
-    if update::listed_sum(&String::from_utf8_lossy(&listed), name).is_none() {
+    let listed = String::from_utf8_lossy(&listed);
+    // Every file is in this release, or nothing is downloaded.
+    if let Some(name) = names
+        .iter()
+        .find(|n| update::listed_sum(&listed, n).is_none())
+    {
         return Err(update::no_build(to, name));
     }
-    update::download(&format!("{base}/{name}"), &file).await?;
-    update::verify(&file, &String::from_utf8_lossy(&listed))?;
-    println!("{name} matches the release's SHA256SUMS");
-    Ok(file)
+    let mut files = Vec::new();
+    for name in names {
+        let file = dir.join(name);
+        println!("downloading {name}…");
+        update::download(&format!("{base}/{name}"), &file).await?;
+        update::verify(&file, &listed)?;
+        println!("{name} matches the release's SHA256SUMS");
+        files.push(file);
+    }
+    Ok(files)
 }
 
 /// Run with the terminal attached (sudo and the installers talk to you).
@@ -587,7 +707,7 @@ mod tests {
             package: "reeve".into(),
             source: Source::Repo("kinetic".into()),
         };
-        let p = plan(&from_repo, me, running, to, true, &fedora()).unwrap();
+        let p = plan(&from_repo, me, running, to, true, &fedora(), None).unwrap();
         assert_eq!(p.method, "rpm (kinetic)");
         assert!(p.describe.contains("kinetic repository"), "{}", p.describe);
         match &p.kind {
@@ -611,14 +731,14 @@ mod tests {
             dnf: "dnf".into(),
             atomic: false,
         };
-        let p = plan(&from_repo, me, running, to, true, &dnf4).unwrap();
+        let p = plan(&from_repo, me, running, to, true, &dnf4, None).unwrap();
         assert!(matches!(
             &p.kind,
             Kind::Repo { command, .. }
                 if command == &["dnf", "upgrade", "-y", "--repo=kinetic", "reeve-0.8.1"]
         ));
         // Going back goes back through the repository too.
-        let back = plan(&from_repo, me, to, running, false, &fedora()).unwrap();
+        let back = plan(&from_repo, me, to, running, false, &fedora(), None).unwrap();
         assert!(matches!(
             &back.kind,
             Kind::Repo { command, .. }
@@ -629,7 +749,7 @@ mod tests {
             package: "reeve".into(),
             source: Source::ByHand,
         };
-        let p = plan(&by_hand, me, running, to, true, &fedora()).unwrap();
+        let p = plan(&by_hand, me, running, to, true, &fedora(), None).unwrap();
         assert_eq!(p.method, "rpm");
         assert!(p.describe.contains(&update::rpm_name(to)), "{}", p.describe);
         assert!(matches!(p.kind, Kind::Rpm { .. }));
@@ -638,7 +758,7 @@ mod tests {
             package: "reeve".into(),
             source: Source::Unknown("dnf didn't answer".into()),
         };
-        let e = plan(&unknown, me, running, to, true, &fedora())
+        let e = plan(&unknown, me, running, to, true, &fedora(), None)
             .err()
             .expect("refused");
         assert!(
@@ -657,7 +777,7 @@ mod tests {
             package: "reeve".into(),
             source: Source::Repo(repo.clone()),
         };
-        let p = plan(&from_repo, me, running, to, true, &debian).unwrap();
+        let p = plan(&from_repo, me, running, to, true, &debian, None).unwrap();
         assert_eq!(p.method, "deb (repo.example.org)");
         assert!(matches!(
             &p.kind,
@@ -666,14 +786,14 @@ mod tests {
         ));
         // The repository's revision, whatever it is, and a downgrade allowed
         // only when going back.
-        let back = plan(&from_repo, me, to, v("0.7.2"), false, &debian).unwrap();
+        let back = plan(&from_repo, me, to, v("0.7.2"), false, &debian, None).unwrap();
         assert!(matches!(
             &back.kind,
             Kind::Repo { command, .. }
                 if command == &["apt-get", "install", "-y", "--allow-downgrades", "reeve=0.7.2-1"]
         ));
         // Not in the repository yet: nothing runs, and the reason says what is.
-        let e = plan(&from_repo, me, running, v("0.9.0"), true, &debian)
+        let e = plan(&from_repo, me, running, v("0.9.0"), true, &debian, None)
             .err()
             .expect("not in the repository");
         assert!(
@@ -684,13 +804,92 @@ mod tests {
             package: "reeve".into(),
             source: Source::ByHand,
         };
-        let p = plan(&by_hand, me, running, to, true, &debian).unwrap();
+        let p = plan(&by_hand, me, running, to, true, &debian, None).unwrap();
         assert_eq!(p.method, "deb");
         assert!(p.describe.contains(&update::deb_name(to)), "{}", p.describe);
         let unknown = Install::Deb {
             package: "reeve".into(),
             source: Source::Unknown("apt-cache didn't answer".into()),
         };
-        assert!(plan(&unknown, me, running, to, true, &debian).is_err());
+        assert!(plan(&unknown, me, running, to, true, &debian, None).is_err());
+    }
+
+    #[test]
+    fn the_window_goes_in_the_same_step_as_reeve() {
+        let me = Path::new("/home/me");
+        let (running, to) = (v("0.13.0"), v("0.14.0"));
+        let gui = Some("reeve-gui");
+        // A repository: both packages, one command.
+        let from_repo = Install::Rpm {
+            package: "reeve".into(),
+            source: Source::Repo("kinetic".into()),
+        };
+        let p = plan(&from_repo, me, running, to, true, &fedora(), gui).unwrap();
+        assert!(p.describe.contains("with the window"), "{}", p.describe);
+        assert!(matches!(
+            &p.kind,
+            Kind::Repo { command, .. } if command.ends_with(&["reeve-0.14.0".into(), "reeve-gui-0.14.0".into()])
+        ));
+        // By hand: both release RPMs, in one dnf transaction.
+        let by_hand = Install::Rpm {
+            package: "reeve".into(),
+            source: Source::ByHand,
+        };
+        let p = plan(&by_hand, me, running, to, true, &fedora(), gui).unwrap();
+        assert!(matches!(p.kind, Kind::Rpm { gui: true, .. }));
+        assert!(
+            p.describe.contains(&update::gui_rpm_name(to)),
+            "{}",
+            p.describe
+        );
+        // apt: the window's package at the repository's version of reeve.
+        let repo = AptRepo {
+            name: "repo.example.org".into(),
+            versions: vec!["0.14.0-1".into()],
+        };
+        let deb = Install::Deb {
+            package: "reeve".into(),
+            source: Source::Repo(repo),
+        };
+        let p = plan(
+            &deb,
+            me,
+            running,
+            to,
+            true,
+            &Distro::Debian {
+                id: "debian".into(),
+            },
+            gui,
+        )
+        .unwrap();
+        assert!(matches!(
+            &p.kind,
+            Kind::Repo { command, .. } if command == &["apt-get", "install", "-y", "reeve=0.14.0-1", "reeve-gui=0.14.0-1"]
+        ));
+        // The AUR: both packages to the helper.
+        let pac = Install::Pacman {
+            package: "reeve-bin".into(),
+        };
+        let arch = Distro::Arch {
+            aur: Some("paru".into()),
+        };
+        let p = plan(&pac, me, running, to, true, &arch, Some("reeve-gui-bin")).unwrap();
+        assert!(matches!(
+            &p.kind,
+            Kind::Aur { packages, .. } if packages == &["reeve-bin", "reeve-gui-bin"]
+        ));
+        // The installer: told to bring the window too.
+        let copied = Install::Copied {
+            bin: "/usr/local/bin/reeve".into(),
+            prefix: "/usr/local".into(),
+            user: false,
+        };
+        let p = plan(&copied, me, running, to, true, &fedora(), gui).unwrap();
+        assert!(matches!(p.kind, Kind::Installer { gui: true, .. }));
+        // Without the window, nothing about it.
+        let p = plan(&copied, me, running, to, true, &fedora(), None).unwrap();
+        assert!(matches!(p.kind, Kind::Installer { gui: false, .. }));
+        assert!(!p.describe.contains("window"));
     }
 }

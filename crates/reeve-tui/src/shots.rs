@@ -455,6 +455,7 @@ fn asking() -> crate::view::Pending {
             details: Vec::new(),
         },
         typed: String::new(),
+        id: 0,
     }
 }
 
@@ -466,7 +467,7 @@ fn fill(v: &mut View, home: Option<&Path>) {
         .into_iter()
         .filter(|f| f.status == reeve_core::findings::FindingStatus::Open)
         .collect();
-    v.board = crate::board::read(home, &reeve_core::memory::Memory::new(home));
+    v.board = reeve_app::board::read(home, &reeve_core::memory::Memory::new(home));
     v.board.report = Some(Box::new(reeve_observer::report::gather(home, 1)));
     v.totals = reeve_core::ledger::totals(home, crate::view::now());
     v.drafter = Some((0.13, 0.25));
@@ -538,6 +539,7 @@ fn shots() {
             ),
         },
         typed: String::new(),
+        id: 0,
     });
     write(&dir, "5-aur-card", html_at(&aur, &t, "aur card", 120, 60));
 

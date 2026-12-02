@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect the license and notice files of every crate built into Reeve.
 
-    packaging/third_party.py <out-dir>
+    packaging/third_party.py <out-dir> [<package>]
 
 Writes <out-dir>/README.md, an index of the locked third-party crates with
 each one's declared license and a link to its published source, and next to
@@ -10,6 +10,11 @@ subdirectory has its path joined with "-"), so the directory is flat and a
 package's file list can take it whole. The release tarball, the RPM and the
 .deb ship it as third-party/. Run from the repository root; packaging/dist.sh
 runs it for you.
+
+Only the crates <package> (default: reeve-cli, the `reeve` binary) is built
+from count: its normal and build dependencies, all the way down, not every
+crate in the workspace's lock (the window's webkit bindings are not in
+`reeve`, and test-only crates are in neither).
 """
 import json
 import os
@@ -21,11 +26,30 @@ from pathlib import Path
 NOTICE = ("license", "licence", "copying", "copyright", "notice", "unlicense", "acknowledg")
 
 
-def main(out: Path) -> None:
+def built_into(meta: dict, package: str) -> set:
+    """Ids of the packages `package` is built from (itself included)."""
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    roots = [p["id"] for p in meta["packages"] if p["name"] == package and p["source"] is None]
+    if not roots:
+        sys.exit(f"third-party: no workspace package named {package}")
+    seen, todo = set(), list(roots)
+    while todo:
+        pid = todo.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        for dep in nodes[pid]["deps"]:
+            if any(k.get("kind") != "dev" for k in dep["dep_kinds"]):
+                todo.append(dep["pkg"])
+    return seen
+
+
+def main(out: Path, package: str = "reeve-cli") -> None:
     cargo = os.environ.get("CARGO", "cargo")
     meta = json.loads(
         subprocess.check_output([cargo, "metadata", "--locked", "--format-version", "1"], text=True)
     )
+    built = built_into(meta, package)
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -36,7 +60,10 @@ def main(out: Path) -> None:
         "file here is copied unchanged from the crate; the link is its source as published.",
         "",
     ]
-    crates = sorted((p for p in meta["packages"] if p["source"]), key=lambda p: (p["name"], p["version"]))
+    crates = sorted(
+        (p for p in meta["packages"] if p["source"] and p["id"] in built),
+        key=lambda p: (p["name"], p["version"]),
+    )
     for pkg in crates:
         name, version = pkg["name"], pkg["version"]
         root = Path(pkg["manifest_path"]).parent
@@ -66,6 +93,6 @@ def main(out: Path) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), *sys.argv[2:])

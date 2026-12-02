@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reeve</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <aside class="sidebar" aria-label="Reeve">
+      <div class="brand" data-tauri-drag-region>
+        <span class="mark" aria-hidden="true"></span>
+        <div data-tauri-drag-region>
+          <div class="brand-name">Reeve</div>
+          <div class="brand-host" id="host-name">…</div>
+        </div>
+      </div>
+      <nav id="nav" class="nav"></nav>
+      <div class="sidebar-foot">
+        <div class="conn" id="conn">
+          <span class="dot" id="conn-dot"></span>
+          <span id="conn-text">connecting…</span>
+        </div>
+        <div class="observer" id="observer"></div>
+        <button type="button" class="nav-item" id="settings-btn" title="Settings (Ctrl+,)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          <span class="nav-label">Settings</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="crumbs" id="crumbs"></div>
+        <div class="titlebar-fill" data-tauri-drag-region></div>
+        <div class="search">
+          <input type="search" id="search" placeholder="Search everything" aria-label="Search everything (Ctrl+K)" title="Search chat, findings, fixes, orders, memory, receipts and commands (Ctrl+K)" autocomplete="off" spellcheck="false">
+          <div class="search-results" id="search-results" hidden></div>
+        </div>
+        <div class="titlebar-right">
+          <span class="pill pill-warn" id="yolo-pill" hidden title="Auto-approve is on: approvals are answered yes; receipts and snapshots are still taken, and the safeguard floor still asks">YOLO</span>
+          <button class="chip" id="spend-chip" type="button" title="Open spend"></button>
+          <button type="button" class="winbtn help" id="help-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+          <div class="winbtns">
+            <button type="button" class="winbtn" id="win-min" title="Minimise" aria-label="Minimise">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg>
+            </button>
+            <button type="button" class="winbtn" id="win-max" title="Maximise" aria-label="Maximise">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1"/></svg>
+            </button>
+            <button type="button" class="winbtn winbtn-close" id="win-close" title="Close" aria-label="Close">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div class="banner" id="needs-banner" hidden>
+        <span class="pill pill-warn" id="needs-tier"></span>
+        <span id="needs-text"></span>
+        <button type="button" class="btn btn-primary btn-sm" id="needs-open">Review</button>
+      </div>
+
+      <section class="content" id="content"></section>
+
+      <form class="composer" id="composer" autocomplete="off">
+        <div class="composer-box">
+          <textarea id="input" rows="1" placeholder="Ask Reeve to look into something, or to change something…" aria-label="Message"></textarea>
+          <div class="composer-row">
+            <div class="composer-left">
+              <div class="split">
+                <button type="button" class="btn btn-ghost btn-sm plus" id="plus" title="More: a new session, skills" aria-haspopup="menu" aria-label="More">
+                  <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg>
+                </button>
+                <div class="menu" id="plus-menu" hidden role="menu"></div>
+              </div>
+              <button type="button" class="chip about" id="about-chip" hidden title="Your message is about this; click to ask without it">
+                <span id="about-text"></span>
+                <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm composer-model" id="composer-model" title="Choose the model"></button>
+            </div>
+            <div class="composer-right">
+              <span class="hint" id="composer-hint">Enter sends · Shift+Enter for a new line</span>
+              <button type="button" class="btn btn-danger btn-sm" id="stop" hidden>Stop</button>
+              <button type="submit" class="btn btn-primary btn-sm" id="send">Send</button>
+            </div>
+          </div>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <div class="modal" id="pw-modal" hidden role="dialog" aria-modal="true" aria-labelledby="pw-title">
+    <form class="modal-card" id="pw-form" autocomplete="off">
+      <h2 id="pw-title">sudo needs your password</h2>
+      <p class="modal-sub">For the step you approved:</p>
+      <div class="modal-action mono" id="pw-action"></div>
+      <label class="field">
+        <span id="pw-prompt">Password</span>
+        <input type="password" id="pw-input" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="check" id="pw-remember-row">
+        <input type="checkbox" id="pw-remember">
+        <span id="pw-remember-text"></span>
+      </label>
+      <p class="modal-note">It goes to sudo through Reeve's askpass and is never shown to the model or written to a receipt.</p>
+      <div class="modal-buttons">
+        <button type="button" class="btn btn-ghost" id="pw-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="pw-ok">Authorize</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="modal" id="confirm-modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-card">
+      <h2 id="confirm-title"></h2>
+      <p class="modal-sub" id="confirm-text"></p>
+      <div class="modal-buttons">
+        <button type="button" class="btn btn-ghost" id="confirm-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="confirm-ok">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="keys-modal" hidden role="dialog" aria-modal="true" aria-labelledby="keys-title">
+    <div class="modal-card keys-card">
+      <h2 id="keys-title">Keyboard shortcuts</h2>
+      <p class="modal-sub">Everything is a click away; these are for when your hands are on the keys.</p>
+      <dl class="keys">
+        <dt><kbd>F1</kbd>–<kbd>F8</kbd></dt><dd>Needs you, Health, Findings, Activity, Spend, Changed, Orders, Memory</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>B</kbd></dt><dd>The board</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>L</kbd></dt><dd>The chat, ready to type</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Search everything</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>N</kbd></dt><dd>New session</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>,</kbd></dt><dd>Settings</dd>
+        <dt><kbd>Enter</kbd></dt><dd>Send; <kbd>Shift</kbd> <kbd>Enter</kbd> for a new line</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Close a menu; in the message box, stop Reeve</dd>
+        <dt><kbd>?</kbd></dt><dd>This sheet</dd>
+      </dl>
+      <div class="modal-buttons"><button type="button" class="btn btn-primary" id="keys-close">Close</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="edit-modal" hidden role="dialog" aria-modal="true" aria-labelledby="edit-title">
+    <div class="modal-card edit-card">
+      <h2 id="edit-title"></h2>
+      <p class="modal-sub mono" id="edit-path"></p>
+      <textarea id="edit-text" spellcheck="false" aria-label="The file"></textarea>
+      <p class="modal-note">Saved as you'd save it in an editor; Reeve checks it and writes a receipt.</p>
+      <div class="modal-buttons">
+        <button type="button" class="btn btn-ghost" id="edit-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="edit-ok">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden role="status"></div>
+
+  <div id="blocked" class="blocked" hidden data-tauri-drag-region>
+    <div class="blocked-card">
+      <span class="mark mark-lg" aria-hidden="true"></span>
+      <h1>Reeve can't open here</h1>
+      <p id="blocked-why"></p>
+      <button type="button" class="btn btn-ghost" id="blocked-close">Close</button>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+  <script src="areas.js"></script>
+</body>
+</html>

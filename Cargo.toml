@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/reeve-core", "crates/reeve-observer", "crates/reeve-tui", "crates/reeve-cli"]
+members = ["crates/reeve-core", "crates/reeve-observer", "crates/reeve-app", "crates/reeve-tui", "crates/reeve-gui", "crates/reeve-cli"]
 default-members = ["crates/reeve-cli"]
 
 [workspace.package]
-version = "0.9.2"
+version = "0.14.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -15,6 +15,7 @@ homepage = "https://codevault.sh/zypher-systems/Reeve"
 [workspace.dependencies]
 reeve-core = { path = "crates/reeve-core" }
 reeve-observer = { path = "crates/reeve-observer" }
+reeve-app = { path = "crates/reeve-app" }
 reeve-tui = { path = "crates/reeve-tui" }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

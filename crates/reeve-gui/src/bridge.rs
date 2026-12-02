@@ -1,0 +1,655 @@
+//! The controller thread: the window's counterpart of the TUI's loop. It
+//! owns the shared controller and its `View`, hands it the worker's
+//! messages and the window's requests, samples the machine once a second,
+//! and sends the window a new `State` whenever the picture changes.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Emitter};
+
+use reeve_app::App;
+use reeve_app::overlay::Action;
+use reeve_app::view::View;
+use reeve_core::agent::Decision;
+use reeve_core::config::Config;
+use reeve_observer::Sampler;
+
+use crate::state;
+
+/// The event the window listens to.
+pub const STATE_EVENT: &str = "state";
+/// A one-line note for the window (why a request was refused).
+pub const NOTICE_EVENT: &str = "notice";
+
+/// What the window asks of the controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cmd {
+    /// The page loaded (or reloaded): send the state even if unchanged.
+    Hello,
+    /// Open a sidebar item by id (`chat`, `board`, `needs`, …).
+    Open(String),
+    /// Send a message to Reeve.
+    Send(String),
+    /// Stop the running turn.
+    Stop,
+    /// Start a new session.
+    NewSession,
+    /// Answer the approval card: `approve`, `allow_change`, `allow_turn`,
+    /// `allow_session` or `deny` (with an optional reason), and for the
+    /// safeguard floor the confirmation typed.
+    Answer {
+        /// The card's own number (see `reeve_app::view::Pending::id`).
+        id: u64,
+        decision: String,
+        typed: String,
+        reason: Option<String>,
+    },
+    /// The sudo password, and whether to keep it a few minutes; `None`
+    /// refuses.
+    Password(Option<(String, bool)>),
+    /// A button in an area: `{"do": "undo", "seq": 12}` and the like (see
+    /// [`action`]).
+    Act(serde_json::Value),
+    /// Search everything (the TUI's ⌃K) for this.
+    Search(String),
+    /// Go to the search result at this index.
+    Pick(usize),
+    /// Save the file open in the window's editor (`None`: close it).
+    EditSave(Option<String>),
+}
+
+/// The event that opens the window's editor.
+pub const EDIT_EVENT: &str = "edit";
+
+/// A file opened in the window's editor, where the TUI would use $EDITOR.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Editing {
+    /// An order or skill file: what it held when opened.
+    File(PathBuf, Option<Vec<u8>>),
+    /// A memory note.
+    Note(reeve_core::memory::Layer, String, Option<String>),
+}
+
+/// What the editor shows.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct EditOpen {
+    pub title: String,
+    pub path: String,
+    pub text: String,
+}
+
+/// Take a file the controller wants edited, read it, and say what to show.
+fn edit_request(app: &App, view: &mut View) -> Option<(Editing, EditOpen)> {
+    if let Some(path) = view.edit_file.take() {
+        let before = std::fs::read(&path).ok();
+        let text = before
+            .as_deref()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        let open = EditOpen {
+            title: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.display().to_string(),
+            text,
+        };
+        return Some((Editing::File(path, before), open));
+    }
+    if let Some((layer, id)) = view.edit_request.take() {
+        let path = app.memory.path(layer, &id);
+        let before = std::fs::read_to_string(&path).ok();
+        let open = EditOpen {
+            title: id.clone(),
+            path: path.display().to_string(),
+            text: before.clone().unwrap_or_default(),
+        };
+        return Some((Editing::Note(layer, id, before), open));
+    }
+    None
+}
+
+/// Write what the editor holds, then let the controller check and receipt
+/// it, as it does after $EDITOR closes.
+fn edit_save(app: &mut App, view: &mut View, editing: Editing, text: &str) -> Result<(), String> {
+    match editing {
+        Editing::File(path, before) => {
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            if path.starts_with(reeve_core::skills::Skills::new(&app.home).dir()) {
+                app.skill_edited(view, &path, before);
+            } else {
+                app.order_edited(view, &path, before);
+            }
+        }
+        Editing::Note(layer, id, before) => {
+            let path = app.memory.path(layer, &id);
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            app.edited(view, layer, &id, before);
+        }
+    }
+    Ok(())
+}
+
+/// The event that carries search results.
+pub const SEARCH_EVENT: &str = "search";
+
+/// A search result as the window shows it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Found {
+    pub group: &'static str,
+    pub title: String,
+    pub detail: String,
+    pub place: String,
+}
+
+/// The decision a button names.
+pub fn decision(name: &str, reason: Option<String>) -> Option<Decision> {
+    Some(match name {
+        "approve" => Decision::Approve,
+        "allow_change" => Decision::AllowChange,
+        "allow_turn" => Decision::AllowTurn,
+        "allow_session" => Decision::AllowSession,
+        "deny" => Decision::Deny(reason.filter(|r| !r.trim().is_empty())),
+        _ => return None,
+    })
+}
+
+/// How Reeve starts in this window: its config and home, or why it can't.
+pub type Start = Result<(Config, PathBuf), String>;
+
+/// Start the controller thread.
+pub fn spawn(start: Start, handle: AppHandle, cmds: Receiver<Cmd>) {
+    thread::Builder::new()
+        .name("reeve-controller".into())
+        .spawn(move || run(start, &handle, &cmds))
+        .expect("start the controller thread");
+}
+
+fn send(handle: &AppHandle, s: &state::State) {
+    // A window that's gone can't be told anything; the loop ends on quit.
+    let _ = handle.emit(STATE_EVENT, s);
+}
+
+fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>) {
+    let started = start.and_then(|(cfg, home)| App::start(cfg, home, "gui"));
+    let (mut app, mut view, ui_rx) = match started {
+        Ok(s) => s,
+        Err(why) => return blocked(why, handle, cmds),
+    };
+    let mut sampler = Sampler::new();
+    view.sample(sampler.sample());
+    let mut last_sample = Instant::now();
+    let mut last: Option<state::State> = None;
+    let mut hits: Vec<reeve_app::overlay::Hit> = Vec::new();
+    let mut editing: Option<Editing> = None;
+    loop {
+        while let Ok(msg) = ui_rx.try_recv() {
+            app.receive(&mut view, msg);
+        }
+        if last_sample.elapsed() >= Duration::from_secs(1) {
+            view.sample(sampler.sample());
+            last_sample = Instant::now();
+            app.poll_observer(&mut view);
+            app.refresh_board(&mut view);
+        }
+        // Where the TUI hands a file to $EDITOR, the window opens its own.
+        if let Some((e, open)) = edit_request(&app, &mut view) {
+            editing = Some(e);
+            let _ = handle.emit(EDIT_EVENT, open);
+        }
+
+        let now = state::of(&view);
+        if last.as_ref() != Some(&now) {
+            send(handle, &now);
+            last = Some(now);
+        }
+        if view.quit {
+            handle.exit(0);
+            return;
+        }
+        // Wait for the window, but not past the next message or sample.
+        match cmds.recv_timeout(Duration::from_millis(50)) {
+            Ok(Cmd::Hello) => last = None,
+            Ok(Cmd::Search(q)) => {
+                let panel = reeve_app::overlay::EverythingPanel {
+                    query: q,
+                    items: app.everything(&view),
+                    sel: 0,
+                };
+                hits = panel.matches().into_iter().take(14).collect();
+                let found: Vec<Found> = hits
+                    .iter()
+                    .map(|h| Found {
+                        group: h.group,
+                        title: h.title.clone(),
+                        detail: h.detail.clone(),
+                        place: h.place.clone(),
+                    })
+                    .collect();
+                let _ = handle.emit(SEARCH_EVENT, found);
+            }
+            Ok(Cmd::Pick(i)) => match hits.get(i).map(|h| h.action.clone()) {
+                Some(a) if app.pw_reply.is_none() => app.perform(&mut view, a),
+                Some(_) => {
+                    let _ = handle.emit(NOTICE_EVENT, "Answer sudo's password question first.");
+                }
+                None => {}
+            },
+            Ok(Cmd::EditSave(text)) => {
+                if let (Some(e), Some(text)) = (editing.take(), text) {
+                    if let Err(why) = edit_save(&mut app, &mut view, e, &text) {
+                        let _ = handle.emit(NOTICE_EVENT, why);
+                    }
+                }
+            }
+            Ok(cmd) => match handle_cmd(&mut app, &mut view, cmd) {
+                Ok(Some(said)) => {
+                    let _ = handle.emit(NOTICE_EVENT, said);
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    let _ = handle.emit(NOTICE_EVENT, why);
+                }
+            },
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Do what the window asked. An error is said in the window.
+/// Do what the window asked; `Some` is a line to show it.
+fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<Option<String>, String> {
+    match cmd {
+        Cmd::Hello => {}
+        Cmd::Open(id) => {
+            // Opening a screen clears what's on top, and sudo's question
+            // must be answered, not dropped.
+            if app.pw_reply.is_some() {
+                return Err("Answer sudo's password question first.".into());
+            }
+            if id == "settings" {
+                view.overlays.clear();
+                app.command(view, "/providers");
+                return Ok(None);
+            }
+            let screen = state::screen_for(&id).ok_or_else(|| format!("no such area: {id}"))?;
+            app.go(view, screen);
+        }
+        Cmd::Send(text) => {
+            app.send_message(view, text)?;
+            app.go(view, reeve_app::view::Screen::Chat);
+        }
+        Cmd::Stop => app.stop(view),
+        Cmd::NewSession => app.new_session(view),
+        Cmd::Answer {
+            id,
+            decision: name,
+            typed,
+            reason,
+        } => {
+            let d = decision(&name, reason).ok_or_else(|| format!("no such answer: {name}"))?;
+            app.answer_approval(view, id, d, &typed)?;
+        }
+        Cmd::Password(answer) => {
+            if app.pw_reply.is_none() {
+                return Err("sudo isn't asking for a password".into());
+            }
+            app.perform(view, Action::Password(answer));
+        }
+        Cmd::Act(v) => return act(app, view, &v),
+        // Answered in the loop, which keeps the results.
+        Cmd::Search(_) | Cmd::Pick(_) | Cmd::EditSave(_) => {}
+    }
+    Ok(None)
+}
+
+fn text(v: &serde_json::Value, key: &str) -> Result<String, String> {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("missing {key}"))
+}
+
+/// The `reeve` binary: beside this one (a package installs both in
+/// /usr/bin), else the first on PATH.
+pub fn reeve_binary() -> Option<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("reeve")))
+        .filter(|f| f.is_file());
+    beside.or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|d| d.join("reeve"))
+            .find(|f| f.is_file())
+    })
+}
+
+/// What a button in an area asks for, as the controller's action. Only
+/// these can be asked for; anything else is refused.
+pub fn action(v: &serde_json::Value) -> Result<Action, String> {
+    use crate::area::{finding_status_named, layer_named};
+    let what = text(v, "do")?;
+    // Ids become file names: one plain name, nothing that could lead out
+    // of its folder (`known` then checks the thing exists).
+    let id = || {
+        let id = text(v, "id")?;
+        if reeve_core::names::is_component(&id) {
+            Ok(id)
+        } else {
+            Err(format!("{id:?} isn't an id"))
+        }
+    };
+    // Finding ids aren't file names (`disk-full:/home`): the store names
+    // its files itself, and `known` checks the finding exists.
+    let finding_id = || text(v, "id");
+    let layer = || {
+        let l = text(v, "layer")?;
+        layer_named(&l).ok_or_else(|| format!("no such memory layer: {l}"))
+    };
+    let conn = || text(v, "connection");
+    Ok(match what.as_str() {
+        "undo" => Action::Undo(v.get("seq").and_then(|x| x.as_u64()).ok_or("missing seq")?),
+        "verify_receipts" => Action::VerifyReceipts,
+        "finding" => {
+            let st = text(v, "status")?;
+            Action::FindingStatus(
+                finding_id()?,
+                finding_status_named(&st).ok_or_else(|| format!("no such status: {st}"))?,
+            )
+        }
+        "diagnose" => Action::Diagnose(finding_id()?),
+        "use_fix" => Action::UseProposal(finding_id()?),
+        "order_toggle" => Action::OrderToggle(
+            id()?,
+            v.get("on").and_then(|x| x.as_bool()).ok_or("missing on")?,
+        ),
+        "order_run" => Action::OrderRun(id()?),
+        "order_delete" => Action::OrderDelete(id()?),
+        "order_sudoers" => Action::OrderSudoers(id()?),
+        "order_form" => Action::OrderForm(text(v, "id").ok()),
+        "memory_accept" => Action::MemoryAccept(layer()?, id()?),
+        "memory_retire" => Action::MemoryRetire(layer()?, id()?),
+        "memory_delete" => Action::MemoryDelete(layer()?, id()?),
+        "skill_delete" => Action::SkillDelete(id()?),
+        // Opened in the window's own editor (see `edit_request`).
+        "memory_edit" => Action::MemoryEdit(layer()?, id()?),
+        "skill_edit" => Action::SkillEdit(id()?),
+        "order_edit" => Action::OrderEdit(id()?),
+        "survey" => Action::Survey,
+        "reflect" => Action::Reflect,
+        "system_report" => Action::SystemReport(
+            v.get("days")
+                .and_then(|x| x.as_u64())
+                .and_then(|d| u32::try_from(d).ok())
+                .filter(|d| (1..=90).contains(d))
+                .ok_or("days must be 1 to 90")?,
+        ),
+        "export_spend" => Action::ExportSpend,
+        "open_report" => Action::OpenReport,
+        "use" => Action::Use(conn()?),
+        "verify" => Action::Verify(conn()?),
+        "save_key" => Action::SaveKey {
+            connection: conn()?,
+            secret: text(v, "secret")?,
+            then_use: v.get("then_use").and_then(|x| x.as_bool()).unwrap_or(false),
+        },
+        "forget_key" => Action::ForgetKey(conn()?),
+        "models" => Action::OpenModels(conn()?),
+        "choose_model" => Action::ChooseModel {
+            connection: conn()?,
+            model: text(v, "model")?,
+        },
+        "close" => Action::Close,
+        other => return Err(format!("the window can't ask for {other}")),
+    })
+}
+
+/// The order, skill, note or finding a button names exists, so an id from
+/// the page only ever reaches something Reeve already has.
+fn known(app: &App, v: &serde_json::Value) -> Result<(), String> {
+    let what = text(v, "do")?;
+    let Ok(id) = text(v, "id") else {
+        return Ok(());
+    };
+    let finding = matches!(what.as_str(), "finding" | "diagnose" | "use_fix");
+    if !finding && !reeve_core::names::is_component(&id) {
+        return Err(format!("{id:?} isn't an id"));
+    }
+    let exists = match what.as_str() {
+        "order_toggle" | "order_run" | "order_delete" | "order_edit" | "order_sudoers"
+        | "order_form" => reeve_core::orders::Orders::new(&app.home)
+            .path(&id)
+            .is_file(),
+        "skill_delete" | "skill_edit" => reeve_core::skills::Skills::new(&app.home)
+            .path(&id)
+            .is_file(),
+        "memory_accept" | "memory_retire" | "memory_delete" | "memory_edit" => {
+            let layer = text(v, "layer")?;
+            let layer = crate::area::layer_named(&layer)
+                .ok_or_else(|| format!("no such memory layer: {layer}"))?;
+            app.memory.path(layer, &id).is_file()
+        }
+        "finding" | "diagnose" | "use_fix" => reeve_core::findings::FindingStore::new(&app.home)
+            .get(&id)
+            .is_some(),
+        _ => true,
+    };
+    if exists {
+        Ok(())
+    } else {
+        Err(format!("there's no {id} here any more"))
+    }
+}
+
+/// A button in an area. Most map straight to the controller's actions;
+/// a few need the window's own handling first.
+fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<String>, String> {
+    let what = text(v, "do")?;
+    match what.as_str() {
+        // The spend panel reloads for a range when its area reopens.
+        "spend_range" => {
+            let r = text(v, "range")?;
+            let range =
+                crate::area::range_named(&r).ok_or_else(|| format!("no such range: {r}"))?;
+            if let Some(reeve_app::overlay::Overlay::Spend(p)) = view.overlays.first_mut() {
+                p.range = range;
+            }
+            app.open_tile(view, reeve_app::view::Tile::Spend);
+        }
+        "yolo" => app.toggle_yolo(view),
+        // reeved is `reeve daemon run`: a unit written for this binary
+        // would open a window instead. Start it with `reeve`.
+        "install_daemon" => {
+            let reeve = reeve_binary().ok_or(
+                "reeved comes with the reeve command, which isn't installed here: install the reeve package (or run install.sh), then start reeved",
+            )?;
+            let custom = std::env::var_os("REEVE_HOME").map(PathBuf::from);
+            let said = reeve_observer::service::install(&reeve, custom.as_deref())?;
+            app.poll_observer(view);
+            return Ok(Some(said));
+        }
+        // The order form: its values from the window's controls, an example
+        // to start from, and save, all on the shared form.
+        "order_values" | "order_example" | "order_save" => {
+            let Some(reeve_app::overlay::Overlay::OrderForm(f)) = view
+                .overlays
+                .iter_mut()
+                .rev()
+                .find(|o| matches!(o, reeve_app::overlay::Overlay::OrderForm(_)))
+            else {
+                return Err("the order form isn't open".into());
+            };
+            match what.as_str() {
+                "order_values" => {
+                    let values: crate::area::FormValues =
+                        serde_json::from_value(v.get("values").cloned().ok_or("missing values")?)
+                            .map_err(|e| format!("bad form values: {e}"))?;
+                    f.set(values.into());
+                }
+                "order_example" => {
+                    let i = v
+                        .get("index")
+                        .and_then(|x| x.as_u64())
+                        .ok_or("missing index")?;
+                    let i = usize::try_from(i).map_err(|_| "no such example")?;
+                    if i > reeve_core::orders::EXAMPLES.len() {
+                        return Err("no such example".into());
+                    }
+                    f.start_from(i);
+                }
+                _ => {
+                    let a = f.save();
+                    app.perform(view, a);
+                }
+            }
+        }
+        "add_connection" => {
+            // The TUI's own form checks it, so both front ends accept and
+            // refuse the same connections.
+            let kind = text(v, "kind")?;
+            let mut form = reeve_app::overlay::AddForm::new();
+            form.kind = reeve_app::overlay::KINDS
+                .iter()
+                .position(|(k, _)| *k == kind)
+                .ok_or_else(|| format!("no such kind: {kind}"))?;
+            form.name = text(v, "name")?;
+            form.base_url = text(v, "base_url").unwrap_or_default();
+            if form.base_url.trim().is_empty() {
+                form.base_url = reeve_app::overlay::template_url(&kind);
+            }
+            form.model = text(v, "model").unwrap_or_default();
+            match form.submit() {
+                a @ Action::AddConnection { .. } => app.perform(view, a),
+                _ => {
+                    return Err(form
+                        .error
+                        .unwrap_or_else(|| "that connection doesn't work".into()));
+                }
+            }
+            // The TUI asks for the key next in a panel of its own; the
+            // window has its own key field, so that panel goes.
+            if matches!(
+                view.overlays.last(),
+                Some(reeve_app::overlay::Overlay::Key(_))
+            ) {
+                view.overlays.pop();
+            }
+        }
+        _ => {
+            known(app, v)?;
+            let a = action(v)?;
+            let in_settings = matches!(crate::area::of(view), Some(crate::area::Area::Settings(_)));
+            let closes_picker = matches!(a, Action::Close | Action::ChooseModel { .. });
+            app.perform(view, a);
+            // The TUI's setup flow ends in the chat; in the window, a change
+            // made in Settings stays in Settings (a chosen model closes the
+            // picker, nothing more).
+            if in_settings
+                && app.pw_reply.is_none()
+                && !matches!(crate::area::of(view), Some(crate::area::Area::Settings(_)))
+            {
+                view.overlays.clear();
+                app.command(view, "/providers");
+            }
+            if closes_picker {
+                view.overlays
+                    .retain(|o| !matches!(o, reeve_app::overlay::Overlay::Models(_)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Reeve can't run here: keep telling the window why.
+fn blocked(why: String, handle: &AppHandle, cmds: &Receiver<Cmd>) {
+    let s = state::blocked(why);
+    send(handle, &s);
+    while let Ok(cmd) = cmds.recv() {
+        if cmd == Cmd::Hello {
+            send(handle, &s);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_button_maps_to_its_action_and_nothing_else() {
+        use serde_json::json;
+        assert_eq!(
+            action(&json!({"do": "undo", "seq": 12})),
+            Ok(Action::Undo(12))
+        );
+        assert_eq!(
+            action(&json!({"do": "finding", "id": "f1", "status": "dismissed"})),
+            Ok(Action::FindingStatus(
+                "f1".into(),
+                reeve_core::findings::FindingStatus::Dismissed
+            ))
+        );
+        assert_eq!(
+            action(&json!({"do": "memory_retire", "layer": "runbooks", "id": "n1"})),
+            Ok(Action::MemoryRetire(
+                reeve_core::memory::Layer::Runbooks,
+                "n1".into()
+            ))
+        );
+        assert!(action(&json!({"do": "undo"})).is_err(), "no receipt named");
+        assert!(action(&json!({"do": "finding", "id": "f1", "status": "gone"})).is_err());
+        // A finding's id may hold a path: it names a finding, not a file.
+        assert!(
+            action(&json!({"do": "finding", "id": "disk-full:/home", "status": "dismissed"}))
+                .is_ok()
+        );
+        assert!(action(&json!({"do": "system_report", "days": 0})).is_err());
+        assert!(action(&json!({"do": "system_report", "days": 400})).is_err());
+        // The window can't reach actions it has no business with.
+        assert!(action(&json!({"do": "uninstall_daemon"})).is_err());
+        // Starting reeved goes through `reeve`, never this binary's path.
+        assert!(action(&json!({"do": "install_daemon"})).is_err());
+        assert!(action(&json!({"do": "memory_edit", "layer": "nowhere", "id": "x"})).is_err());
+        assert!(action(&json!({})).is_err());
+        // Ids are one plain file name, whatever the page sends.
+        for bad in ["/home/me/.bashrc", "../../x", "..", ".hidden", "a/b", ""] {
+            assert!(
+                action(&json!({"do": "order_run", "id": bad})).is_err(),
+                "{bad:?}"
+            );
+            assert!(
+                action(&json!({"do": "skill_edit", "id": bad})).is_err(),
+                "{bad:?}"
+            );
+            assert!(
+                action(&json!({"do": "memory_delete", "layer": "facts", "id": bad})).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_button_names_its_decision() {
+        assert_eq!(decision("approve", None), Some(Decision::Approve));
+        assert_eq!(decision("allow_change", None), Some(Decision::AllowChange));
+        assert_eq!(decision("allow_turn", None), Some(Decision::AllowTurn));
+        assert_eq!(
+            decision("allow_session", None),
+            Some(Decision::AllowSession)
+        );
+        assert_eq!(
+            decision("deny", Some("not on a weekday".into())),
+            Some(Decision::Deny(Some("not on a weekday".into())))
+        );
+        assert_eq!(
+            decision("deny", Some("  ".into())),
+            Some(Decision::Deny(None)),
+            "a blank reason is none"
+        );
+        assert_eq!(decision("yolo", None), None);
+    }
+}

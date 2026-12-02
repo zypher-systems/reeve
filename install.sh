@@ -12,7 +12,10 @@
 #   --no-service    don't install the reeved unit
 #   --no-start      install the unit, but don't enable or start it
 #   --from FILE     install from a downloaded reeve-<target>.tar.gz (skips the download)
-#   --uninstall     stop reeved and remove what this script installed (keeps ~/.reeve)
+#   --gui           also install Reeve's window (reeve-gui, x86_64; needs webkit2gtk 4.1)
+#   --gui-from FILE install the window from a downloaded reeve-gui-<target>.tar.gz
+#   --uninstall     stop reeved and remove what this script installed, the window
+#                   too (keeps ~/.reeve)
 #
 # Environment: REEVE_VERSION, REEVE_DOWNLOAD_URL (a mirror of the release files).
 #
@@ -43,6 +46,8 @@ version="${REEVE_VERSION:-}"
 service=1
 start=1
 from=""
+gui=0
+gui_from=""
 uninstall=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -52,8 +57,10 @@ while [ $# -gt 0 ]; do
         --no-service) service=0 ;;
         --no-start) start=0 ;;
         --from) from="${2:?--from needs a file}"; shift ;;
+        --gui) gui=1 ;;
+        --gui-from) gui=1; gui_from="${2:?--gui-from needs a file}"; shift ;;
         --uninstall) uninstall=1 ;;
-        -h | --help) sed -n '2,24p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,27p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $1 (see --help)" ;;
     esac
     shift
@@ -72,6 +79,14 @@ elif [ "$prefix" = /usr/local ] || [ "$prefix" = /usr ]; then
 else
     unitdir=/etc/systemd/user
 fi
+# The window's desktop entry and icon, where desktops look for them.
+if [ "$mode" = user ]; then
+    sharedir="${XDG_DATA_HOME:-$HOME/.local/share}"
+else
+    sharedir="$prefix/share"
+fi
+appfile="$sharedir/applications/systems.zypher.reeve.desktop"
+iconfile="$sharedir/icons/hicolor/512x512/apps/systems.zypher.reeve.png"
 
 # Run as root only for the copies that need it.
 as_root() {
@@ -91,20 +106,37 @@ user_systemd() {
 }
 
 if [ "$uninstall" -eq 1 ]; then
-    if user_systemd; then
+    # Stop reeved only when it runs the copy being removed: another install's
+    # observer (a system one, say, during a --user uninstall) keeps running.
+    if user_systemd && systemctl --user show reeved.service -p ExecStart 2>/dev/null | grep -q "path=$bindir/reeve "; then
         systemctl --user disable --now reeved.service >/dev/null 2>&1 || true
     fi
     for d in "$unitdir" /usr/local/lib/systemd/user /etc/systemd/user "${XDG_DATA_HOME:-$HOME/.local/share}/systemd/user" "$HOME/.config/systemd/user"; do
         f="$d/reeved.service"
-        if [ -f "$f" ] && grep -q "$MARK" "$f"; then
-            case "$f" in "$HOME"/*) rm -f "$f" ;; *) as_root rm -f "$f" ;; esac
+        # Only the unit for the copy being removed: another install's (a
+        # system one during a --user uninstall, or the reverse) stays.
+        if [ -f "$f" ] && grep -q "$MARK" "$f" && grep -q "^ExecStart=$bindir/reeve " "$f"; then
+            case "$f" in
+                "$HOME"/*) rm -f "$f" ;;
+                *) as_root rm -f "$f" ;;
+            esac
             say "removed $f"
         fi
     done
-    if [ -f "$bindir/reeve" ]; then
-        case "$bindir" in "$HOME"/*) rm -f "$bindir/reeve" ;; *) as_root rm -f "$bindir/reeve" ;; esac
-        say "removed $bindir/reeve"
+    # The window, where this script put it: its entry runs this bindir's copy.
+    if [ -f "$appfile" ] && grep -q "^Exec=$bindir/reeve-gui\$" "$appfile"; then
+        for f in "$appfile" "$iconfile"; do
+            [ -f "$f" ] || continue
+            case "$f" in "$HOME"/*) rm -f "$f" ;; *) as_root rm -f "$f" ;; esac
+            say "removed $f"
+        done
     fi
+    for b in reeve-gui reeve; do
+        if [ -f "$bindir/$b" ]; then
+            case "$bindir" in "$HOME"/*) rm -f "$bindir/$b" ;; *) as_root rm -f "$bindir/$b" ;; esac
+            say "removed $bindir/$b"
+        fi
+    done
     user_systemd && systemctl --user daemon-reload || true
     say "Reeve is uninstalled. Your settings, keys, receipts, and memory are still in ~/.reeve; remove that folder to forget everything."
     exit 0
@@ -181,17 +213,41 @@ else
     fetch "$base/$asset" "$tmp/$asset" || die "couldn't download $base/$asset"
 fi
 
-if [ -f "$tmp/SHA256SUMS" ]; then
-    expected=$(grep " \*\{0,1\}$asset\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -n 1)
-    [ -n "$expected" ] || die "$asset isn't listed in SHA256SUMS"
+# $tmp/<name> against the release's SHA256SUMS, when there is one.
+check_sum() {
+    [ -f "$tmp/SHA256SUMS" ] || return 0
+    expected=$(grep " \*\{0,1\}$1\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -n 1)
+    [ -n "$expected" ] || die "$1 isn't listed in SHA256SUMS"
     if command -v sha256sum >/dev/null 2>&1; then
-        actual=$(sha256sum "$tmp/$asset" | awk '{print $1}')
+        actual=$(sha256sum "$tmp/$1" | awk '{print $1}')
     else
         need shasum
-        actual=$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')
+        actual=$(shasum -a 256 "$tmp/$1" | awk '{print $1}')
     fi
-    [ "$expected" = "$actual" ] || die "checksum mismatch for $asset: expected $expected, got $actual"
-    say "checksum ok"
+    [ "$expected" = "$actual" ] || die "checksum mismatch for $1: expected $expected, got $actual"
+    say "checksum ok ($1)"
+}
+check_sum "$asset"
+
+# The window's archive, checked against the same signed sums, before
+# anything is installed.
+gui_target="$cpu-unknown-linux-gnu"
+gui_asset="reeve-gui-$gui_target.tar.gz"
+if [ "$gui" -eq 1 ]; then
+    [ "$cpu" = x86_64 ] || die "Reeve's window is built for x86_64 only"
+    if [ -n "$gui_from" ]; then
+        [ -f "$gui_from" ] || die "no such file $gui_from"
+        cp "$gui_from" "$tmp/$gui_asset"
+        [ -f "$tmp/SHA256SUMS" ] || warn "no SHA256SUMS for $gui_from; not verified"
+    elif [ -n "$from" ]; then
+        g="$(dirname "$from")/$gui_asset"
+        [ -f "$g" ] || die "no $gui_asset next to $from (give it with --gui-from)"
+        cp "$g" "$tmp/$gui_asset"
+    else
+        say "downloading $gui_asset"
+        fetch "$base/$gui_asset" "$tmp/$gui_asset" || die "couldn't download $base/$gui_asset (this release may have no window: it came in 0.14.0)"
+    fi
+    check_sum "$gui_asset"
 fi
 
 tar -C "$tmp" -xzf "$tmp/$asset"
@@ -234,6 +290,21 @@ if [ "$service" -eq 1 ]; then
     fi
 fi
 
+if [ "$gui" -eq 1 ]; then
+    tar -C "$tmp" -xzf "$tmp/$gui_asset"
+    gsrc="$tmp/reeve-gui-$gui_target"
+    [ -x "$gsrc/reeve-gui" ] || die "the window's archive has no reeve-gui binary"
+    as_root install -m 755 "$gsrc/reeve-gui" "$bindir/reeve-gui"
+    sed "s|^Exec=.*|Exec=$bindir/reeve-gui|" "$gsrc/systems.zypher.reeve.desktop" > "$tmp/reeve.desktop"
+    as_root mkdir -p "$(dirname "$appfile")" "$(dirname "$iconfile")"
+    as_root install -m 644 "$tmp/reeve.desktop" "$appfile"
+    as_root install -m 644 "$gsrc/systems.zypher.reeve.png" "$iconfile"
+    say "installed $bindir/reeve-gui, with Reeve in your applications menu"
+    if command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q libwebkit2gtk-4.1; then
+        warn "the window needs webkit2gtk 4.1: webkit2gtk4.1 (Fedora), libwebkit2gtk-4.1-0 (Debian, Ubuntu) or webkit2gtk-4.1 (Arch)"
+    fi
+fi
+
 # The setup notes were for the first install.
 [ -z "$old" ] || exit 0
 
@@ -245,4 +316,8 @@ if [ "$mode" = user ]; then
     say "note: a --user install keeps the binary in your home. For root file edits, a system install (the default) is safer."
 fi
 say ""
-say "Run \`reeve\`, then type /providers to add your API key. \`reeve doctor\` checks the install."
+if [ "$gui" -eq 1 ]; then
+    say "Open Reeve from your applications menu (or run \`reeve-gui\`) and add your API key in Settings; \`reeve\` is the same in a terminal."
+else
+    say "Run \`reeve\`, then type /providers to add your API key. \`reeve doctor\` checks the install."
+fi

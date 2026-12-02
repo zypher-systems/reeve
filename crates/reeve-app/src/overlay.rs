@@ -2,7 +2,7 @@
 //! connection, help) and the slash-command palette. Pure state and key
 //! handling: side effects come back as an [`Action`] for `run.rs` to perform.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::key::{KeyCode, KeyEvent, KeyModifiers};
 use reeve_core::config::{ConnectionConfig, connection_template};
 use reeve_core::llm::ModelInfo;
 use reeve_core::settings::valid_connection_name;
@@ -431,7 +431,7 @@ impl Providers {
         self.sel = self.sel.min(self.rows.len());
     }
 
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let last = self.rows.len();
         match k.code {
             KeyCode::Up => self.sel = self.sel.checked_sub(1).unwrap_or(last),
@@ -502,7 +502,7 @@ impl ReceiptsPanel {
         self.items.get(self.sel)
     }
 
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let n = self.items.len();
         match k.code {
             KeyCode::Up => self.sel = self.sel.saturating_sub(1),
@@ -561,7 +561,7 @@ impl FindingsPanel {
         self.sel = self.sel.min(self.items.len().saturating_sub(1));
     }
 
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         use reeve_core::findings::FindingStatus as S;
         let n = self.items.len();
         match k.code {
@@ -643,7 +643,7 @@ impl OrdersPanel {
         self.items.get(self.sel)
     }
 
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let n = self.items.len();
         if !matches!(k.code, KeyCode::Char('D')) {
             self.confirm_delete = None;
@@ -731,7 +731,7 @@ pub struct ObserverPanel {
 }
 
 impl ObserverPanel {
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let d = &mut self.drafter;
         let step = |v: &mut f64, by: f64, up: bool| {
             *v = if up { *v + by } else { (*v - by).max(0.0) };
@@ -908,7 +908,7 @@ impl MemoryPanel {
         self.current().get(self.sel)
     }
 
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let n = if self.on_skills() {
             self.skills.len()
         } else {
@@ -1014,7 +1014,7 @@ impl std::fmt::Debug for PasswordEntry {
 }
 
 impl PasswordEntry {
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
             KeyCode::Enter => {
@@ -1078,7 +1078,7 @@ impl KeyEntry {
         }
     }
 
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
             KeyCode::Enter if !self.secret.trim().is_empty() => Action::SaveKey {
@@ -1172,7 +1172,7 @@ impl ModelPicker {
     }
 
     /// Usable, the one in use, or everything with `show_all`.
-    fn shown(&self, m: &ModelInfo) -> bool {
+    pub fn shown(&self, m: &ModelInfo) -> bool {
         self.show_all || m.unusable().is_none() || self.current.as_deref() == Some(m.id.as_str())
     }
 
@@ -1197,7 +1197,7 @@ impl ModelPicker {
             .collect()
     }
 
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let n = self.filtered().len();
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
@@ -1295,7 +1295,7 @@ impl AddForm {
         }
     }
 
-    fn text_field(&mut self) -> Option<&mut String> {
+    pub fn text_field(&mut self) -> Option<&mut String> {
         match self.focus {
             0 => Some(&mut self.name),
             2 => Some(&mut self.base_url),
@@ -1304,7 +1304,7 @@ impl AddForm {
         }
     }
 
-    fn cycle_kind(&mut self, step: isize) {
+    pub fn cycle_kind(&mut self, step: isize) {
         let old = template_url(KINDS[self.kind].0);
         let n = KINDS.len() as isize;
         self.kind = ((self.kind as isize + step).rem_euclid(n)) as usize;
@@ -1314,7 +1314,7 @@ impl AddForm {
         }
     }
 
-    fn submit(&mut self) -> Action {
+    pub fn submit(&mut self) -> Action {
         let name = self.name.trim().to_string();
         if !valid_connection_name(&name) {
             self.error = Some("name: letters, digits, - and _ only".into());
@@ -1341,7 +1341,7 @@ impl AddForm {
         Action::AddConnection { name, conn }
     }
 
-    fn on_key(&mut self, k: KeyEvent) -> Action {
+    pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
             KeyCode::Tab | KeyCode::Down => self.focus = (self.focus + 1) % FIELDS.len(),
@@ -1378,7 +1378,7 @@ impl Default for AddForm {
     }
 }
 
-fn template_url(kind: &str) -> String {
+pub fn template_url(kind: &str) -> String {
     connection_template(kind)
         .map(|c| c.base_url)
         .unwrap_or_default()

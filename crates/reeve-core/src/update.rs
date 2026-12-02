@@ -691,7 +691,13 @@ pub fn unit_path(prefix: &Path, user: bool, data_home: &Path) -> PathBuf {
 /// install.sh's arguments to put `tarball` where this copy is. The unit is
 /// refreshed only where install.sh put one before, and the installer never
 /// starts reeved: `reeve update` restarts it if it was running.
-pub fn installer_args(tarball: &Path, prefix: &Path, user: bool, has_unit: bool) -> Vec<String> {
+pub fn installer_args(
+    tarball: &Path,
+    prefix: &Path,
+    user: bool,
+    has_unit: bool,
+    gui: Option<&Path>,
+) -> Vec<String> {
     let mut a = vec![
         "--from".to_string(),
         tarball.display().to_string(),
@@ -704,6 +710,11 @@ pub fn installer_args(tarball: &Path, prefix: &Path, user: bool, has_unit: bool)
     }
     if !has_unit {
         a.push("--no-service".into());
+    }
+    // The window goes where it was, from its own checked archive.
+    if let Some(g) = gui {
+        a.push("--gui-from".into());
+        a.push(g.display().to_string());
     }
     a
 }
@@ -720,6 +731,42 @@ pub fn target() -> Option<&'static str> {
 /// The release tarball for `target`.
 pub fn tarball_name(target: &str) -> String {
     format!("reeve-{target}.tar.gz")
+}
+
+/// The window's release tarball: a glibc build, for x86_64 only.
+pub fn gui_tarball_name() -> Option<String> {
+    (std::env::consts::ARCH == "x86_64")
+        .then(|| "reeve-gui-x86_64-unknown-linux-gnu.tar.gz".to_string())
+}
+
+/// The window's release RPM.
+pub fn gui_rpm_name(v: Version) -> String {
+    format!("reeve-gui-{v}-1.{}.rpm", std::env::consts::ARCH)
+}
+
+/// The window's release .deb.
+pub fn gui_deb_name(v: Version) -> String {
+    deb_name(v).replacen("reeve_", "reeve-gui_", 1)
+}
+
+/// The window's package, when the package manager that owns reeve (`rpm`,
+/// `dpkg`, `pacman`) has it installed: updated in the same step, since it
+/// needs reeve of the same version.
+pub fn gui_package(manager: &str) -> Option<String> {
+    let installed = |prog: &str, args: &[&str]| output_of(prog, args);
+    match manager {
+        "rpm" => installed("rpm", &["-q", "--qf", "%{NAME}", "reeve-gui"])
+            .filter(|n| n.trim() == "reeve-gui")
+            .map(|_| "reeve-gui".into()),
+        "dpkg" => installed("dpkg-query", &["-W", "-f=${db:Status-Status}", "reeve-gui"])
+            .filter(|s| s.trim() == "installed")
+            .map(|_| "reeve-gui".into()),
+        "pacman" => ["reeve-gui", "reeve-gui-bin"]
+            .into_iter()
+            .find(|p| installed("pacman", &["-Qq", p]).is_some_and(|o| o.trim() == *p))
+            .map(String::from),
+        _ => None,
+    }
 }
 
 /// The release RPM for this machine.
@@ -1114,6 +1161,7 @@ mod tests {
             Path::new("/home/me/.local"),
             true,
             false,
+            None,
         );
         assert_eq!(
             a,
@@ -1132,6 +1180,7 @@ mod tests {
             Path::new("/usr/local"),
             false,
             true,
+            None,
         );
         assert_eq!(
             a,
@@ -1143,5 +1192,34 @@ mod tests {
                 "--no-start"
             ]
         );
+        // The window, where it was installed, from its own archive.
+        let a = installer_args(
+            Path::new("/t/r.tar.gz"),
+            Path::new("/usr/local"),
+            false,
+            true,
+            Some(Path::new("/t/g.tar.gz")),
+        );
+        assert_eq!(&a[a.len() - 2..], ["--gui-from", "/t/g.tar.gz"]);
+    }
+
+    #[test]
+    fn the_windows_release_files_follow_reeves_names() {
+        let v = Version(0, 14, 0);
+        assert_eq!(
+            gui_rpm_name(v),
+            rpm_name(v).replacen("reeve-", "reeve-gui-", 1)
+        );
+        assert!(
+            gui_deb_name(v).starts_with("reeve-gui_0.14.0-1_"),
+            "{}",
+            gui_deb_name(v)
+        );
+        if std::env::consts::ARCH == "x86_64" {
+            assert_eq!(
+                gui_tarball_name().as_deref(),
+                Some("reeve-gui-x86_64-unknown-linux-gnu.tar.gz")
+            );
+        }
     }
 }

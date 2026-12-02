@@ -549,7 +549,8 @@ impl Orders {
 
     /// An order's file.
     pub fn path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}.toml"))
+        self.dir
+            .join(format!("{}.toml", crate::names::component(id)))
     }
 
     /// Every order, with any that don't parse reported separately.
@@ -867,7 +868,7 @@ impl Orders {
     pub fn request_run(&self, id: &str) -> Result<()> {
         let d = self.dir.join(".run-now");
         fs::create_dir_all(&d)?;
-        fs::write(d.join(id), b"")?;
+        fs::write(d.join(crate::names::component(id)), b"")?;
         Ok(())
     }
 
@@ -895,7 +896,7 @@ impl Orders {
 
     /// A request was taken up (or is for an order that's gone): drop it.
     pub fn take_request(&self, id: &str) -> bool {
-        fs::remove_file(self.dir.join(".run-now").join(id)).is_ok()
+        fs::remove_file(self.dir.join(".run-now").join(crate::names::component(id))).is_ok()
     }
 
     /// Write the example orders (disabled) if there are no orders yet.
@@ -1080,7 +1081,7 @@ impl Order {
             .any(|c| c.trim_start().starts_with("sudo "))
         {
             out.push(
-                "Note: its sudo commands need a sudoers rule, since nobody's there to type a password (s in Orders shows it)."
+                "Note: its sudo commands need a sudoers rule, since nobody's there to type a password (Orders shows the lines to add)."
                     .into(),
             );
         }

@@ -1,0 +1,749 @@
+// Reeve's window. It draws the state the controller sends ("state" events)
+// and asks the controller for things through commands; it holds no Reeve
+// logic of its own. Everything shown is set as text, never as HTML.
+"use strict";
+
+const tauri = window.__TAURI__;
+const invoke = tauri.core.invoke;
+
+// ── small DOM helpers ─────────────────────────────────────────────────────
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) {
+    if (k === null || k === undefined || k === false) continue;
+    n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+  return n;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, ...kids) {
+  const n = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+  for (const k of kids) n.append(k);
+  return n;
+}
+
+const $ = (id) => document.getElementById(id);
+
+// Line icons, 24×24, drawn with the text color.
+const ICONS = {
+  chat: "M4 5h16v11H8l-4 4z",
+  board: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  needs: "M12 3l9 16H3zM12 10v4M12 17v.5",
+  health: "M3 12h4l2-5 4 10 2-5h6",
+  findings: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5",
+  activity: "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6",
+  spend: "M12 3v18M16 7H10a3 3 0 0 0 0 6h4a3 3 0 0 1 0 6H8",
+  changed: "M4 7h13l-3-3M20 17H7l3 3",
+  orders: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
+  memory: "M7 4h10l2 4v12H5V8zM5 8h14M10 12h4",
+};
+
+function icon(id) {
+  return svg(
+    "svg",
+    { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" },
+    svg("path", { d: ICONS[id] || ICONS.board }),
+  );
+}
+
+// ── formatting ────────────────────────────────────────────────────────────
+
+const usd = (v) => "$" + (v < 10 ? v.toFixed(2) : v.toFixed(0));
+const gib = (b) => (b / 1073741824).toFixed(1) + " GiB";
+const pct = (x) => Math.round(x * 100) + "%";
+function uptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+// A small, safe Markdown subset for Reeve's replies: paragraphs, headings,
+// bullet and numbered lists, fenced code, `code`, **bold** and *italic*.
+function inline(text) {
+  const out = [];
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const t = m[0];
+    if (t.startsWith("`")) out.push(el("code", {}, t.slice(1, -1)));
+    else if (t.startsWith("**")) out.push(el("strong", {}, t.slice(2, -2)));
+    else out.push(el("em", {}, t.slice(1, -1)));
+    last = m.index + t.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+function markdown(src) {
+  const root = el("div", { class: "md" });
+  const lines = src.replace(/\r/g, "").split("\n");
+  let para = [], list = null;
+  const flushPara = () => {
+    if (para.length) root.append(el("p", {}, inline(para.join(" "))));
+    para = [];
+  };
+  const flushList = () => { if (list) root.append(list); list = null; };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      flushPara(); flushList();
+      const code = [];
+      for (i++; i < lines.length && !lines[i].startsWith("```"); i++) code.push(lines[i]);
+      root.append(el("pre", {}, el("code", {}, code.join("\n"))));
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    const ul = line.match(/^\s*[-*•]\s+(.*)$/);
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (h) {
+      flushPara(); flushList();
+      root.append(el("h4", {}, inline(h[2])));
+    } else if (ul || ol) {
+      flushPara();
+      const tag = ul ? "ul" : "ol";
+      if (!list || list.tagName.toLowerCase() !== tag) { flushList(); list = el(tag); }
+      list.append(el("li", {}, inline((ul || ol)[1])));
+    } else if (!line.trim()) {
+      flushPara(); flushList();
+    } else {
+      flushList();
+      para.push(line.trim());
+    }
+  }
+  flushPara(); flushList();
+  return root;
+}
+
+// ── actions ───────────────────────────────────────────────────────────────
+
+function call(cmd, args) {
+  return invoke(cmd, args || {}).catch((e) => toast(String(e)));
+}
+const open = (id) => call("open", { id });
+
+let toastTimer = null;
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+}
+
+// ── the frame: sidebar, title bar, banner ─────────────────────────────────
+
+function drawNav(s) {
+  const nav = $("nav");
+  nav.replaceChildren();
+  s.nav.forEach((item, i) => {
+    if (i === 2) nav.append(el("div", { class: "nav-sep", role: "separator" }));
+    nav.append(
+      el(
+        "button",
+        {
+          type: "button",
+          class: "nav-item",
+          "aria-current": item.id === s.open ? "page" : null,
+          onclick: () => open(item.id),
+        },
+        icon(item.id),
+        el("span", { class: "nav-label" }, item.label),
+        item.badge ? el("span", { class: "badge" + (item.alert ? " badge-alert" : "") }, item.badge) : null,
+      ),
+    );
+  });
+}
+
+const label = (s, id) => (id === "settings" ? "Settings" : (s.nav.find((n) => n.id === id) || { label: id }).label);
+
+function drawCrumbs(s) {
+  const c = $("crumbs");
+  c.replaceChildren();
+  if (s.open === "board") {
+    c.append(el("span", { class: "here" }, "Board"));
+  } else {
+    c.append(
+      el("button", { type: "button", title: "Back to the board", onclick: () => open("board") }, "Board"),
+      el("span", { class: "sep", "aria-hidden": "true" }, "/"),
+      el("span", { class: "here" }, label(s, s.open)),
+    );
+  }
+}
+
+function drawFrame(s) {
+  $("host-name").textContent = s.host.name || "this machine";
+  $("conn-dot").className = "dot " + (s.ready ? "dot-good" : "dot-warn");
+  $("conn-text").textContent = s.ready ? `${s.connection} · ${s.model}` : "no model connected";
+  $("observer").textContent = s.observer_alive ? "reeved is watching" : "reeved isn't running";
+  $("spend-chip").textContent = `${usd(s.spend.today_usd)} today · ${usd(s.spend.month_usd)} month`;
+  $("yolo-pill").hidden = !s.yolo;
+  $("settings-btn").setAttribute("aria-current", s.open === "settings" ? "page" : "false");
+  $("composer-model").textContent = s.ready ? s.model : "";
+  $("composer-model").hidden = !s.ready;
+  drawAbout();
+
+  // An approval waiting while you're elsewhere.
+  const b = $("needs-banner");
+  if (s.approval && s.open !== "chat") {
+    $("needs-tier").textContent = s.approval.tier;
+    $("needs-text").textContent = "Reeve is asking: " + s.approval.summary;
+    b.hidden = false;
+  } else {
+    b.hidden = true;
+  }
+}
+
+// ── the composer ──────────────────────────────────────────────────────────
+
+function drawComposer(s) {
+  $("stop").hidden = !s.busy;
+  $("send").disabled = s.busy || !s.ready;
+  $("composer-hint").textContent = !s.ready
+    ? "No model connected: open Settings (the gear at the bottom left) to add a key and pick a model"
+    : s.busy
+      ? (s.approval ? "Waiting for your answer above" : "Reeve is working… Stop ends this turn")
+      : "Enter sends · Shift+Enter for a new line";
+}
+
+function sendInput() {
+  const box = $("input");
+  const text = box.value;
+  if (!text.trim()) return;
+  if (!state || !state.ready) { toast("Reeve isn't connected to a model yet."); return; }
+  if (state.busy) { toast("Reeve is still working on the last message."); return; }
+  // On an area with something picked, the message is about it, as the
+  // TUI's `?` on a tile asks: "About receipt #12: …".
+  const about = aboutNow();
+  box.value = "";
+  autosize();
+  call("send", { text: about ? `About ${about}: ${text}` : text });
+  aboutDropped = null;
+}
+
+// What a message typed now would be about (none on the board or chat, or
+// once the chip was dismissed for that item).
+let aboutDropped = null;
+function aboutNow() {
+  const c = typeof currentContext === "function" ? currentContext(state) : null;
+  return c && c !== aboutDropped ? c : null;
+}
+function drawAbout() {
+  const c = aboutNow();
+  $("about-chip").hidden = !c;
+  $("about-text").textContent = c ? "About " + c : "";
+}
+
+function autosize() {
+  const box = $("input");
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 200) + "px";
+}
+
+// ── the chat ──────────────────────────────────────────────────────────────
+
+const WHO = { user: "You", reeve: "Reeve", system: "Reeve", error: "Error", reeved: "reeved", drafter: "Drafter" };
+
+function diffView(d) {
+  if (!d || !d.lines || !d.lines.length) return null;
+  const rows = d.lines.map((l) => {
+    const kind = String(l.kind).toLowerCase();
+    const sign = kind === "add" ? "+" : kind === "remove" ? "−" : kind === "gap" ? "⋯" : " ";
+    return el(
+      "div",
+      { class: "diff-row diff-" + kind },
+      el("span", { class: "diff-num" }, l.line === null || kind === "gap" ? "" : String(l.line)),
+      el("span", { class: "diff-sign" }, sign),
+      el("span", { class: "diff-text" }, kind === "gap" ? "" : l.text),
+    );
+  });
+  return el(
+    "div",
+    { class: "diff" },
+    el("div", { class: "diff-head" }, el("span", { class: "add" }, `+${d.added}`), " ", el("span", { class: "del" }, `−${d.removed}`), d.truncated ? "  (more not shown)" : ""),
+    rows,
+  );
+}
+
+function tierPill(tier, title) {
+  return el("span", { class: "pill tier tier-" + tier.toLowerCase(), title: title || null }, tier);
+}
+
+const STATUS = { ok: ["done", "good"], error: ["failed", "bad"], denied: ["you said no", "muted"], refused: ["refused", "bad"] };
+
+function toolCard(t) {
+  const [word, tone] = t.status ? STATUS[t.status] : ["running…", "run"];
+  const details = el("details", { class: "tool" });
+  details.append(
+    el(
+      "summary",
+      {},
+      tierPill(t.tier),
+      el("span", { class: "tool-name mono" }, t.tool),
+      el("span", { class: "tool-summary mono" }, t.summary),
+      el("span", { class: "tool-status " + tone }, word),
+      t.seq ? el("span", { class: "tool-seq mono", title: t.undoable ? "Its receipt; Reeve can undo it" : "Its receipt" }, `#${t.seq}`) : null,
+      t.undoable && t.status === "ok" ? el("span", { class: "badge badge-undo", title: "Reeve kept what it needs to undo this" }, "undoable") : null,
+    ),
+  );
+  const body = el("div", { class: "tool-body" });
+  if (t.approved_by) body.append(el("div", { class: "tool-meta" }, `approved by ${t.approved_by}`));
+  const d = diffView(t.diff);
+  if (d) body.append(d);
+  if (t.result) body.append(el("pre", { class: "tool-result" }, t.result));
+  details.append(body);
+  if (t.diff && t.diff.lines && t.diff.lines.length && t.diff.lines.length <= 40) details.open = true;
+  return details;
+}
+
+function chatEntry(e) {
+  if (e.who === "tool" && e.tool) return el("div", { class: "entry entry-tool" }, toolCard(e.tool));
+  const body = e.who === "reeve" || e.who === "drafter" ? markdown(e.text) : el("div", { class: "plain" }, e.text);
+  return el(
+    "div",
+    { class: "entry entry-" + e.who },
+    el(
+      "div",
+      { class: "entry-head" },
+      el("span", { class: "entry-who" }, WHO[e.who] || e.who),
+      el("span", { class: "entry-at" }, e.at),
+      e.usd !== null && e.usd !== undefined ? el("span", { class: "entry-cost mono" }, usd(e.usd)) : null,
+    ),
+    body,
+  );
+}
+
+// The chat is redrawn entry by entry: only entries that changed are
+// rebuilt, so a streaming reply doesn't redraw the whole conversation and
+// an open tool card stays open.
+const chatView = { root: null, list: null, keys: [], approvalKey: null, approval: null, working: null };
+
+function approvalCard(a) {
+  const card = el("div", { class: "approval" + (a.floor ? " approval-floor" : "") });
+  card.append(
+    el(
+      "div",
+      { class: "approval-head" },
+      tierPill(a.tier, a.tier_means),
+      el("span", { class: "approval-title" }, "Reeve is asking"),
+      a.sudo ? el("span", { class: "pill pill-root", title: "Runs as root through sudo" }, "root") : null,
+      a.undoable ? el("span", { class: "pill pill-undo", title: "Reeve keeps what it needs to undo this" }, "can be undone") : null,
+    ),
+    el("div", { class: "approval-summary mono" }, a.summary),
+  );
+  if (a.why) card.append(el("div", { class: "approval-why" }, el("strong", {}, "Why: "), a.why));
+  if (a.command) card.append(el("pre", { class: "approval-cmd" }, a.command));
+  if (a.paths.length) card.append(el("div", { class: "approval-paths mono" }, a.paths.join("\n")));
+  const d = diffView(a.preview);
+  if (d) card.append(d);
+  if (a.details.length) card.append(el("ul", { class: "approval-details" }, a.details.map((x) => el("li", {}, x))));
+  if (a.reasons.length) card.append(el("div", { class: "approval-reasons" }, `${a.tier}: ${a.reasons.join("; ")}`));
+
+  const buttons = el("div", { class: "approval-buttons" });
+  if (a.floor) {
+    const typed = el("input", { type: "text", class: "confirm", placeholder: "type yes", "aria-label": "Type yes to approve", spellcheck: "false" });
+    const yes = el("button", { type: "button", class: "btn btn-danger", disabled: true }, "Approve");
+    typed.addEventListener("input", () => { yes.disabled = typed.value.trim().toLowerCase() !== "yes"; });
+    typed.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !yes.disabled) yes.click(); });
+    yes.addEventListener("click", () => call("answer", { id: a.id, decision: "approve", typed: typed.value }));
+    buttons.append(el("span", { class: "floor-note" }, "The safeguard floor: type yes to approve this one step."), typed, yes);
+  } else {
+    buttons.append(el("button", { type: "button", class: "btn btn-primary", onclick: () => call("answer", { id: a.id, decision: "approve" }) }, "Approve"));
+    const wider = [];
+    if (a.allow_change !== null) wider.push(["allow_change", "Allow the rest of this change", a.allow_change]);
+    else if (a.allow_turn) wider.push(["allow_turn", "Allow for this request", "Every other change to your own files until Reeve finishes this request"]);
+    if (a.allow_session !== null) wider.push(["allow_session", "Allow for this session", a.allow_session || "The same kind of step, for the rest of this session"]);
+    if (wider.length) {
+      const menu = el("div", { class: "menu", hidden: true, role: "menu" });
+      for (const [decision, text, sub] of wider) {
+        menu.append(
+          el("button", { type: "button", class: "menu-item", role: "menuitem", onclick: () => call("answer", { id: a.id, decision }) },
+            el("span", {}, text), sub ? el("span", { class: "menu-sub" }, sub) : null),
+        );
+      }
+      const chevron = svg("svg", { viewBox: "0 0 12 12", class: "chev", "aria-hidden": "true" }, svg("path", { d: "M3 4.5l3 3 3-3" }));
+      const toggle = el("button", { type: "button", class: "btn btn-secondary", "aria-haspopup": "menu" }, "Allow", chevron);
+      toggle.addEventListener("click", (ev) => { ev.stopPropagation(); menu.hidden = !menu.hidden; });
+      document.addEventListener("click", () => { menu.hidden = true; });
+      buttons.append(el("div", { class: "split" }, toggle, menu));
+    }
+  }
+  const reason = el("input", { type: "text", class: "reason", placeholder: "Why not? (optional, Reeve reads it)", "aria-label": "Why not" });
+  reason.addEventListener("keydown", (ev) => { if (ev.key === "Enter") call("answer", { id: a.id, decision: "deny", reason: reason.value }); });
+  buttons.append(el("span", { class: "fill" }), reason, el("button", { type: "button", class: "btn btn-ghost-danger", onclick: () => call("answer", { id: a.id, decision: "deny", reason: reason.value }) }, "Deny"));
+  card.append(buttons);
+  return card;
+}
+
+function drawChat(s, content) {
+  if (!chatView.root || chatView.root.parentNode !== content) {
+    chatView.list = el("div", { class: "chat-list" });
+    chatView.approval = el("div", { class: "chat-approval" });
+    chatView.working = el("div", { class: "working", hidden: true }, el("span", { class: "spinner" }), el("span", {}, "Reeve is working…"));
+    chatView.root = el("div", { class: "chat" }, chatView.list, chatView.working, chatView.approval);
+    chatView.keys = [];
+    chatView.approvalKey = null;
+    content.replaceChildren(chatView.root);
+  }
+  const nearBottom = content.scrollHeight - content.scrollTop - content.clientHeight < 80;
+  const list = chatView.list;
+  const keys = s.chat.map((e) => JSON.stringify(e));
+  // Entries dropped from the front (the window keeps the last few hundred).
+  while (chatView.keys.length && list.firstChild && chatView.keys.length > keys.length) {
+    list.firstChild.remove();
+    chatView.keys.shift();
+  }
+  keys.forEach((k, i) => {
+    if (chatView.keys[i] === k) return;
+    const node = chatEntry(s.chat[i]);
+    if (list.children[i]) list.replaceChild(node, list.children[i]);
+    else list.append(node);
+    chatView.keys[i] = k;
+  });
+  while (list.children.length > keys.length) list.lastChild.remove();
+  chatView.keys.length = keys.length;
+  if (!s.chat.length) {
+    if (!list.children.length) list.append(el("div", { class: "empty" }, el("h2", {}, "What should Reeve look into?"), el("p", {}, "Ask about this machine, or ask Reeve to change something. Every change is approved by you first, receipted, and can usually be undone.")));
+  }
+  chatView.working.hidden = !(s.busy && !s.streaming && !s.approval);
+  const ak = s.approval ? JSON.stringify(s.approval) : null;
+  if (ak !== chatView.approvalKey) {
+    chatView.approval.replaceChildren(s.approval ? approvalCard(s.approval) : "");
+    chatView.approvalKey = ak;
+    if (s.approval) requestAnimationFrame(() => { content.scrollTop = content.scrollHeight; });
+  }
+  if (nearBottom) content.scrollTop = content.scrollHeight;
+}
+
+// ── the board ─────────────────────────────────────────────────────────────
+
+function spark(points, max) {
+  const w = 240, h = 48;
+  const g = svg("svg", { class: "spark", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
+  if (points.length < 2) return g;
+  const top = max || Math.max(...points, 0.0001);
+  const step = w / (points.length - 1);
+  const xy = points.map((p, i) => [i * step, h - 2 - (Math.min(top, Math.max(0, p)) / top) * (h - 4)]);
+  const line = xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
+  g.append(svg("path", { class: "area", d: `${line}L${w},${h}L0,${h}Z` }), svg("path", { class: "line", d: line }));
+  return g;
+}
+
+function bars(values) {
+  const w = 240, h = 40;
+  const g = svg("svg", { class: "bars", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
+  const top = Math.max(...values, 0.0001);
+  const bw = w / Math.max(values.length, 1);
+  values.forEach((v, i) => {
+    const bh = v > 0 ? Math.max(2, (v / top) * (h - 2)) : 1;
+    g.append(svg("rect", { x: (i * bw + 1).toFixed(1), y: (h - bh).toFixed(1), width: (bw - 2).toFixed(1), height: bh.toFixed(1), rx: "1.5", class: v > 0 ? "bar" : "bar bar-empty" }));
+  });
+  return g;
+}
+
+function meter(used, cap, title) {
+  const share = cap ? Math.min(1, used / cap) : 0;
+  const bar = el("span", { class: share >= 0.85 ? "bad" : share >= 0.7 ? "warn" : null });
+  bar.style.width = (share * 100).toFixed(1) + "%";
+  return el("div", { class: "meter", title: title || null }, bar);
+}
+
+function rows(items, render, empty) {
+  if (!items.length) return el("div", { class: "tile-empty" }, empty);
+  return el("ul", { class: "tile-rows" }, items.map((x) => el("li", {}, render(x))));
+}
+
+const SEV = { critical: "bad", warning: "warn", info: "muted" };
+
+function tile(id, title, meta, ...body) {
+  // An approval waiting is answered in the chat, so Needs you goes there.
+  const target = id === "needs" && state && state.approval ? "chat" : id;
+  return el(
+    "button",
+    { type: "button", class: "tile tile-" + id, onclick: () => open(target), title: `Open ${title}` },
+    el("div", { class: "tile-head" }, icon(id), el("span", { class: "tile-title" }, title), el("span", { class: "tile-meta" }, meta || "")),
+    ...body,
+  );
+}
+
+function drawBoard(s) {
+  const b = s.board, v = s.vitals;
+  const cpu = v.cpu_pct === null ? "…" : Math.round(v.cpu_pct) + "%";
+  const needsCount = (s.approval ? 1 : 0) + b.fixes.length;
+  const tiles = [
+    tile(
+      "needs", "Needs you", needsCount ? `${needsCount} waiting` : "",
+      s.approval
+        ? el("div", { class: "need" }, tierPill(s.approval.tier), el("span", { class: "mono" }, s.approval.summary))
+        : null,
+      rows(b.fixes, ([title, sev]) => [el("span", { class: "dot-sm " + SEV[sev] }), el("span", {}, "Fix ready: " + title)], s.approval ? "" : "Nothing needs you."),
+    ),
+    tile(
+      "health", "Health", "live",
+      el("div", { class: "tile-big" }, cpu, el("span", { class: "unit" }, "CPU")),
+      spark(s.cpu_hist, 100),
+      el("div", { class: "kv" },
+        el("span", {}, "Memory"), el("span", {}, `${gib(v.mem_used)} / ${gib(v.mem_total)}`),
+        b.swap_total ? el("span", {}, "Swap") : null, b.swap_total ? el("span", {}, `${gib(b.swap_used)} / ${gib(b.swap_total)}`) : null,
+        b.temp_c !== null ? el("span", {}, "Temp") : null, b.temp_c !== null ? el("span", {}, `${Math.round(b.temp_c)}°C`) : null,
+        el("span", {}, "Up"), el("span", {}, uptime(v.uptime_secs)),
+      ),
+      b.failed && b.failed.length ? el("div", { class: "bad small" }, `Failed: ${b.failed.join(", ")}`) : null,
+    ),
+    tile(
+      "findings", "Findings", b.findings.length ? `${b.findings.length} open` : "",
+      rows(b.findings, ([title, sev, count]) => [el("span", { class: "dot-sm " + SEV[sev] }), el("span", { class: "grow" }, title), count > 1 ? el("span", { class: "muted small" }, `×${count}`) : null], s.observer_alive ? "Nothing found. reeved is watching." : "Nothing found. Start reeved to watch the machine."),
+    ),
+    tile(
+      "activity", "Activity", "receipts",
+      rows(b.receipts, (r) => [el("span", { class: "mono muted small" }, `#${r.seq}`), el("span", { class: "grow mono" }, r.title), r.undoable ? el("span", { class: "badge badge-undo", title: "Can be undone" }, "undo") : null, el("span", { class: "muted small" }, r.at)], "Nothing done yet."),
+    ),
+    tile(
+      "spend", "Spend", "today",
+      el("div", { class: "tile-big" }, usd(s.spend.today_usd), s.spend.daily_cap ? el("span", { class: "unit" }, `of ${usd(s.spend.daily_cap)}`) : null),
+      s.spend.daily_cap ? meter(s.spend.today_usd, s.spend.daily_cap, "Today against the daily cap") : null,
+      b.hours.length ? bars(b.hours) : null,
+      el("div", { class: "muted small" }, `${usd(s.spend.month_usd)} this month` + (s.spend.monthly_cap ? ` of ${usd(s.spend.monthly_cap)}` : "")),
+    ),
+    tile(
+      "changed", "Changed", "24h",
+      rows(b.changed, (line) => el("span", {}, line), "Gathering…"),
+      b.headlines.length ? rows(b.headlines, ([tone, text]) => [el("span", { class: "dot-sm " + tone }), el("span", {}, text)], "") : null,
+    ),
+    tile(
+      "orders", "Standing orders", b.orders.length ? `${b.orders.filter((o) => o[1]).length} of ${b.orders.length} on` : "",
+      rows(b.orders, ([name, on, when]) => [el("span", { class: "dot-sm " + (on ? "good" : "muted") }), el("span", { class: "grow" }, name), el("span", { class: "muted small" }, when)], "No standing orders yet."),
+    ),
+    tile(
+      "memory", "Memory", `${b.layers[0]} facts · ${b.layers[1]} runbooks`,
+      rows(b.notes, ([title, isNew]) => [el("span", { class: "grow" }, title), isNew ? el("span", { class: "badge badge-new" }, "new") : null], "Reeve hasn't learned anything yet."),
+    ),
+  ];
+  const disks = b.disks.length
+    ? el("div", { class: "disks" }, b.disks.map(([mount, share]) => el("div", { class: "disk" }, el("span", { class: "mono" }, mount), meter(share, 1, `${pct(share)} used`), el("span", { class: "muted small" }, pct(share)))))
+    : null;
+  return el(
+    "div",
+    { class: "board" },
+    el("div", { class: "machine" }, el("strong", {}, s.host.name), ` · ${s.host.os} · kernel ${s.host.kernel} · ${s.host.cpus} CPUs`),
+    el("div", { class: "tiles" }, tiles),
+    disks,
+  );
+}
+
+function drawSoon(s) {
+  return el(
+    "div",
+    { class: "soon" },
+    el("h2", {}, label(s, s.open)),
+    el("p", {}, "This area has nothing to show right now. Its summary is on the board."),
+    el("button", { type: "button", class: "btn btn-secondary", onclick: () => open("board") }, "Back to the board"),
+  );
+}
+
+// ── sudo's password ───────────────────────────────────────────────────────
+
+let pwShown = null;
+function drawPassword(s) {
+  const m = $("pw-modal");
+  const p = s.password;
+  const key = p ? JSON.stringify(p) : null;
+  if (key === pwShown) return;
+  pwShown = key;
+  if (!p) {
+    m.hidden = true;
+    $("pw-input").value = "";
+    return;
+  }
+  $("pw-action").textContent = p.action || "a root step";
+  $("pw-prompt").textContent = p.prompt.replace(/:\s*$/, "") || "Password";
+  $("pw-remember-row").hidden = !p.minutes;
+  $("pw-remember").checked = p.minutes > 0;
+  $("pw-remember-text").textContent = `Keep it for ${p.minutes} minutes, for the steps that follow`;
+  $("pw-input").value = "";
+  m.hidden = false;
+  setTimeout(() => $("pw-input").focus(), 0);
+}
+
+// ── drawing it all ────────────────────────────────────────────────────────
+
+let state = null;
+let boardKey = null;
+
+function draw(s, force) {
+  state = s;
+  if (s.blocked) {
+    $("blocked-why").textContent = s.blocked;
+    $("blocked").hidden = false;
+    $("app").hidden = true;
+    return;
+  }
+  $("blocked").hidden = true;
+  $("app").hidden = false;
+  drawNav(s);
+  drawCrumbs(s);
+  drawFrame(s);
+  drawComposer(s);
+  drawPassword(s);
+  const content = $("content");
+  content.classList.toggle("content-chat", s.open === "chat");
+  if (s.open === "chat") {
+    boardKey = null;
+    drawChat(s, content);
+    return;
+  }
+  if (chatView.root) content.scrollTop = 0;
+  chatView.root = null;
+  // The board changes every second (CPU); an area when its panel does.
+  // Rebuild only then (or when the person changed something on the page).
+  const key = s.open === "board"
+    ? "board" + JSON.stringify([s.board, s.vitals, s.cpu_hist, s.spend, s.approval && s.approval.summary, s.observer_alive])
+    : s.open + JSON.stringify([s.area, s.observer_alive, s.ready, s.busy, !!s.approval, s.spend]);
+  if (key === boardKey && !force) return;
+  boardKey = key;
+  const page = s.open === "board" ? drawBoard(s) : (drawArea(s) || drawSoon(s));
+  replaceKeeping(content, page);
+}
+
+// Swap the page, keeping what was typed into fields marked `data-keep`
+// and where the cursor was, so a redraw mid-typing loses nothing.
+function replaceKeeping(content, page) {
+  const kept = {};
+  let focused = null, caret = null;
+  content.querySelectorAll("[data-keep]").forEach((f) => { kept[f.dataset.keep] = f.value; });
+  const a = document.activeElement;
+  if (a && content.contains(a) && a.dataset && a.dataset.keep) {
+    focused = a.dataset.keep;
+    try { caret = [a.selectionStart, a.selectionEnd]; } catch (_) { caret = null; }
+  }
+  const scroll = content.scrollTop;
+  const panes = [...content.querySelectorAll(".pane-list, .pane-detail, .picker-list")].map((p) => p.scrollTop);
+  content.replaceChildren(page);
+  content.querySelectorAll("[data-keep]").forEach((f) => {
+    if (kept[f.dataset.keep] !== undefined && f.type !== "password") f.value = kept[f.dataset.keep];
+    if (kept[f.dataset.keep] !== undefined && f.type === "password") f.value = kept[f.dataset.keep];
+  });
+  if (focused) {
+    const f = content.querySelector(`[data-keep="${CSS.escape(focused)}"]`);
+    if (f) { f.focus(); if (caret) { try { f.setSelectionRange(caret[0], caret[1]); } catch (_) { /* not a text field */ } } }
+  }
+  content.scrollTop = scroll;
+  [...content.querySelectorAll(".pane-list, .pane-detail, .picker-list")].forEach((p, i) => { if (panes[i] !== undefined) p.scrollTop = panes[i]; });
+}
+
+// Redraw after something changed on the page itself (a filter, a tab).
+function redraw() { if (state) draw(state, true); }
+
+// ── wiring ────────────────────────────────────────────────────────────────
+
+function wire() {
+  const box = $("input");
+  box.addEventListener("input", autosize);
+  box.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.altKey && !ev.isComposing) {
+      ev.preventDefault();
+      sendInput();
+    }
+  });
+  $("composer").addEventListener("submit", (ev) => { ev.preventDefault(); sendInput(); });
+  $("stop").addEventListener("click", () => call("stop"));
+  $("about-chip").addEventListener("click", () => { aboutDropped = currentContext(state); drawAbout(); $("input").focus(); });
+  $("composer-model").addEventListener("click", () => {
+    open("settings");
+    call("act", { action: { do: "models", connection: state.connection } });
+  });
+  $("plus").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const m = $("plus-menu");
+    if (!m.hidden) { m.hidden = true; return; }
+    const item = (text, sub, fn) => el("button", { type: "button", class: "menu-item", role: "menuitem", onclick: () => { m.hidden = true; fn(); } }, el("span", {}, text), sub ? el("span", { class: "menu-sub" }, sub) : null);
+    m.replaceChildren(
+      item("New session", "Start fresh; this one is kept in the ledger", () => call("new_session")),
+      ...(state.skills || []).map(([id, desc]) => item("/" + id, desc, () => prefill("/" + id + " "))),
+      item("New skill…", "Describe a how-to; Reeve writes it and asks before saving", () => prefill("Save a skill that ")),
+    );
+    m.hidden = false;
+  });
+  document.addEventListener("click", () => { $("plus-menu").hidden = true; });
+  $("spend-chip").addEventListener("click", () => open("spend"));
+  $("settings-btn").addEventListener("click", () => open("settings"));
+  $("help-btn").addEventListener("click", () => { $("keys-modal").hidden = false; });
+  $("keys-close").addEventListener("click", () => { $("keys-modal").hidden = true; });
+  wireSearch();
+
+  // Shortcuts, for those who like them: the TUI's F-keys and a few more.
+  const AREAS = ["needs", "health", "findings", "activity", "spend", "changed", "orders", "memory"];
+  document.addEventListener("keydown", (ev) => {
+    const fk = ev.key.match(/^F([1-8])$/);
+    if (fk && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); open(AREAS[Number(fk[1]) - 1]); return; }
+    const mod = ev.ctrlKey || ev.metaKey;
+    if (mod && ev.key.toLowerCase() === "k") { ev.preventDefault(); $("search").focus(); $("search").select(); return; }
+    if (mod && ev.key === ",") { ev.preventDefault(); open("settings"); return; }
+    if (mod && ev.key.toLowerCase() === "n") { ev.preventDefault(); call("new_session"); return; }
+    if (mod && ev.key.toLowerCase() === "l") { ev.preventDefault(); open("chat"); $("input").focus(); return; }
+    if (mod && ev.key.toLowerCase() === "b") { ev.preventDefault(); open("board"); return; }
+    if (ev.key === "?" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) { $("keys-modal").hidden = false; }
+    if (ev.key === "Escape" && !$("keys-modal").hidden) { $("keys-modal").hidden = true; }
+  });
+  $("needs-open").addEventListener("click", () => open("chat"));
+
+  $("pw-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const secret = $("pw-input").value;
+    $("pw-input").value = "";
+    call("password", { secret, remember: $("pw-remember").checked });
+  });
+  $("pw-cancel").addEventListener("click", () => {
+    $("pw-input").value = "";
+    call("password", { secret: null, remember: false });
+  });
+
+  const win = tauri.window.getCurrentWindow();
+  $("win-min").addEventListener("click", () => win.minimize());
+  $("win-max").addEventListener("click", () => win.toggleMaximize());
+  $("win-close").addEventListener("click", () => win.close());
+  $("blocked-close").addEventListener("click", () => win.close());
+  // Double-clicking the title bar maximises, as window managers do.
+  document.querySelector(".titlebar").addEventListener("dblclick", (ev) => {
+    if (ev.target.closest("button")) return;
+    win.toggleMaximize();
+  });
+
+  // Esc closes an open menu. Only in the message box does it stop a
+  // running turn: anywhere else a stray Esc would end the turn unasked.
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    const menus = [...document.querySelectorAll(".menu")].filter((m) => !m.hidden);
+    if (menus.length) {
+      menus.forEach((m) => { m.hidden = true; });
+      return;
+    }
+    if (document.activeElement === $("input") && state && state.busy && $("pw-modal").hidden) call("stop");
+  });
+}
+
+// Start once every script has loaded (areas.js comes after this one).
+document.addEventListener("DOMContentLoaded", () => {
+  wire();
+  tauri.event.listen("notice", (e) => toast(String(e.payload)));
+  // A file to edit, where the TUI would open $EDITOR.
+  tauri.event.listen("edit", (e) => {
+    $("edit-title").textContent = "Edit " + e.payload.title;
+    $("edit-path").textContent = e.payload.path;
+    $("edit-text").value = e.payload.text;
+    $("edit-modal").hidden = false;
+    $("edit-text").focus();
+  });
+  $("edit-ok").addEventListener("click", () => { $("edit-modal").hidden = true; call("edit_save", { text: $("edit-text").value }); });
+  $("edit-cancel").addEventListener("click", () => { $("edit-modal").hidden = true; call("edit_save", { text: null }); });
+  // Listen first, then ask: the answer is a "state" event.
+  tauri.event.listen("state", (e) => draw(e.payload)).then(() => invoke("hello"));
+});

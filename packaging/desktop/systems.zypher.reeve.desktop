@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Reeve
+GenericName=System operator
+Comment=An agent that manages this computer, with approvals and receipts
+Exec=reeve-gui
+Icon=systems.zypher.reeve
+Terminal=false
+Categories=System;Monitor;
+Keywords=agent;system;admin;packages;services;logs;
+StartupNotify=true
+StartupWMClass=reeve-gui

@@ -1,6 +1,7 @@
 name: release
 
-# Pushing a tag like v0.1.0 builds the Linux binary, the RPM and .deb, and
+# Pushing a tag like v0.1.0 builds the Linux binary, the RPM and .deb, the
+# window (reeve-gui: its tarball, RPM and .deb), and
 # the source and vendor tarballs, and opens a *draft* release on codevault
 # with them, the installer, the checksums signed with the release key, a
 # ready AUR PKGBUILD, and the Fedora spec with its sources' checksums filled
@@ -24,6 +25,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/reeve-cli/Cargo.toml
+      - crates/reeve-gui/Cargo.toml
 
 env:
   CARGO_TERM_COLOR: always
@@ -107,6 +109,63 @@ jobs:
             dist/*.rpm
             dist/*.deb
 
+  gui:
+    # Reeve's window links webkit2gtk, so it's a glibc build, made on Ubuntu
+    # 22.04: glibc 2.35, which Debian 12, Ubuntu 22.04 and later, and current
+    # Fedora all run. The tarball (install.sh --gui), the RPM and the .deb.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      GUI_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: webkit2gtk, rpm and Rust
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev rpm > /dev/null
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          cargo --version
+      - name: build
+        run: cargo build --release --locked -p reeve-gui --target "$GUI_TARGET"
+      - name: smoke test
+        run: target/$GUI_TARGET/release/reeve-gui --version
+      - name: archive
+        # Also writes dist/third-party-gui, which the RPM and .deb pick up.
+        run: packaging/dist-gui.sh "$GUI_TARGET" dist
+      - name: packages
+        # Each needs reeve of the same version: the window runs on what the
+        # reeve package brings (reeved, the askpass helper, `reeve update`).
+        run: |
+          set -eu
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="reeve-gui"))')
+          sed -i -e "s/^reeve = \"\*\"$/reeve = \"= $version\"/" \
+                 -e "s/^depends = \"reeve, /depends = \"reeve (= $version-1), /" crates/reeve-gui/Cargo.toml
+          grep -q "^reeve = \"= $version\"$" crates/reeve-gui/Cargo.toml
+          grep -q "^depends = \"reeve (= $version-1), " crates/reeve-gui/Cargo.toml
+          cargo install cargo-generate-rpm --locked --version 0.16.1
+          cargo generate-rpm -p crates/reeve-gui --target "$GUI_TARGET" -o dist/
+          rpm -qpR dist/reeve-gui-*.rpm | grep -q "^reeve = $version"
+          rpm -qlp dist/reeve-gui-*.rpm | grep -q /usr/share/applications/systems.zypher.reeve.desktop
+          cargo install cargo-deb --locked --version 3.8.0
+          cargo deb -p reeve-gui --no-build --no-strip --target "$GUI_TARGET" -o dist/
+          # Debian versions carry the package revision: reeve's is $version-1.
+          dpkg-deb --field dist/reeve-gui_*.deb Depends | grep -q "reeve (= $version-1)"
+          dpkg-deb --contents dist/reeve-gui_*.deb | grep -q usr/share/icons/hicolor/512x512/apps/systems.zypher.reeve.png
+          ls -l dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reeve-gui-x86_64-unknown-linux-gnu
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/*.rpm
+            dist/*.deb
+
   source:
     # The source tarball (reeve-<version>/ inside, with a checksum that stays
     # what the release says) and the crates vendored for offline builds (the
@@ -143,7 +202,7 @@ jobs:
     # it, signed with the release key, the AUR PKGBUILD and the Fedora spec
     # filled in, and the installer run against the lot. Runs on dry runs
     # too, so a broken fill or signature shows up before release day.
-    needs: [build, source]
+    needs: [build, gui, source]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -171,6 +230,10 @@ jobs:
           sed -e "s/@VERSION@/$version/" \
               -e "s/@SHA256_X86_64@/$(sum reeve-x86_64-unknown-linux-musl.tar.gz)/" \
               packaging/arch/reeve-bin/PKGBUILD > dist/PKGBUILD
+          sed -e "s/@VERSION@/$version/" \
+              -e "s/@SHA256_X86_64@/$(sum reeve-gui-x86_64-unknown-linux-gnu.tar.gz)/" \
+              packaging/arch/reeve-gui-bin/PKGBUILD > dist/reeve-gui-bin.PKGBUILD
+          grep -Eq "^sha256sums_x86_64=\('[0-9a-f]{64}'\)\$" dist/reeve-gui-bin.PKGBUILD
           sed -e "s/^%global source0_sha256 .*/%global source0_sha256 $(sum reeve-$version.tar.gz)/" \
               -e "s/^%global source1_sha256 .*/%global source1_sha256 $(sum reeve-$version-vendor.tar.xz)/" \
               packaging/fedora/reeve.spec > dist/reeve.spec
@@ -178,8 +241,20 @@ jobs:
           grep -q "^pkgver=$version\$" dist/PKGBUILD
           grep -Eq "^sha256sums_x86_64=\('[0-9a-f]{64}'\)\$" dist/PKGBUILD
           grep -Eq "^%global source[01]_sha256 [0-9a-f]{64}\$" dist/reeve.spec
-          rm -rf dist/third-party
+          rm -rf dist/third-party dist/third-party-gui
           cat dist/SHA256SUMS
+      - name: both .debs, installed and removed
+        # The window's package beside reeve's, as a machine would take them:
+        # apt brings webkit2gtk, the window answers --version, both go.
+        run: |
+          set -eu
+          rm -f /etc/dpkg/dpkg.cfg.d/excludes
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ./dist/reeve_*.deb ./dist/reeve-gui_*.deb
+          /usr/bin/reeve-gui --version
+          test -f /usr/share/applications/systems.zypher.reeve.desktop
+          apt-get remove -y -qq reeve-gui reeve > /dev/null
+          test ! -e /usr/bin/reeve-gui && test ! -e /usr/bin/reeve
       - name: sign the checksums
         id: sign
         # Reeve installs a release only when this signature matches the key
@@ -231,9 +306,13 @@ jobs:
           sleep 2
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME"
-          REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start
+          REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start --gui
           "$HOME/.local/bin/reeve" --version
+          test -x "$HOME/.local/bin/reeve-gui"
+          grep -q "^Exec=$HOME/.local/bin/reeve-gui$" "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
           ./install.sh --user --uninstall
+          test ! -e "$HOME/.local/bin/reeve-gui"
+          test ! -e "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
           if REEVE_DOWNLOAD_URL=http://127.0.0.1:8766 ./install.sh --user --no-start; then
             echo "::error::the installer took checksums changed after signing"; exit 1
           fi
@@ -276,7 +355,7 @@ jobs:
           answer=$(curl -fsS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" --data "$body" "$api")
           id=$(printf '%s' "$answer" | python3 -c 'import json,sys; v=json.load(sys.stdin).get("id"); print(v if isinstance(v, int) else "")')
           test -n "$id" || { echo "::error::codevault's answer had no release id: $answer"; exit 1; }
-          for f in dist/*.tar.gz dist/*.rpm dist/*.deb dist/*.tar.xz dist/SHA256SUMS dist/SHA256SUMS.sig dist/install.sh dist/PKGBUILD dist/reeve.spec; do
+          for f in dist/*.tar.gz dist/*.rpm dist/*.deb dist/*.tar.xz dist/SHA256SUMS dist/SHA256SUMS.sig dist/install.sh dist/PKGBUILD dist/reeve-gui-bin.PKGBUILD dist/reeve.spec; do
             curl -fsS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/octet-stream" \
               --data-binary "@$f" "$api/$id/assets?name=$(basename "$f")" > /dev/null \
               || { echo "::error::attaching $(basename "$f") failed: draft $id is incomplete; delete it before tagging again"; exit 1; }

@@ -66,7 +66,7 @@ impl Skills {
 
     /// A skill's file.
     pub fn path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}.md"))
+        self.dir.join(format!("{}.md", crate::names::component(id)))
     }
 
     /// Every skill, by id, with any that don't parse reported separately.

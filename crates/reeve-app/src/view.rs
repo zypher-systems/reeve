@@ -141,7 +141,7 @@ impl Screen {
         Screen::Tile(Tile::Memory),
     ];
 
-    fn at(self) -> usize {
+    pub fn at(self) -> usize {
         Self::CYCLE.iter().position(|s| *s == self).unwrap_or(0)
     }
 
@@ -221,6 +221,16 @@ pub struct Pending {
     pub req: ApprovalRequest,
     /// For T3: the confirmation typed so far.
     pub typed: String,
+    /// This request's own number: an answer names it, so one meant for an
+    /// earlier card can't answer this one.
+    pub id: u64,
+}
+
+/// A new approval's number, never one used before in this run.
+pub fn next_approval_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Receipts kept for the rail.
@@ -268,12 +278,12 @@ pub struct View {
     /// Reasoning text of the in-flight turn.
     pub thinking: String,
     /// The last entry is the in-flight reply, still receiving text.
-    streaming: bool,
+    pub streaming: bool,
     /// Entries from this index on belong to the round in flight.
-    round_start: usize,
+    pub round_start: usize,
     /// A round's cost with no reply to carry it: it goes on the round's
     /// first tool call.
-    pending_cost: Option<RoundCost>,
+    pub pending_cost: Option<RoundCost>,
     /// Frames drawn (drives animation).
     pub frame: u64,
     /// Whether to animate.
@@ -698,7 +708,7 @@ impl View {
     }
 
     /// A cost that never found a tool call gets a reply row of its own.
-    fn flush_cost(&mut self) {
+    pub fn flush_cost(&mut self) {
         if let Some(cost) = self.pending_cost.take() {
             self.push(Speaker::Reeve, String::new());
             if let Some(e) = self.entries.last_mut() {
@@ -708,7 +718,7 @@ impl View {
     }
 
     /// Mark tool calls still shown as running (the turn ended under them).
-    fn settle_running(&mut self, why: &str) {
+    pub fn settle_running(&mut self, why: &str) {
         for t in self.entries.iter_mut().filter_map(|e| e.tool.as_mut()) {
             if t.status.is_none() {
                 t.status = Some(Status::Error);
@@ -718,7 +728,7 @@ impl View {
     }
 
     /// Stop appending to the current Reeve entry: the next text starts a new one.
-    fn close_reply(&mut self) {
+    pub fn close_reply(&mut self) {
         if self.streaming
             && self
                 .entries
@@ -789,7 +799,7 @@ impl View {
     }
 }
 
-fn push_hist(h: &mut VecDeque<f32>, v: f32) {
+pub fn push_hist(h: &mut VecDeque<f32>, v: f32) {
     if h.len() == HISTORY {
         h.pop_front();
     }
