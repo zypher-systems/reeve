@@ -689,13 +689,19 @@ mod tests {
     #[test]
     fn spend_caps_keep_their_names() {
         let mut v = View::new(HostInfo::default());
-        v.overlays.push(Overlay::Spend(reeve_app::overlay::SpendPanel {
-            caps: (2.0, 0.5, 30.0, 0.0),
-            drafter_cap: Some(1.0),
-            ..Default::default()
-        }));
-        let Some(Area::Spend(s)) = of(&v) else { panic!("spend") };
-        assert_eq!((s.caps.daily, s.caps.session, s.caps.monthly), (2.0, 0.5, 30.0));
+        v.overlays
+            .push(Overlay::Spend(reeve_app::overlay::SpendPanel {
+                caps: (2.0, 0.5, 30.0, 0.0),
+                drafter_cap: Some(1.0),
+                ..Default::default()
+            }));
+        let Some(Area::Spend(s)) = of(&v) else {
+            panic!("spend")
+        };
+        assert_eq!(
+            (s.caps.daily, s.caps.session, s.caps.monthly),
+            (2.0, 0.5, 30.0)
+        );
         assert_eq!(s.caps.drafter, Some(1.0));
     }
 }
