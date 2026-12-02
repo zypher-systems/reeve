@@ -201,6 +201,7 @@ function drawActivity(s, a) {
     (st.filter === "all" || (st.filter === "undoable" && r.undoable) || (st.filter === "changes" && r.tier !== "T0") || (st.filter === "failed" && r.status !== "ok"))
     && (!q || `${r.seq} ${r.tool} ${r.target} ${r.summary}`.toLowerCase().includes(q)));
   if (st.sel === null && shown.length) st.sel = shown[0].seq;
+  drawAbout();
   const sel = a.receipts.find((r) => r.seq === st.sel) || null;
   const list = shown.length
     ? el("ul", { class: "list" }, shown.map((r) => el("li", {},
@@ -254,6 +255,7 @@ function drawFindings(s, a) {
     (st.filter === "all" || (st.filter === "live" && f.live && (f.status === "open" || f.status === "acknowledged")) || f.status === st.filter)
     && (!q || `${f.title} ${f.detail}`.toLowerCase().includes(q)));
   if (!shown.some((f) => f.id === st.sel)) st.sel = shown.length ? shown[0].id : null;
+  drawAbout();
   const sel = a.items.find((f) => f.id === st.sel) || null;
   const list = shown.length
     ? el("ul", { class: "list" }, shown.map((f) => el("li", {},
@@ -293,6 +295,7 @@ function toggle(on, onchange, labelText) {
 }
 
 function drawOrders(s, a) {
+  if (a.form) return orderForm(s, a.form);
   const cards = a.items.map((o) => el("div", { class: "card" + (o.enabled ? "" : " card-off") },
     el("div", { class: "card-head" },
       toggle(o.enabled, (on) => act({ do: "order_toggle", id: o.id, on }), o.enabled ? "On: click to turn off" : "Off: click to turn on"),
@@ -303,18 +306,152 @@ function drawOrders(s, a) {
       el("ul", { class: "runs" }, o.runs.map(([at, status, summary]) => el("li", {}, el("span", { class: "muted small" }, at), el("span", { class: "badge" }, status), el("span", {}, summary))))) : null,
     el("div", { class: "row" },
       button("Run now", "btn-secondary", () => act({ do: "order_run", id: o.id }), { title: "Ask reeved to run it within 10 seconds" }),
-      button("Change it", "btn-ghost", () => prefill(`Change my standing order "${o.name}" (${o.id}) so that `)),
+      button("Change it", "btn-ghost", () => act({ do: "order_form", id: o.id })),
+      button("Ask Reeve to change it", "btn-ghost", () => prefill(`Change my standing order "${o.name}" (${o.id}) so that `)),
+      button("Edit the file", "btn-ghost", () => act({ do: "order_edit", id: o.id })),
+      o.describe.some((l) => l.includes("sudoers")) ? button("Sudoers lines", "btn-ghost", () => act({ do: "order_sudoers", id: o.id }), { title: "The lines that let it run its sudo commands with nobody there to type a password" }) : null,
       el("span", { class: "fill" }),
       button("Delete", "btn-ghost-danger", async () => {
         if (await confirmBox(`Delete "${o.name}"?`, "Its file is removed, with a receipt, so `reeve undo` can bring it back.", "Delete", true)) act({ do: "order_delete", id: o.id });
       }))));
   return el("div", { class: "area" },
     head("Standing orders", "Jobs Reeve does on its own: on a schedule, or when reeved notices something. They never do anything destructive.",
-      button("New order", "btn-primary", () => prefill("Make a standing order that "), { title: "Describe it to Reeve, who writes it and asks you before saving" })),
+      button("Ask Reeve to write one", "btn-ghost", () => prefill("Make a standing order that "), { title: "Describe it to Reeve, who writes it and asks you before saving" }),
+      button("New order", "btn-primary", () => act({ do: "order_form" }))),
     noteLine(a.note),
+    a.extra.length ? el("pre", { class: "tool-result" }, a.extra.join("\n")) : null,
     a.bad.length ? el("div", { class: "area-note err" }, a.bad.map(([file, why]) => el("div", {}, `${file}: ${why}`))) : null,
-    cards.length ? el("div", { class: "stack" }, cards) : empty("No standing orders yet", "Tell Reeve what to do and how often, such as \"every morning, check for failed services and tell me\".", button("New order", "btn-primary", () => prefill("Make a standing order that "))),
+    cards.length ? el("div", { class: "stack" }, cards) : empty("No standing orders yet", "Fill in the form, or tell Reeve what to do and how often, such as \"every morning, check for failed services and tell me\".", button("New order", "btn-primary", () => act({ do: "order_form" })), button("Ask Reeve to write one", "btn-secondary", () => prefill("Make a standing order that "))),
     !s.observer_alive && a.items.length ? el("div", { class: "area-note err" }, "reeved isn't running, so orders won't run on their own.", " ", button("Start reeved", "btn-secondary btn-sm", () => act({ do: "install_daemon" }))) : null);
+}
+
+
+// ── the standing-order form ───────────────────────────────────────────────
+
+let formTimer = null;
+function orderForm(s, f) {
+  const v = f.values;
+  const err = f.error_field;
+  // Read every control and send the lot; text is sent after a pause.
+  const send = (now) => {
+    clearTimeout(formTimer);
+    const go = () => act({ do: "order_values", values: collect() });
+    if (now) go(); else formTimer = setTimeout(go, 300);
+  };
+  let limitsTyped = v.limits_typed;
+  const text = (key, value, attrs) => {
+    const i = el("input", Object.assign({ class: "field-input", "data-keep": "of-" + key, "data-field": key, value }, attrs || {}));
+    i.addEventListener("input", () => { if (key === "perday" || key === "between") limitsTyped = true; send(false); });
+    return i;
+  };
+  const area = (key, value, placeholder, rows) => {
+    const t = el("textarea", { class: "field-input", "data-keep": "of-" + key, "data-field": key, placeholder, rows: String(rows || 3) });
+    t.value = value;
+    t.addEventListener("input", () => send(false));
+    return t;
+  };
+  const select = (key, options, value) => {
+    const sel = el("select", { class: "field-input", "data-keep": "of-" + key, "data-field": key }, options.map((o, i) => el("option", { value: String(i) }, o)));
+    sel.value = String(value);
+    sel.addEventListener("change", () => send(true));
+    return sel;
+  };
+  const check = (key, on, labelText, sub) => {
+    const c = el("input", { type: "checkbox", "data-field": key });
+    c.checked = on;
+    c.addEventListener("change", () => send(true));
+    return el("label", { class: "check-row" }, c, el("span", {}, labelText, sub ? el("span", { class: "muted small" }, " · " + sub) : null));
+  };
+  const field = (labelText, help, control, key) => el("label", { class: "ffield" + (err && key && err.startsWith(key) ? " ffield-err" : "") }, el("span", { class: "flabel" }, labelText), control, help ? el("span", { class: "fhelp" }, help) : null);
+
+  const name = text("name", v.name, { placeholder: "e.g. Keep the journal small" });
+  const task = area("task", v.task, "What Reeve should do each time, in plain words.", 4);
+  const when = select("when", f.when, v.when);
+  const repeat = select("repeat", f.repeat, v.repeat);
+  const every = text("every", v.every, { inputmode: "numeric", style: null });
+  const time = el("input", { type: "time", class: "field-input", "data-keep": "of-time", "data-field": "time", value: v.time });
+  time.addEventListener("change", () => send(true));
+  const day = select("day", f.days, v.day);
+  const kinds = f.kinds.map(([pat, means], i) => check("kind(" + i + ")", v.kinds[i], means, pat));
+  const custom = area("custom", v.custom, "Other finding patterns, one a line", 2);
+  const severity = select("severity", f.severity, v.severity);
+  const tier = select("tier", f.tiers, v.tier);
+  const tools = f.tool_groups.map((g, i) => check("tool(" + i + ")", v.tools[i], g));
+  const commands = area("commands", v.commands, "Commands it may run, one a line (globs like `journalctl --vacuum-*`)", 3);
+  const paths = area("paths", v.paths, "Paths it may write, one a line", 2);
+  const perRun = text("perrun", v.per_run, { inputmode: "decimal" });
+  const perDay = text("perday", v.per_day, { inputmode: "numeric" });
+  const between = text("between", v.between, { inputmode: "decimal" });
+  const notify = select("notify", f.notify.map(([, means]) => means), v.notify);
+  const enabled = check("enabled", v.enabled, "Turn it on when saved");
+
+  // Every value, from the controls on the page; a part of the form that's
+  // hidden (no schedule, no findings) keeps what it held.
+  function collect() {
+    const box = (key) => document.querySelector(`[data-field="${CSS.escape(key)}"]`);
+    const str = (key, was) => { const b = box(key); return b ? b.value : was; };
+    const num = (key, was) => { const b = box(key); return b ? Number(b.value) : was; };
+    const on = (key, was) => { const b = box(key); return b ? b.checked : was; };
+    return {
+      name: str("name", v.name), task: str("task", v.task),
+      when: num("when", v.when), repeat: num("repeat", v.repeat),
+      every: str("every", v.every), time: str("time", v.time), day: num("day", v.day),
+      kinds: f.kinds.map((_, i) => on("kind(" + i + ")", v.kinds[i])),
+      custom: str("custom", v.custom), severity: num("severity", v.severity), tier: num("tier", v.tier),
+      tools: f.tool_groups.map((_, i) => on("tool(" + i + ")", v.tools[i])),
+      commands: str("commands", v.commands), paths: str("paths", v.paths),
+      per_run: str("perrun", v.per_run), per_day: str("perday", v.per_day), between: str("between", v.between),
+      notify: num("notify", v.notify), enabled: on("enabled", v.enabled),
+      limits_typed: limitsTyped,
+    };
+  }
+
+  const scheduled = v.when !== 1, onFindings = v.when !== 0;
+  const timed = v.repeat <= 1;
+  const sections = [
+    ["What", [
+      f.editing ? null : field("Start from", "An example fills the form; change anything.",
+        (() => { const sel = el("select", { class: "field-input" }, [el("option", { value: "0" }, "a blank order"), ...f.examples.map((id, i) => el("option", { value: String(i + 1) }, id))]); sel.value = String(f.start); sel.addEventListener("change", () => act({ do: "order_example", index: Number(sel.value) })); return sel; })()),
+      field("Name", null, name, "name"),
+      field("What to do", "Reeve reads this each time it runs.", task, "task"),
+    ]],
+    ["When", [
+      field("Runs", null, when, "when"),
+      scheduled ? el("div", { class: "frow" },
+        field("How often", null, repeat, "repeat"),
+        v.repeat === 1 ? field("Day", null, day, "day") : null,
+        timed ? field("At", null, time, "time") : field(v.repeat === 2 ? "Every (hours)" : "Every (minutes)", null, every, "every")) : null,
+      onFindings ? el("div", { class: "fgroup" }, el("span", { class: "flabel" }, "When reeved finds"), el("div", { class: "checks" }, kinds), field("Other patterns", null, custom, "custom"), field("At least this severe", null, severity, "severity")) : null,
+    ]],
+    ["What it may do", [
+      field("At most", "The highest tier it may use; T3 is never allowed.", tier, "tier"),
+      el("div", { class: "fgroup" }, el("span", { class: "flabel" }, "Tools"), el("div", { class: "checks" }, tools)),
+      field("Commands", null, commands, "commands"),
+      field("Paths", null, paths, "paths"),
+    ]],
+    ["Limits", [
+      el("div", { class: "frow" },
+        field("Per run ($)", null, perRun, "perrun"),
+        field("Runs a day", null, perDay, "perday"),
+        field("Hours between", null, between, "between")),
+      f.pace ? el("div", { class: "area-note err" }, f.pace) : null,
+    ]],
+    ["After", [field("Tell me", null, notify, "notify"), enabled]],
+  ];
+
+  const save = button(f.editing ? "Save changes" : "Save order", "btn-primary", () => { clearTimeout(formTimer); act({ do: "order_values", values: collect() }); act({ do: "order_save" }); });
+  const cancel = button("Cancel", "btn-ghost", async () => {
+    if (f.dirty && !(await confirmBox("Close the form?", "Your changes are kept as a draft until Reeve quits: New order (or Change it) brings them back.", "Close", false))) return;
+    act({ do: "close" });
+  });
+  return el("div", { class: "area" },
+    head(f.editing ? "Change the order" : "New standing order", f.restored ? "Picked up where you left off." : "Every part in plain words; what it will do is on the right.", cancel, save),
+    f.error ? el("div", { class: "area-note err" }, f.error.replace(/ctrl\+s again/g, "Save again").replace(/ \(u in Orders undoes that\)/g, "")) : null,
+    el("div", { class: "form-layout" },
+      el("div", { class: "form-main" }, sections.map(([title, parts], i) => el("section", { class: "card fsection" }, el("h3", {}, `${i + 1}  ${title}`), parts))),
+      el("aside", { class: "card form-preview" }, el("h3", {}, "What it will do"),
+        f.preview.length ? el("ul", { class: "describe" }, f.preview.map((l) => el("li", {}, l))) : el("p", { class: "muted" }, "Fill in a name and what to do, and it's described here."),
+        el("p", { class: "muted small" }, f.editing ? `Saves to ~/.reeve/orders/${f.editing}.toml, with a receipt.` : "Saves to ~/.reeve/orders/, with a receipt."))));
 }
 
 // ── memory and skills ─────────────────────────────────────────────────────
@@ -331,6 +468,7 @@ function drawMemory(s, a) {
           el("details", { class: "plan" }, el("summary", {}, "What it says"), markdown(k.body)),
           el("div", { class: "row" },
             button("Run it", "btn-secondary", () => prefill("/" + k.id + " ")),
+            button("Edit", "btn-ghost", () => act({ do: "skill_edit", id: k.id })),
             el("span", { class: "fill" }),
             button("Delete", "btn-ghost-danger", async () => { if (await confirmBox(`Delete the skill /${k.id}?`, "It's removed with a receipt, so it can be undone.", "Delete", true)) act({ do: "skill_delete", id: k.id }); })))))
       : empty("No skills", "A skill is a how-to Reeve follows when you ask, by /name or when a request fits.");
@@ -348,6 +486,7 @@ function drawMemory(s, a) {
           el("div", { class: "row" },
             n.status === "new" || n.status === "pending" ? button("Keep it", "btn-primary", () => act({ do: "memory_accept", layer: st.tab, id: n.id }), { title: "Put it in effect: Reeve uses it from now on" }) : null,
             button(n.status === "retired" ? "Restore" : "Retire", "btn-ghost", () => act({ do: "memory_retire", layer: st.tab, id: n.id })),
+            button("Edit", "btn-ghost", () => act({ do: "memory_edit", layer: st.tab, id: n.id })),
             el("span", { class: "fill" }),
             button("Delete", "btn-ghost-danger", async () => { if (await confirmBox(`Delete "${n.title}"?`, "Its file is removed for good.", "Delete", true)) act({ do: "memory_delete", layer: st.tab, id: n.id }); })))))
       : empty("Nothing here yet", st.tab === "facts" ? "Run a survey and Reeve learns how this machine is set up." : "Reeve adds notes as it learns; new ones wait for your yes.");
@@ -527,6 +666,25 @@ function drawSettings(s, a) {
       el("div", { class: "muted small" }, a.auto_undo ? "Changes Reeve can undo run without asking ([approvals] undoable = true in config.toml)." : "Changes Reeve can undo still ask ([approvals] undoable in config.toml).")),
     el("h3", { class: "section" }, "Spending caps"),
     el("div", { class: "card" }, el("div", { class: "muted" }, `Today ${usd(s.spend.today_usd)}${s.spend.daily_cap ? " of " + usd(s.spend.daily_cap) : " (no daily cap)"} · this month ${usd(s.spend.month_usd)}${s.spend.monthly_cap ? " of " + usd(s.spend.monthly_cap) : " (no monthly cap)"}. Caps are set in ~/.reeve/config.toml under [spend].`)));
+}
+
+// ── what a message is about ───────────────────────────────────────────────
+
+// The item picked on the open area, in words, for the composer's chip.
+function currentContext(s) {
+  if (!s || !s.area) return null;
+  const a = s.area;
+  if (a.kind === "activity") {
+    const r = a.receipts.find((x) => x.seq === ui.activity.sel);
+    return r ? `receipt #${r.seq} (${r.tool} ${r.target})`.trim() : null;
+  }
+  if (a.kind === "findings") {
+    const f = a.items.find((x) => x.id === ui.findings.sel);
+    return f ? `the finding "${f.title}"` : null;
+  }
+  if (a.kind === "system") return a.changed ? `what changed on this machine in the last ${a.days} day(s)` : "this machine's health";
+  if (a.kind === "spend") return `spending this ${a.range}`;
+  return null;
 }
 
 // ── dispatch ──────────────────────────────────────────────────────────────

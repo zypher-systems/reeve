@@ -801,19 +801,7 @@ impl OrderForm {
                 }
                 return Action::Close;
             }
-            KeyCode::Char('s') if ctrl => match self.order() {
-                Ok(o) => {
-                    return Action::SaveOrder {
-                        editing: self.editing.clone(),
-                        order: Box::new(o),
-                    };
-                }
-                Err((field, why)) => {
-                    self.focus_on(field);
-                    self.error = Some(why);
-                    return Action::None;
-                }
-            },
+            KeyCode::Char('s') if ctrl => return self.save(),
             KeyCode::Up | KeyCode::BackTab => self.focus = self.focus.saturating_sub(1),
             KeyCode::Down | KeyCode::Tab => self.focus = (self.focus + 1).min(n - 1),
             KeyCode::PageUp => self.focus = self.focus.saturating_sub(5),
@@ -913,6 +901,134 @@ impl OrderForm {
                 }
             }
             self.touch();
+        }
+    }
+}
+
+/// Every field of the form as plain values, for a front end that edits
+/// them with its own controls (the window) rather than with keys.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Values {
+    pub name: String,
+    pub task: String,
+    /// Index into [`WHEN`].
+    pub when: usize,
+    /// Index into [`REPEAT`].
+    pub repeat: usize,
+    pub every: String,
+    pub time: String,
+    /// Index into [`DAYS`].
+    pub day: usize,
+    /// One per [`FINDING_KINDS`].
+    pub kinds: Vec<bool>,
+    pub custom: String,
+    /// Index into [`SEVERITY`].
+    pub severity: usize,
+    /// Index into [`TIERS`].
+    pub tier: usize,
+    /// One per [`TOOL_GROUPS`].
+    pub tools: Vec<bool>,
+    pub commands: String,
+    pub paths: String,
+    pub per_run: String,
+    pub per_day: String,
+    pub between: String,
+    /// Index into [`NOTIFY`].
+    pub notify: usize,
+    pub enabled: bool,
+    /// The person changed the limits themselves: a new schedule leaves
+    /// them be.
+    pub limits_typed: bool,
+}
+
+impl OrderForm {
+    /// What the form holds, as plain values.
+    pub fn values(&self) -> Values {
+        Values {
+            name: self.name.s.clone(),
+            task: self.task.s.clone(),
+            when: self.when,
+            repeat: self.repeat,
+            every: self.every.s.clone(),
+            time: self.time.s.clone(),
+            day: self.day,
+            kinds: self.kinds.clone(),
+            custom: self.custom.s.clone(),
+            severity: self.severity,
+            tier: self.tier,
+            tools: self.tools.clone(),
+            commands: self.commands.s.clone(),
+            paths: self.paths.s.clone(),
+            per_run: self.per_run.s.clone(),
+            per_day: self.per_day.s.clone(),
+            between: self.between.s.clone(),
+            notify: self.notify,
+            enabled: self.enabled,
+            limits_typed: self.limits_typed,
+        }
+    }
+
+    /// Take every field from `v`, as typing them would: out-of-range
+    /// choices are clamped, and a new schedule brings limits that let it
+    /// run when due unless the limits were set by hand.
+    pub fn set(&mut self, v: Values) {
+        if v == self.values() {
+            return;
+        }
+        let before = self.saved_schedule();
+        let fit = |i: usize, n: usize| i.min(n.saturating_sub(1));
+        self.name = Text::new(v.name);
+        self.task = Text::new(v.task);
+        self.when = fit(v.when, WHEN.len());
+        self.repeat = fit(v.repeat, REPEAT.len());
+        self.every = Text::new(v.every);
+        self.time = Text::new(v.time);
+        self.day = fit(v.day, DAYS.len());
+        if v.kinds.len() == FINDING_KINDS.len() {
+            self.kinds = v.kinds;
+        }
+        self.custom = Text::new(v.custom);
+        self.severity = fit(v.severity, SEVERITY.len());
+        self.tier = fit(v.tier, TIERS.len());
+        if v.tools.len() == TOOL_GROUPS.len() {
+            self.tools = v.tools;
+        }
+        self.commands = Text::new(v.commands);
+        self.paths = Text::new(v.paths);
+        self.per_run = Text::new(v.per_run);
+        self.per_day = Text::new(v.per_day);
+        self.between = Text::new(v.between);
+        self.notify = fit(v.notify, NOTIFY.len());
+        self.enabled = v.enabled;
+        self.limits_typed |= v.limits_typed;
+        self.touch();
+        let after = self.saved_schedule();
+        if after != before && !self.limits_typed {
+            let fits = self.order().is_ok_and(|o| o.pace_warning().is_none());
+            if self.editing.is_none() || !fits {
+                let (per_day, between) = limits_for(after.as_deref());
+                self.per_day = Text::new(per_day.to_string());
+                self.between = Text::new(number(between));
+            }
+        }
+        if self.order().is_ok() {
+            self.error = None;
+        }
+    }
+
+    /// Save, as ctrl+s does: the order to write, or the first thing that
+    /// stops it, said on the form with its field focused.
+    pub fn save(&mut self) -> Action {
+        match self.order() {
+            Ok(o) => Action::SaveOrder {
+                editing: self.editing.clone(),
+                order: Box::new(o),
+            },
+            Err((field, why)) => {
+                self.focus_on(field);
+                self.error = Some(why);
+                Action::None
+            }
         }
     }
 }
@@ -1039,5 +1155,61 @@ mod tests {
         // An untouched example switches at once.
         f.on_key(key(KeyCode::Right));
         assert_eq!(f.start, 2);
+    }
+
+    #[test]
+    fn values_set_by_controls_save_as_typing_them_would() {
+        let mut f = OrderForm::new();
+        let mut v = f.values();
+        v.name = "Tidy the journal".into();
+        v.task = "Vacuum the journal to 1 GB.".into();
+        v.repeat = 1;
+        v.day = 2;
+        v.time = "04:30".into();
+        v.tools[0] = true;
+        v.commands = "journalctl --vacuum-size=1G".into();
+        f.set(v.clone());
+        assert!(f.dirty);
+        assert_eq!(f.values().name, "Tidy the journal");
+        assert_eq!(f.saved_schedule().as_deref(), Some("weekly wed 04:30"));
+        // The new schedule brought the limits that let it run when due.
+        let (per_day, _) = limits_for(Some("weekly wed 04:30"));
+        assert_eq!(f.values().per_day, per_day.to_string());
+        match f.save() {
+            Action::SaveOrder { editing, order } => {
+                assert_eq!(editing, None);
+                assert_eq!(order.name, "Tidy the journal");
+                assert_eq!(order.trigger.schedule.as_deref(), Some("weekly wed 04:30"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_bad_value_is_named_and_out_of_range_choices_are_clamped() {
+        let mut f = OrderForm::new();
+        let mut v = f.values();
+        v.name = "Check".into();
+        v.task = "Check things.".into();
+        v.time = "25:99".into();
+        v.tier = 40;
+        f.set(v);
+        assert_eq!(f.tier, TIERS.len() - 1);
+        assert_eq!(f.save(), Action::None);
+        assert!(f.error.as_deref().unwrap().contains("25:99"));
+        assert_eq!(f.focused(), Field::Time);
+    }
+
+    #[test]
+    fn limits_set_by_hand_survive_a_new_schedule() {
+        let mut f = OrderForm::new();
+        let mut v = f.values();
+        v.per_day = "9".into();
+        v.limits_typed = true;
+        f.set(v.clone());
+        v.repeat = 2;
+        v.every = "2".into();
+        f.set(v);
+        assert_eq!(f.values().per_day, "9");
     }
 }

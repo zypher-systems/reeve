@@ -55,6 +55,80 @@ pub enum Cmd {
     Search(String),
     /// Go to the search result at this index.
     Pick(usize),
+    /// Save the file open in the window's editor (`None`: close it).
+    EditSave(Option<String>),
+}
+
+/// The event that opens the window's editor.
+pub const EDIT_EVENT: &str = "edit";
+
+/// A file opened in the window's editor, where the TUI would use $EDITOR.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Editing {
+    /// An order or skill file: what it held when opened.
+    File(PathBuf, Option<Vec<u8>>),
+    /// A memory note.
+    Note(reeve_core::memory::Layer, String, Option<String>),
+}
+
+/// What the editor shows.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct EditOpen {
+    pub title: String,
+    pub path: String,
+    pub text: String,
+}
+
+/// Take a file the controller wants edited, read it, and say what to show.
+fn edit_request(app: &App, view: &mut View) -> Option<(Editing, EditOpen)> {
+    if let Some(path) = view.edit_file.take() {
+        let before = std::fs::read(&path).ok();
+        let text = before
+            .as_deref()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        let open = EditOpen {
+            title: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.display().to_string(),
+            text,
+        };
+        return Some((Editing::File(path, before), open));
+    }
+    if let Some((layer, id)) = view.edit_request.take() {
+        let path = app.memory.path(layer, &id);
+        let before = std::fs::read_to_string(&path).ok();
+        let open = EditOpen {
+            title: id.clone(),
+            path: path.display().to_string(),
+            text: before.clone().unwrap_or_default(),
+        };
+        return Some((Editing::Note(layer, id, before), open));
+    }
+    None
+}
+
+/// Write what the editor holds, then let the controller check and receipt
+/// it, as it does after $EDITOR closes.
+fn edit_save(app: &mut App, view: &mut View, editing: Editing, text: &str) -> Result<(), String> {
+    match editing {
+        Editing::File(path, before) => {
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            if path.starts_with(reeve_core::skills::Skills::new(&app.home).dir()) {
+                app.skill_edited(view, &path, before);
+            } else {
+                app.order_edited(view, &path, before);
+            }
+        }
+        Editing::Note(layer, id, before) => {
+            let path = app.memory.path(layer, &id);
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            app.edited(view, layer, &id, before);
+        }
+    }
+    Ok(())
 }
 
 /// The event that carries search results.
@@ -108,6 +182,7 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>) {
     let mut last_sample = Instant::now();
     let mut last: Option<state::State> = None;
     let mut hits: Vec<reeve_app::overlay::Hit> = Vec::new();
+    let mut editing: Option<Editing> = None;
     loop {
         while let Ok(msg) = ui_rx.try_recv() {
             app.receive(&mut view, msg);
@@ -118,10 +193,11 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>) {
             app.poll_observer(&mut view);
             app.refresh_board(&mut view);
         }
-        // Editing in $EDITOR is the terminal's way; the window gets its
-        // own editors with the areas that use them.
-        view.edit_file = None;
-        view.edit_request = None;
+        // Where the TUI hands a file to $EDITOR, the window opens its own.
+        if let Some((e, open)) = edit_request(&app, &mut view) {
+            editing = Some(e);
+            let _ = handle.emit(EDIT_EVENT, open);
+        }
 
         let now = state::of(&view);
         if last.as_ref() != Some(&now) {
@@ -160,6 +236,13 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>) {
                 }
                 None => {}
             },
+            Ok(Cmd::EditSave(text)) => {
+                if let (Some(e), Some(text)) = (editing.take(), text) {
+                    if let Err(why) = edit_save(&mut app, &mut view, e, &text) {
+                        let _ = handle.emit(NOTICE_EVENT, why);
+                    }
+                }
+            }
             Ok(cmd) => {
                 if let Err(why) = handle_cmd(&mut app, &mut view, cmd) {
                     let _ = handle.emit(NOTICE_EVENT, why);
@@ -211,7 +294,7 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<(), String> {
         }
         Cmd::Act(v) => act(app, view, &v)?,
         // Answered in the loop, which keeps the results.
-        Cmd::Search(_) | Cmd::Pick(_) => {}
+        Cmd::Search(_) | Cmd::Pick(_) | Cmd::EditSave(_) => {}
     }
     Ok(())
 }
@@ -252,10 +335,16 @@ pub fn action(v: &serde_json::Value) -> Result<Action, String> {
         ),
         "order_run" => Action::OrderRun(id()?),
         "order_delete" => Action::OrderDelete(id()?),
+        "order_sudoers" => Action::OrderSudoers(id()?),
+        "order_form" => Action::OrderForm(text(v, "id").ok()),
         "memory_accept" => Action::MemoryAccept(layer()?, id()?),
         "memory_retire" => Action::MemoryRetire(layer()?, id()?),
         "memory_delete" => Action::MemoryDelete(layer()?, id()?),
         "skill_delete" => Action::SkillDelete(id()?),
+        // Opened in the window's own editor (see `edit_request`).
+        "memory_edit" => Action::MemoryEdit(layer()?, id()?),
+        "skill_edit" => Action::SkillEdit(id()?),
+        "order_edit" => Action::OrderEdit(id()?),
         "survey" => Action::Survey,
         "reflect" => Action::Reflect,
         "system_report" => Action::SystemReport(
@@ -302,6 +391,41 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<(), Stri
             app.open_tile(view, reeve_app::view::Tile::Spend);
         }
         "yolo" => app.toggle_yolo(view),
+        // The order form: its values from the window's controls, an example
+        // to start from, and save, all on the shared form.
+        "order_values" | "order_example" | "order_save" => {
+            let Some(reeve_app::overlay::Overlay::OrderForm(f)) = view
+                .overlays
+                .iter_mut()
+                .rev()
+                .find(|o| matches!(o, reeve_app::overlay::Overlay::OrderForm(_)))
+            else {
+                return Err("the order form isn't open".into());
+            };
+            match what.as_str() {
+                "order_values" => {
+                    let values: crate::area::FormValues =
+                        serde_json::from_value(v.get("values").cloned().ok_or("missing values")?)
+                            .map_err(|e| format!("bad form values: {e}"))?;
+                    f.set(values.into());
+                }
+                "order_example" => {
+                    let i = v
+                        .get("index")
+                        .and_then(|x| x.as_u64())
+                        .ok_or("missing index")?;
+                    let i = usize::try_from(i).map_err(|_| "no such example")?;
+                    if i > reeve_core::orders::EXAMPLES.len() {
+                        return Err("no such example".into());
+                    }
+                    f.start_from(i);
+                }
+                _ => {
+                    let a = f.save();
+                    app.perform(view, a);
+                }
+            }
+        }
         "add_connection" => {
             // The TUI's own form checks it, so both front ends accept and
             // refuse the same connections.
@@ -400,7 +524,7 @@ mod tests {
         assert!(action(&json!({"do": "system_report", "days": 400})).is_err());
         // The window can't reach actions it has no business with.
         assert!(action(&json!({"do": "uninstall_daemon"})).is_err());
-        assert!(action(&json!({"do": "memory_edit", "layer": "facts", "id": "x"})).is_err());
+        assert!(action(&json!({"do": "memory_edit", "layer": "nowhere", "id": "x"})).is_err());
         assert!(action(&json!({})).is_err());
     }
 

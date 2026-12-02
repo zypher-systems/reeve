@@ -188,6 +188,8 @@ function drawFrame(s) {
   $("yolo-pill").hidden = !s.yolo;
   $("settings-btn").setAttribute("aria-current", s.open === "settings" ? "page" : "false");
   $("composer-model").textContent = s.ready ? s.model : "";
+  $("composer-model").hidden = !s.ready;
+  drawAbout();
 
   // An approval waiting while you're elsewhere.
   const b = $("needs-banner");
@@ -218,9 +220,26 @@ function sendInput() {
   if (!text.trim()) return;
   if (!state || !state.ready) { toast("Reeve isn't connected to a model yet."); return; }
   if (state.busy) { toast("Reeve is still working on the last message."); return; }
+  // On an area with something picked, the message is about it, as the
+  // TUI's `?` on a tile asks: "About receipt #12: …".
+  const about = aboutNow();
   box.value = "";
   autosize();
-  call("send", { text });
+  call("send", { text: about ? `About ${about}: ${text}` : text });
+  aboutDropped = null;
+}
+
+// What a message typed now would be about (none on the board or chat, or
+// once the chip was dismissed for that item).
+let aboutDropped = null;
+function aboutNow() {
+  const c = typeof currentContext === "function" ? currentContext(state) : null;
+  return c && c !== aboutDropped ? c : null;
+}
+function drawAbout() {
+  const c = aboutNow();
+  $("about-chip").hidden = !c;
+  $("about-text").textContent = c ? "About " + c : "";
 }
 
 function autosize() {
@@ -636,7 +655,24 @@ function wire() {
   });
   $("composer").addEventListener("submit", (ev) => { ev.preventDefault(); sendInput(); });
   $("stop").addEventListener("click", () => call("stop"));
-  $("new-session").addEventListener("click", () => call("new_session"));
+  $("about-chip").addEventListener("click", () => { aboutDropped = currentContext(state); drawAbout(); $("input").focus(); });
+  $("composer-model").addEventListener("click", () => {
+    open("settings");
+    call("act", { action: { do: "models", connection: state.connection } });
+  });
+  $("plus").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const m = $("plus-menu");
+    if (!m.hidden) { m.hidden = true; return; }
+    const item = (text, sub, fn) => el("button", { type: "button", class: "menu-item", role: "menuitem", onclick: () => { m.hidden = true; fn(); } }, el("span", {}, text), sub ? el("span", { class: "menu-sub" }, sub) : null);
+    m.replaceChildren(
+      item("New session", "Start fresh; this one is kept in the ledger", () => call("new_session")),
+      ...(state.skills || []).map(([id, desc]) => item("/" + id, desc, () => prefill("/" + id + " "))),
+      item("New skill…", "Describe a how-to; Reeve writes it and asks before saving", () => prefill("Save a skill that ")),
+    );
+    m.hidden = false;
+  });
+  document.addEventListener("click", () => { $("plus-menu").hidden = true; });
   $("spend-chip").addEventListener("click", () => open("spend"));
   $("settings-btn").addEventListener("click", () => open("settings"));
   $("help-btn").addEventListener("click", () => { $("keys-modal").hidden = false; });
@@ -698,6 +734,16 @@ function wire() {
 document.addEventListener("DOMContentLoaded", () => {
   wire();
   tauri.event.listen("notice", (e) => toast(String(e.payload)));
+  // A file to edit, where the TUI would open $EDITOR.
+  tauri.event.listen("edit", (e) => {
+    $("edit-title").textContent = "Edit " + e.payload.title;
+    $("edit-path").textContent = e.payload.path;
+    $("edit-text").value = e.payload.text;
+    $("edit-modal").hidden = false;
+    $("edit-text").focus();
+  });
+  $("edit-ok").addEventListener("click", () => { $("edit-modal").hidden = true; call("edit_save", { text: $("edit-text").value }); });
+  $("edit-cancel").addEventListener("click", () => { $("edit-modal").hidden = true; call("edit_save", { text: null }); });
   // Listen first, then ask: the answer is a "state" event.
   tauri.event.listen("state", (e) => draw(e.payload)).then(() => invoke("hello"));
 });

@@ -661,3 +661,45 @@ details > summary::-webkit-details-marker { display: none; }
 }
 .plan[open] > summary::before { transform: rotate(45deg); }
 .panes { min-height: 420px; }
+
+/* ── the order form ─────────────────────────────────────── */
+
+.form-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; align-items: start; }
+.form-main { display: grid; gap: 12px; }
+.form-preview { position: sticky; top: 0; }
+.form-preview h3, .fsection h3 { margin: 0; font-size: 14px; }
+.fsection { gap: 12px; }
+.ffield { display: grid; gap: 4px; }
+.ffield textarea { resize: vertical; font-family: var(--mono); font-size: 12.5px; }
+.ffield-err .field-input { border-color: var(--bad); }
+.flabel { color: var(--muted); font-size: 13px; }
+.fhelp { color: var(--faint); font-size: 12px; }
+.frow { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.fgroup { display: grid; gap: 6px; }
+.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 12px; }
+.check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.check-row input { accent-color: var(--sky); }
+input[type="time"].field-input { min-width: 0; color-scheme: dark; }
+
+.plus svg, .about svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.plus { padding: 5px 8px; }
+.about { display: inline-flex; align-items: center; gap: 6px; font-family: var(--ui); max-width: 380px; }
+.about span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-model { font-family: var(--mono); font-size: 12px; color: var(--faint); }
+#plus-menu { min-width: 320px; max-height: 360px; overflow-y: auto; }
+
+.edit-card { width: min(860px, 90vw); }
+#edit-text { width: 100%; min-height: 50vh; resize: vertical; font-family: var(--mono); font-size: 12.5px; background: var(--inset); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; outline: 0; }
+#edit-text:focus { border-color: var(--sky); }
+select.field-input {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--inset);
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 30px;
+  color: var(--fg);
+}
+select.field-input option { background: var(--raised); color: var(--fg); }

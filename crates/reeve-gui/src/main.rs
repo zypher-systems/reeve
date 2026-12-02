@@ -85,6 +85,12 @@ fn pick(index: usize, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
     let _ = cmds.send(Cmd::Pick(index));
 }
 
+/// Save the file in the window's editor (`None`: close it unsaved).
+#[tauri::command]
+fn edit_save(text: Option<String>, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::EditSave(text));
+}
+
 /// Reeve's config and home, made private as `reeve` does.
 fn start() -> bridge::Start {
     let home = config::home_dir();
@@ -121,7 +127,8 @@ fn main() -> ExitCode {
             password,
             act,
             search,
-            pick
+            pick,
+            edit_save
         ])
         .setup(move |app| {
             bridge::spawn(start(), app.handle().clone(), rx);

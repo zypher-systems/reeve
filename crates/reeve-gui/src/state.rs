@@ -49,6 +49,8 @@ pub struct State {
     pub board: BoardData,
     /// The area opened, or settings.
     pub area: Option<crate::area::Area>,
+    /// The owner's skills: (id, what it does).
+    pub skills: Vec<(String, String)>,
 }
 
 /// How much of the conversation the window is sent.
@@ -306,6 +308,13 @@ pub fn of(v: &View) -> State {
         _ if matches!(crate::area::of(v), Some(crate::area::Area::Settings(_))) => {
             "settings".to_string()
         }
+        _ if matches!(
+            v.overlays.first(),
+            Some(reeve_app::overlay::Overlay::OrderForm(_))
+        ) =>
+        {
+            "orders".to_string()
+        }
         Screen::Board => "board".to_string(),
         Screen::Chat => "chat".to_string(),
         Screen::Tile(t) => tile_id(t).to_string(),
@@ -347,6 +356,7 @@ pub fn of(v: &View) -> State {
         password: password(v),
         board: board(v),
         area: crate::area::of(v),
+        skills: v.skills.clone(),
     }
 }
 

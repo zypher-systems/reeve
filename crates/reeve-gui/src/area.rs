@@ -167,6 +167,153 @@ pub struct Orders {
     /// Files that didn't read as an order: (file, why).
     pub bad: Vec<(String, String)>,
     pub note: Option<Note>,
+    /// Lines the controller wants shown under the orders (the sudoers
+    /// lines an order needs).
+    pub extra: Vec<String>,
+    /// The order form, when it's open.
+    pub form: Option<Box<Form>>,
+}
+
+/// The standing-order form: its values, the choices each control offers,
+/// and what the order will do as it stands.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Form {
+    /// The order's id, when editing one.
+    pub editing: Option<String>,
+    /// The example it started from (0: blank).
+    pub start: usize,
+    /// The examples to start from, by id.
+    pub examples: Vec<&'static str>,
+    pub values: FormValues,
+    pub when: Vec<&'static str>,
+    pub repeat: Vec<&'static str>,
+    pub days: Vec<&'static str>,
+    /// (pattern, what it means).
+    pub kinds: Vec<(&'static str, &'static str)>,
+    pub severity: Vec<&'static str>,
+    pub tiers: Vec<&'static str>,
+    pub tool_groups: Vec<&'static str>,
+    /// (setting, what it means).
+    pub notify: Vec<(&'static str, &'static str)>,
+    /// Why it can't be saved yet, and the part that's wrong.
+    pub error: Option<String>,
+    pub error_field: Option<String>,
+    /// The order in plain words, as it stands (empty until it's valid).
+    pub preview: Vec<String>,
+    /// It can't run as often as it's scheduled.
+    pub pace: Option<String>,
+    pub dirty: bool,
+    /// Brought back from a draft closed unsaved.
+    pub restored: bool,
+}
+
+/// The form's fields, as the window's controls hold them.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct FormValues {
+    pub name: String,
+    pub task: String,
+    pub when: usize,
+    pub repeat: usize,
+    pub every: String,
+    pub time: String,
+    pub day: usize,
+    pub kinds: Vec<bool>,
+    pub custom: String,
+    pub severity: usize,
+    pub tier: usize,
+    pub tools: Vec<bool>,
+    pub commands: String,
+    pub paths: String,
+    pub per_run: String,
+    pub per_day: String,
+    pub between: String,
+    pub notify: usize,
+    pub enabled: bool,
+    #[serde(default)]
+    pub limits_typed: bool,
+}
+
+impl From<reeve_app::orderform::Values> for FormValues {
+    fn from(v: reeve_app::orderform::Values) -> Self {
+        Self {
+            name: v.name,
+            task: v.task,
+            when: v.when,
+            repeat: v.repeat,
+            every: v.every,
+            time: v.time,
+            day: v.day,
+            kinds: v.kinds,
+            custom: v.custom,
+            severity: v.severity,
+            tier: v.tier,
+            tools: v.tools,
+            commands: v.commands,
+            paths: v.paths,
+            per_run: v.per_run,
+            per_day: v.per_day,
+            between: v.between,
+            notify: v.notify,
+            enabled: v.enabled,
+            limits_typed: v.limits_typed,
+        }
+    }
+}
+
+impl From<FormValues> for reeve_app::orderform::Values {
+    fn from(v: FormValues) -> Self {
+        Self {
+            name: v.name,
+            task: v.task,
+            when: v.when,
+            repeat: v.repeat,
+            every: v.every,
+            time: v.time,
+            day: v.day,
+            kinds: v.kinds,
+            custom: v.custom,
+            severity: v.severity,
+            tier: v.tier,
+            tools: v.tools,
+            commands: v.commands,
+            paths: v.paths,
+            per_run: v.per_run,
+            per_day: v.per_day,
+            between: v.between,
+            notify: v.notify,
+            enabled: v.enabled,
+            limits_typed: v.limits_typed,
+        }
+    }
+}
+
+fn form(f: &reeve_app::orderform::OrderForm) -> Form {
+    use reeve_app::orderform::{DAYS, NOTIFY, REPEAT, SEVERITY, TIERS, WHEN};
+    use reeve_core::orders::{EXAMPLES, FINDING_KINDS, TOOL_GROUPS};
+    let order = f.order();
+    Form {
+        editing: f.editing.clone(),
+        start: f.start,
+        examples: EXAMPLES.iter().map(|(id, _)| *id).collect(),
+        values: f.values().into(),
+        when: WHEN.to_vec(),
+        repeat: REPEAT.to_vec(),
+        days: DAYS.iter().map(|(_, d)| *d).collect(),
+        kinds: FINDING_KINDS.to_vec(),
+        severity: SEVERITY.to_vec(),
+        tiers: TIERS.iter().map(|(_, t)| *t).collect(),
+        tool_groups: TOOL_GROUPS.iter().map(|(g, _)| *g).collect(),
+        notify: NOTIFY.to_vec(),
+        error: f.error.clone(),
+        error_field: f
+            .error
+            .as_ref()
+            .map(|_| format!("{:?}", f.focused()).to_lowercase()),
+        preview: order.as_ref().map(|o| o.describe()).unwrap_or_default(),
+        pace: order.ok().and_then(|o| o.pace_warning()),
+        dirty: f.dirty,
+        restored: f.restored,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -536,6 +683,11 @@ pub fn of(v: &View) -> Option<Area> {
                 .collect(),
             bad: p.bad.clone(),
             note: note(&p.note),
+            extra: p.extra.clone(),
+            form: v.overlays.iter().rev().find_map(|o| match o {
+                Overlay::OrderForm(f) => Some(Box::new(form(f))),
+                _ => None,
+            }),
         }),
         Overlay::Memory(p) => Area::Memory(Memory {
             layers: [
@@ -576,6 +728,14 @@ pub fn of(v: &View) -> Option<Area> {
                 .collect(),
             skill_errors: p.skill_errors.clone(),
             note: note(&p.note),
+        }),
+        // The form opened from elsewhere (search): the orders area, with it.
+        Overlay::OrderForm(f) => Area::Orders(Orders {
+            items: vec![],
+            bad: vec![],
+            note: None,
+            extra: vec![],
+            form: Some(Box::new(form(f))),
         }),
         Overlay::System(p) => Area::System(System {
             changed: p.changed,

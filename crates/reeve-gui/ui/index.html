@@ -69,8 +69,17 @@
           <textarea id="input" rows="1" placeholder="Ask Reeve to look into something, or to change something…" aria-label="Message"></textarea>
           <div class="composer-row">
             <div class="composer-left">
-              <button type="button" class="btn btn-ghost btn-sm" id="new-session" title="Start a new session">New session</button>
-              <span class="composer-model" id="composer-model"></span>
+              <div class="split">
+                <button type="button" class="btn btn-ghost btn-sm plus" id="plus" title="More: a new session, skills" aria-haspopup="menu" aria-label="More">
+                  <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg>
+                </button>
+                <div class="menu" id="plus-menu" hidden role="menu"></div>
+              </div>
+              <button type="button" class="chip about" id="about-chip" hidden title="Your message is about this; click to ask without it">
+                <span id="about-text"></span>
+                <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm composer-model" id="composer-model" title="Choose the model"></button>
             </div>
             <div class="composer-right">
               <span class="hint" id="composer-hint">Enter sends · Shift+Enter for a new line</span>
@@ -131,6 +140,19 @@
         <dt><kbd>?</kbd></dt><dd>This sheet</dd>
       </dl>
       <div class="modal-buttons"><button type="button" class="btn btn-primary" id="keys-close">Close</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="edit-modal" hidden role="dialog" aria-modal="true" aria-labelledby="edit-title">
+    <div class="modal-card edit-card">
+      <h2 id="edit-title"></h2>
+      <p class="modal-sub mono" id="edit-path"></p>
+      <textarea id="edit-text" spellcheck="false" aria-label="The file"></textarea>
+      <p class="modal-note">Saved as you'd save it in an editor; Reeve checks it and writes a receipt.</p>
+      <div class="modal-buttons">
+        <button type="button" class="btn btn-ghost" id="edit-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="edit-ok">Save</button>
+      </div>
     </div>
   </div>
 

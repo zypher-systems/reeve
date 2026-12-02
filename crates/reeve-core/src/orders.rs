@@ -1080,7 +1080,7 @@ impl Order {
             .any(|c| c.trim_start().starts_with("sudo "))
         {
             out.push(
-                "Note: its sudo commands need a sudoers rule, since nobody's there to type a password (s in Orders shows it)."
+                "Note: its sudo commands need a sudoers rule, since nobody's there to type a password (Orders shows the lines to add)."
                     .into(),
             );
         }

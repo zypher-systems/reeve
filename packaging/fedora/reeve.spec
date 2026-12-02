@@ -18,7 +18,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.12.0
+Version:        0.13.0
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -87,10 +87,10 @@ install -Dpm 0644 packaging/systemd/reeved.service %{buildroot}%{_userunitdir}/r
 %{_userunitdir}/reeved.service
 
 %changelog
-* Wed Dec 02 2026 Zypher Systems <zypher@zyphersystems.com> - 0.12.0-1
+* Wed Dec 02 2026 Zypher Systems <zypher@zyphersystems.com> - 0.13.0-1
 - What the TUI shares with the coming window (screen state, the controller, the worker) moves to a new reeve-app crate.
 - One front end at a time: a second TUI or window says which one is open.
-- reeve-gui, Reeve in a window (from source for now): the board, the chat, approval cards and sudo's password in a dialog of its own; every area opened in full (needs you, findings, activity with undo, health and what changed, spend, orders, memory and skills), Settings for connections, keys and models, and search.
+- reeve-gui, Reeve in a window (from source for now): the board, the chat, approval cards and sudo's password in a dialog of its own; every area opened in full (needs you, findings, activity with undo, health and what changed, spend, orders, memory and skills), Settings for connections, keys and models, search, the standing-order form, and an editor for notes, skills and order files.
 
 * Wed Nov 11 2026 Zypher Systems <zypher@zyphersystems.com> - 0.9.2-1
 - Releases, updates and the installer come from codevault (codevault.sh/zypher-systems/Reeve); builds are for x86_64 only.

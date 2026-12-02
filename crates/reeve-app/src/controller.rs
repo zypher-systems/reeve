@@ -63,6 +63,9 @@ pub struct App {
     pub order_drafts: HashMap<Option<String>, Box<crate::orderform::OrderForm>>,
     /// One front end at a time: held until this one exits.
     pub front_lock: crate::frontlock::FrontLock,
+    /// Which front end runs (`tui`, `gui`): notes name its keys, or its
+    /// buttons.
+    pub front: String,
 }
 
 impl App {
@@ -137,6 +140,7 @@ impl App {
             report_at: None,
             order_drafts: HashMap::new(),
             front_lock,
+            front: front.to_string(),
         };
         view.memory = app.memory.counts();
         app.poll_observer(&mut view);
@@ -918,7 +922,10 @@ impl App {
                             let daemon = if view.observer_alive {
                                 "reeved will run it when it's due"
                             } else {
-                                "start reeved (/observer) for it to run"
+                                self.hint(
+                                    "start reeved (/observer) for it to run",
+                                    "start reeved (Findings or Orders) for it to run",
+                                )
                             };
                             format!("{id} is on: {daemon}")
                         } else {
@@ -958,7 +965,12 @@ impl App {
                     Some(id) => reeve_core::orders::Orders::new(&self.home)
                         .get(&id)
                         .map(|o| crate::orderform::OrderForm::edit(&o))
-                        .map_err(|e| format!("{e}: E opens the file itself")),
+                        .map_err(|e| {
+                            format!(
+                                "{e}: {}",
+                                self.hint("E opens the file itself", "Edit the file opens it")
+                            )
+                        }),
                 };
                 match form {
                     Ok(f) => view.overlays.push(Overlay::OrderForm(Box::new(f))),
@@ -986,7 +998,10 @@ impl App {
                         let state = if order.enabled {
                             "it's on"
                         } else {
-                            "it's off until you turn it on (space)"
+                            self.hint(
+                                "it's off until you turn it on (space)",
+                                "it's off until you turn it on",
+                            )
                         };
                         self.order_changed(
                             view,
@@ -1014,8 +1029,12 @@ impl App {
                                 .map(|k| reeve_core::orders::field_label(k))
                                 .collect();
                             f.error = Some(format!(
-                                "{} changed in the file too while this was open. ctrl+s again saves yours over it (u in Orders undoes that); the rest of the file's changes are kept either way",
-                                fields.join(", ")
+                                "{} changed in the file too while this was open. {}; the rest of the file's changes are kept either way",
+                                fields.join(", "),
+                                self.hint(
+                                    "ctrl+s again saves yours over it (u in Orders undoes that)",
+                                    "Save again to write yours over it (Activity can undo that)"
+                                )
                             ));
                         }
                     }
@@ -1023,7 +1042,11 @@ impl App {
                         if let Some(f) = top_form(view) {
                             f.over = true;
                             f.error = Some(format!(
-                                "{id}.toml was deleted since you opened this: ctrl+s again writes it back"
+                                "{id}.toml was deleted since you opened this: {}",
+                                self.hint(
+                                    "ctrl+s again writes it back",
+                                    "Save again to write it back"
+                                )
                             ));
                         }
                     }
@@ -1244,9 +1267,10 @@ impl App {
         match self.cfg.route() {
             Ok((name, _, _)) if config::secret_source(&self.cfg, &self.home, &name).is_none() => {
                 view.push_transient(format!(
-                    "Welcome to Reeve. There's no API key for {name} yet: type /providers \
-                         (or press ^p) to add one and pick a model. The live panels work in \
-                         the meantime."
+                    "Welcome to Reeve. There's no API key for {name} yet: {} to add one \
+                         and pick a model. The live panels work in \
+                         the meantime.",
+                    self.hint("type /providers (or press ^p)", "open Settings")
                 ));
             }
             _ => self.connect(view),
@@ -1498,7 +1522,10 @@ impl App {
         let note = match done {
             Ok((r, msg)) => {
                 view.add_receipt(r);
-                Ok(format!("{msg} · u undoes it"))
+                Ok(format!(
+                    "{msg} · {}",
+                    self.hint("u undoes it", "Activity can undo it")
+                ))
             }
             Err(e) => Err(e),
         };
@@ -2055,6 +2082,12 @@ impl App {
 /// What every front end can do without a key: the TUI's keys and the
 /// window's buttons both come here.
 impl App {
+    /// A hint in the front end's own terms: the TUI's keys, or where the
+    /// window's button is.
+    pub fn hint<'a>(&self, tui: &'a str, gui: &'a str) -> &'a str {
+        if self.front == "gui" { gui } else { tui }
+    }
+
     /// Send a message to Reeve, as Enter in the composer does. Refused,
     /// with why, while a turn runs or before a model is connected.
     pub fn send_message(&mut self, view: &mut View, text: String) -> Result<(), String> {
@@ -2232,6 +2265,7 @@ mod tests {
             report_at: None,
             order_drafts: HashMap::new(),
             front_lock: crate::frontlock::take(home, "test").unwrap(),
+            front: "tui".into(),
         };
         (app, rx)
     }
@@ -2354,6 +2388,21 @@ mod tests {
         assert!(
             rx.try_recv().is_err(),
             "the reply is dropped, which the agent reads as no"
+        );
+    }
+
+    #[test]
+    fn hints_speak_the_front_ends_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        assert_eq!(
+            app.hint("u undoes it", "Activity can undo it"),
+            "u undoes it"
+        );
+        app.front = "gui".into();
+        assert_eq!(
+            app.hint("u undoes it", "Activity can undo it"),
+            "Activity can undo it"
         );
     }
 }
