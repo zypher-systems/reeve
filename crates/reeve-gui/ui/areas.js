@@ -152,17 +152,21 @@ function drawNeeds(s, a) {
       el("div", { class: "card-head" }, el("strong", {}, `Kernel ${a.reboot} is installed`), el("span", { class: "muted" }, "the machine still runs the old one")),
       el("p", { class: "muted" }, "Reboot when it suits you; Reeve won't do it for you.")));
   }
-  for (const f of a.fixes) {
+  // Plans open while they fit; a short window shows each fix with its
+  // actions and a closed plan, so the whole queue stays in view.
+  const roomy = window.innerHeight >= 800;
+  a.fixes.forEach((f) => {
     items.push(el("div", { class: "card" },
       el("div", { class: "card-head" }, sevPill(f.severity), el("strong", { class: "grow" }, f.title), el("span", { class: "muted small" }, `drafted ${f.drafted} by ${f.model}${f.usd !== null ? " · " + usd(f.usd) : ""}`)),
       f.detail ? el("p", { class: "muted" }, f.detail) : null,
-      el("details", { class: "plan", open: a.fixes.length <= 3 }, el("summary", {}, "The drafted plan"), markdown(f.plan)),
+      // The decision first, so it's on screen however long the plan is.
       el("div", { class: "row" },
         button("Use this fix", "btn-primary", () => act({ do: "use_fix", id: f.id }), { title: "Reeve re-checks the machine, then carries out the plan step by step; you approve each change" }),
         button("Ask Reeve about it", "btn-secondary", () => act({ do: "diagnose", id: f.id })),
         el("span", { class: "fill" }),
-        button("Dismiss", "btn-ghost", () => act({ do: "finding", id: f.id, status: "dismissed" })))));
-  }
+        button("Dismiss", "btn-ghost", () => act({ do: "finding", id: f.id, status: "dismissed" }))),
+      el("details", { class: "plan", open: roomy && a.fixes.length <= 3 }, el("summary", {}, "The drafted plan"), markdown(f.plan))));
+  });
   return el("div", { class: "area" },
     head("Needs you", "Approvals waiting, and fixes the drafter wrote while you were away."),
     items.length ? el("div", { class: "stack" }, items) : empty("Nothing needs you", s.observer_alive ? "reeved is watching; drafted fixes appear here." : "Start reeved to have fixes drafted while you're away."));
@@ -237,15 +241,15 @@ function findingDetail(f) {
     el("div", { class: "detail-head" }, sevPill(f.severity), el("h2", {}, f.title)),
     el("div", { class: "muted small" }, `${f.status}${f.live ? " · still happening" : ""} · seen ${f.count}× · first ${f.first_seen} · last ${f.last_seen}`),
     f.detail ? el("p", {}, f.detail) : null,
-    f.evidence.length ? el("details", { class: "plan", open: true }, el("summary", {}, "Evidence from the logs"), el("pre", { class: "tool-result" }, f.evidence.join("\n"))) : null,
-    f.plan ? el("details", { class: "plan", open: true }, el("summary", {}, "The drafted fix"), markdown(f.plan)) : null,
     el("div", { class: "row" },
       f.plan ? button("Use the drafted fix", "btn-primary", () => act({ do: "use_fix", id: f.id })) : null,
       button("Ask Reeve to look into it", f.plan ? "btn-secondary" : "btn-primary", () => act({ do: "diagnose", id: f.id }), { title: "Reeve investigates first and changes nothing until you approve" }),
       el("span", { class: "fill" }),
       f.status === "open" ? button("Acknowledge", "btn-ghost", () => act({ do: "finding", id: f.id, status: "acknowledged" })) : null,
       f.status !== "dismissed" ? button("Dismiss", "btn-ghost", () => act({ do: "finding", id: f.id, status: "dismissed" })) : null,
-      f.status !== "open" ? button("Reopen", "btn-ghost", () => act({ do: "finding", id: f.id, status: "open" })) : null));
+      f.status !== "open" ? button("Reopen", "btn-ghost", () => act({ do: "finding", id: f.id, status: "open" })) : null),
+    f.plan ? el("details", { class: "plan", open: true }, el("summary", {}, "The drafted fix"), markdown(f.plan)) : null,
+    f.evidence.length ? el("details", { class: "plan", open: true }, el("summary", {}, "Evidence from the logs"), el("pre", { class: "tool-result" }, f.evidence.join("\n"))) : null);
 }
 
 function drawFindings(s, a) {
@@ -577,7 +581,7 @@ function chartCard(title, points, days) {
   const peak = vals.length ? Math.max(...vals) : null;
   const span = days === 1 ? ["24 h ago", "12 h ago"] : [`${days} days ago`, `${Math.round(days / 2)} days ago`];
   return el("div", { class: "card" },
-    el("div", { class: "card-head" }, el("strong", {}, title), peak !== null ? el("span", { class: "muted small" }, `peak ${peak.toFixed(0)}%`) : null),
+    el("div", { class: "card-head" }, el("strong", {}, title + " %"), peak !== null && peak > 100 ? el("span", { class: "muted small" }, "above 100% is drawn at the top") : null),
     el("div", { class: "chart-wrap" },
       el("div", { class: "chart-y", "aria-hidden": "true" }, el("span", {}, "100%"), el("span", {}, "50%"), el("span", {}, "0%")),
       line(points, 100),

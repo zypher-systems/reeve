@@ -313,6 +313,7 @@ button, input, textarea { font: inherit; color: inherit; }
 .md-table th { text-align: left; color: var(--faint); font-weight: 500; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
 .md-table td { padding: 6px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .md-table tr:last-child td { border-bottom: 0; }
+.md-table code { white-space: nowrap; }
 .md-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .tool { background: var(--panel); border-radius: 10px; overflow: hidden; }
@@ -575,7 +576,7 @@ button, input, textarea { font: inherit; color: inherit; }
 .area-empty p { margin: 0 auto 12px; max-width: 520px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row .fill, .fill { flex: 1; }
-.stack { display: grid; gap: 12px; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .pad { padding: 16px; }
 .section { margin: 10px 0 0; font-size: 14px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
@@ -636,7 +637,9 @@ select.field-input { padding: 6px 8px; }
 .list-row:hover { background: var(--raised); }
 .list-row[aria-current="true"] { background: var(--sky-soft); }
 
-.detail { display: grid; gap: 12px; }
+.detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.detail > * { min-width: 0; }
+.detail p { overflow-wrap: anywhere; }
 .detail-head { display: flex; align-items: center; gap: 10px; }
 .detail-head h2 { margin: 0; font-size: 17px; }
 .detail-target { color: var(--muted); overflow-wrap: anywhere; }
