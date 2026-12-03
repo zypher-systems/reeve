@@ -2,6 +2,13 @@
 
 Why, not what. Newest first. Each entry: Decision / Chosen vs rejected / Why / Where / Residual risk.
 
+### 2026-12-03: The terminal and the window change together
+- **Decision:** From 0.14.1 on, a change anyone can see or use lands in the TUI and the GUI in the same patch. Its logic goes in `reeve-app`; `reeve-tui` gets the drawing and keys, `reeve-gui` the page and its commands. The patch's tests cover both, and its task and release notes describe both. A change that belongs to one front end only (crossterm input, F-keys, right-click menus, the window's title bar) says why in its commit. A gap left on one side gets its own task, in the same milestone unless the owner says otherwise.
+- **Chosen vs rejected:** Rejected building a feature in one front end and catching the other up later: the two would drift, and the one left behind would always be the one nobody tested.
+- **Why:** The owner asked that the GUI and TUI be developed side by side from here on. Both are first-class (DECISIONS 2026-12-02), and the shared `reeve-app` layer makes the second front end mostly drawing.
+- **Where:** `crates/reeve-app/`, `crates/reeve-tui/`, `crates/reeve-gui/`.
+- **Residual risk:** Controls that exist only in the mockups (#19, Later) are not yet in either front end; when one is built, it's built in both.
+
 ### 2026-12-02: The window ships as reeve-gui, a glibc build beside the static reeve
 - **Decision:** Reeve's window is the `reeve-gui` package (RPM, .deb, `reeve-gui-bin` PKGBUILD, a `gui` subpackage in the Fedora spec, an Arch split package) and a `reeve-gui` tarball for `install.sh --gui`. Each needs `reeve` of the same version. It's built on Ubuntu 22.04 (glibc 2.35) against webkit2gtk 4.1, while `reeve` stays a static musl binary. `reeve update` updates the window in the same step wherever it's installed: both files fetched and checked against the signed sums or neither, then one dnf or apt transaction, one repository command, one AUR helper call, or one installer run. The desktop entry is named after the app id (`systems.zypher.reeve.desktop`).
 - **Chosen vs rejected:** Rejected one package with both binaries, because headless machines would pull in webkit2gtk (the owner chose a separate package). Rejected a static window, because webkit2gtk can't be linked statically. Rejected building on Ubuntu 24.04, because glibc 2.39 would shut out Debian 12.
