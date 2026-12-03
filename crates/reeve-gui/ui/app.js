@@ -83,6 +83,20 @@ function inline(text) {
   return out;
 }
 
+// A GitHub-style table: a `|` header row, a `|---|` rule, then `|` rows.
+// Cells that read as numbers or sizes are right-aligned.
+const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+function tableCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+}
+function mdTable(head, body) {
+  const numeric = head.map((_, c) => body.length > 0 && body.every((r) => /^[\s$~≈<>+−-]*[\d.,]+\s*[%A-Za-z/]{0,4}$/.test(r[c] || "")));
+  const cell = (tag, text, c) => el(tag, { class: numeric[c] ? "num" : null }, inline(text || ""));
+  return el("div", { class: "md-table" }, el("table", {},
+    el("thead", {}, el("tr", {}, head.map((h, c) => cell("th", h, c)))),
+    el("tbody", {}, body.map((r) => el("tr", {}, head.map((_, c) => cell("td", r[c], c)))))));
+}
+
 function markdown(src) {
   const root = el("div", { class: "md" });
   const lines = src.replace(/\r/g, "").split("\n");
@@ -94,6 +108,15 @@ function markdown(src) {
   const flushList = () => { if (list) root.append(list); list = null; };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (line.trim().startsWith("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1])) {
+      flushPara(); flushList();
+      const head = tableCells(line);
+      const body = [];
+      for (i += 2; i < lines.length && lines[i].trim().startsWith("|"); i++) body.push(tableCells(lines[i]));
+      i--;
+      root.append(mdTable(head, body));
+      continue;
+    }
     if (line.startsWith("```")) {
       flushPara(); flushList();
       const code = [];
@@ -184,7 +207,11 @@ function drawFrame(s) {
   $("conn-dot").className = "dot " + (s.ready ? "dot-good" : "dot-warn");
   $("conn-text").textContent = s.ready ? `${s.connection} · ${s.model}` : "no model connected";
   $("observer").textContent = s.observer_alive ? "reeved is watching" : "reeved isn't running";
-  $("spend-chip").textContent = `${usd(s.spend.today_usd)} today · ${usd(s.spend.month_usd)} month`;
+  // Narrow windows drop the "today" half (CSS); the tooltip keeps both.
+  $("spend-chip").replaceChildren(
+    el("span", { class: "chip-today" }, `${usd(s.spend.today_usd)} today · `),
+    el("span", {}, `${usd(s.spend.month_usd)} month`));
+  $("spend-chip").title = `Spent ${usd(s.spend.today_usd)} today and ${usd(s.spend.month_usd)} this month: open Spend`;
   $("yolo-pill").hidden = !s.yolo;
   $("settings-btn").setAttribute("aria-current", s.open === "settings" ? "page" : "false");
   $("composer-model").textContent = s.ready ? s.model : "";
@@ -207,11 +234,14 @@ function drawFrame(s) {
 function drawComposer(s) {
   $("stop").hidden = !s.busy;
   $("send").disabled = s.busy || !s.ready;
+  const idle = s.ready && !s.busy;
   $("composer-hint").textContent = !s.ready
-    ? "No model connected: open Settings (the gear at the bottom left) to add a key and pick a model"
+    ? "Connect a model in Settings to send"
     : s.busy
       ? (s.approval ? "Waiting for your answer above" : "Reeve is working… Stop ends this turn")
       : "Enter sends · Shift+Enter for a new line";
+  // The keys hint is the first thing a narrow window lets go of.
+  $("composer-hint").classList.toggle("hint-keys", idle);
 }
 
 function sendInput() {
@@ -277,10 +307,11 @@ function tierPill(tier, title) {
   return el("span", { class: "pill tier tier-" + tier.toLowerCase(), title: title || null }, tier);
 }
 
-const STATUS = { ok: ["done", "good"], error: ["failed", "bad"], denied: ["you said no", "muted"], refused: ["refused", "bad"] };
+const STATUS = { ok: ["done", "good"], error: ["failed", "bad"], denied: ["you said no", "warn"], refused: ["refused", "bad"] };
 
-function toolCard(t) {
-  const [word, tone] = t.status ? STATUS[t.status] : ["running…", "run"];
+// `waiting`: this step is the one the approval card below is asking about.
+function toolCard(t, waiting) {
+  const [word, tone] = t.status ? STATUS[t.status] : waiting ? ["waiting for you", "warn"] : ["running…", "run"];
   const details = el("details", { class: "tool" });
   details.append(
     el(
@@ -304,8 +335,8 @@ function toolCard(t) {
   return details;
 }
 
-function chatEntry(e) {
-  if (e.who === "tool" && e.tool) return el("div", { class: "entry entry-tool" }, toolCard(e.tool));
+function chatEntry(e, waiting) {
+  if (e.who === "tool" && e.tool) return el("div", { class: "entry entry-tool" + (waiting ? " entry-waiting" : "") }, toolCard(e.tool, waiting));
   const body = e.who === "reeve" || e.who === "drafter" ? markdown(e.text) : el("div", { class: "plain" }, e.text);
   return el(
     "div",
@@ -324,7 +355,7 @@ function chatEntry(e) {
 // The chat is redrawn entry by entry: only entries that changed are
 // rebuilt, so a streaming reply doesn't redraw the whole conversation and
 // an open tool card stays open.
-const chatView = { root: null, list: null, keys: [], approvalKey: null, approval: null, working: null };
+const chatView = { root: null, list: null, keys: [], approvalKey: null, approval: null, working: null, setupKey: null };
 
 function approvalCard(a) {
   const card = el("div", { class: "approval" + (a.floor ? " approval-floor" : "") });
@@ -337,16 +368,20 @@ function approvalCard(a) {
       a.sudo ? el("span", { class: "pill pill-root", title: "Runs as root through sudo" }, "root") : null,
       a.undoable ? el("span", { class: "pill pill-undo", title: "Reeve keeps what it needs to undo this" }, "can be undone") : null,
     ),
-    el("div", { class: "approval-summary mono" }, a.summary),
   );
-  if (a.why) card.append(el("div", { class: "approval-why" }, el("strong", {}, "Why: "), a.why));
-  if (a.command) card.append(el("pre", { class: "approval-cmd" }, a.command));
+  if (a.why) card.append(el("div", { class: "approval-why" }, a.why));
+  // The step once: as its command when it has one, else as its summary.
+  const step = el("div", { class: "approval-step" },
+    el("pre", { class: "approval-cmd" }, a.command || a.summary),
+    a.reasons.length ? el("div", { class: "approval-reasons", title: a.tier_means || null }, `${a.tier}: ${a.reasons.join("; ")}`) : null);
+  card.append(step);
   if (a.paths.length) card.append(el("div", { class: "approval-paths mono" }, a.paths.join("\n")));
   const d = diffView(a.preview);
   if (d) card.append(d);
   if (a.details.length) card.append(el("ul", { class: "approval-details" }, a.details.map((x) => el("li", {}, x))));
-  if (a.reasons.length) card.append(el("div", { class: "approval-reasons" }, `${a.tier}: ${a.reasons.join("; ")}`));
 
+  const reason = el("input", { type: "text", class: "reason", placeholder: "Optional: tell Reeve why, and it reads it", "aria-label": "Why not (optional)" });
+  reason.addEventListener("keydown", (ev) => { if (ev.key === "Enter") call("answer", { id: a.id, decision: "deny", reason: reason.value }); });
   const buttons = el("div", { class: "approval-buttons" });
   if (a.floor) {
     const typed = el("input", { type: "text", class: "confirm", placeholder: "type yes", "aria-label": "Type yes to approve", spellcheck: "false" });
@@ -376,10 +411,8 @@ function approvalCard(a) {
       buttons.append(el("div", { class: "split" }, toggle, menu));
     }
   }
-  const reason = el("input", { type: "text", class: "reason", placeholder: "Why not? (optional, Reeve reads it)", "aria-label": "Why not" });
-  reason.addEventListener("keydown", (ev) => { if (ev.key === "Enter") call("answer", { id: a.id, decision: "deny", reason: reason.value }); });
-  buttons.append(el("span", { class: "fill" }), reason, el("button", { type: "button", class: "btn btn-ghost-danger", onclick: () => call("answer", { id: a.id, decision: "deny", reason: reason.value }) }, "Deny"));
-  card.append(buttons);
+  buttons.append(el("span", { class: "fill" }), el("button", { type: "button", class: "btn btn-ghost-danger", onclick: () => call("answer", { id: a.id, decision: "deny", reason: reason.value }) }, "Deny"));
+  card.append(el("label", { class: "approval-reason" }, el("span", {}, "Why not?"), reason), buttons);
   return card;
 }
 
@@ -391,27 +424,54 @@ function drawChat(s, content) {
     chatView.root = el("div", { class: "chat" }, chatView.list, chatView.working, chatView.approval);
     chatView.keys = [];
     chatView.approvalKey = null;
+    chatView.setupKey = null;
     content.replaceChildren(chatView.root);
   }
   const nearBottom = content.scrollHeight - content.scrollTop - content.clientHeight < 80;
   const list = chatView.list;
-  const keys = s.chat.map((e) => JSON.stringify(e));
-  // Entries dropped from the front (the window keeps the last few hundred).
-  while (chatView.keys.length && list.firstChild && chatView.keys.length > keys.length) {
-    list.firstChild.remove();
-    chatView.keys.shift();
-  }
-  keys.forEach((k, i) => {
-    if (chatView.keys[i] === k) return;
-    const node = chatEntry(s.chat[i]);
-    if (list.children[i]) list.replaceChild(node, list.children[i]);
-    else list.append(node);
-    chatView.keys[i] = k;
-  });
-  while (list.children.length > keys.length) list.lastChild.remove();
-  chatView.keys.length = keys.length;
-  if (!s.chat.length) {
-    if (!list.children.length) list.append(el("div", { class: "empty" }, el("h2", {}, "What should Reeve look into?"), el("p", {}, "Ask about this machine, or ask Reeve to change something. Every change is approved by you first, receipted, and can usually be undone.")));
+  // With no model, the chat says so in the middle, with the way to fix it,
+  // in place of the system line that says the same.
+  const setup = !s.ready && s.chat.every((e) => e.who === "system");
+  chatView.root.classList.toggle("chat-setup", setup);
+  if (setup) {
+    const key = "setup" + s.observer_alive;
+    if (chatView.setupKey !== key) {
+      chatView.setupKey = key;
+      chatView.keys = [];
+      list.replaceChildren(el("div", { class: "empty empty-setup" },
+        el("span", { class: "mark mark-lg", "aria-hidden": "true" }),
+        el("h2", {}, "Connect a model to start"),
+        el("p", {}, "Reeve needs a model to talk to: an API key for OpenRouter, Anthropic or OpenAI, or a model server on this machine."),
+        el("div", { class: "row row-center" },
+          el("button", { type: "button", class: "btn btn-primary", onclick: () => open("settings") }, "Open Settings")),
+        el("p", { class: "empty-note" }, s.observer_alive ? "reeved is watching this machine." : "reeved isn't running yet. Once a model is connected, start it from Findings.")));
+    }
+  } else {
+    if (chatView.setupKey) { chatView.setupKey = null; list.replaceChildren(); chatView.keys = []; }
+    // The step an approval is about: the last tool still without a result.
+    let waitingAt = -1;
+    if (s.approval) {
+      for (let i = s.chat.length - 1; i >= 0; i--) {
+        const e = s.chat[i];
+        if (e.who === "tool" && e.tool && !e.tool.status) { waitingAt = i; break; }
+      }
+    }
+    const keys = s.chat.map((e, i) => JSON.stringify(e) + (i === waitingAt ? "|waiting" : ""));
+    // Entries dropped from the front (the window keeps the last few hundred).
+    while (chatView.keys.length && list.firstChild && chatView.keys.length > keys.length) {
+      list.firstChild.remove();
+      chatView.keys.shift();
+    }
+    keys.forEach((k, i) => {
+      if (chatView.keys[i] === k) return;
+      const node = chatEntry(s.chat[i], i === waitingAt);
+      if (list.children[i]) list.replaceChild(node, list.children[i]);
+      else list.append(node);
+      chatView.keys[i] = k;
+    });
+    while (list.children.length > keys.length) list.lastChild.remove();
+    chatView.keys.length = keys.length;
+    if (!s.chat.length && !list.children.length) list.append(el("div", { class: "empty" }, el("h2", {}, "What should Reeve look into?"), el("p", {}, "Ask about this machine, or ask Reeve to change something. Every change is approved by you first, receipted, and can usually be undone.")));
   }
   chatView.working.hidden = !(s.busy && !s.streaming && !s.approval);
   const ak = s.approval ? JSON.stringify(s.approval) : null;
@@ -466,9 +526,10 @@ const SEV = { critical: "bad", warning: "warn", info: "muted" };
 function tile(id, title, meta, ...body) {
   // An approval waiting is answered in the chat, so Needs you goes there.
   const target = id === "needs" && state && state.approval ? "chat" : id;
+  const alert = id === "needs" && state && (state.approval || state.board.fixes.length);
   return el(
     "button",
-    { type: "button", class: "tile tile-" + id, onclick: () => open(target), title: `Open ${title}` },
+    { type: "button", class: "tile tile-" + id + (alert ? " tile-alert" : ""), onclick: () => open(target), title: `Open ${title}` },
     el("div", { class: "tile-head" }, icon(id), el("span", { class: "tile-title" }, title), el("span", { class: "tile-meta" }, meta || "")),
     ...body,
   );
@@ -480,11 +541,13 @@ function drawBoard(s) {
   const needsCount = (s.approval ? 1 : 0) + b.fixes.length;
   const tiles = [
     tile(
-      "needs", "Needs you", needsCount ? `${needsCount} waiting` : "",
+      "needs", "Needs you", "",
+      needsCount ? el("div", { class: "tile-big tile-count" }, String(needsCount), el("span", { class: "unit" }, "waiting for you")) : null,
       s.approval
         ? el("div", { class: "need" }, tierPill(s.approval.tier), el("span", { class: "mono" }, s.approval.summary))
         : null,
       rows(b.fixes, ([title, sev]) => [el("span", { class: "dot-sm " + SEV[sev] }), el("span", {}, "Fix ready: " + title)], s.approval ? "" : "Nothing needs you."),
+      needsCount ? el("span", { class: "tile-cta" }, s.approval ? "Answer in the chat" : "Review", " →") : null,
     ),
     tile(
       "health", "Health", "live",
@@ -500,7 +563,9 @@ function drawBoard(s) {
     ),
     tile(
       "findings", "Findings", b.findings.length ? `${b.findings.length} open` : "",
-      rows(b.findings, ([title, sev, count]) => [el("span", { class: "dot-sm " + SEV[sev] }), el("span", { class: "grow" }, title), count > 1 ? el("span", { class: "muted small" }, `×${count}`) : null], s.observer_alive ? "Nothing found. reeved is watching." : "Nothing found. Start reeved to watch the machine."),
+      !s.observer_alive && !b.findings.length
+        ? el("div", { class: "tile-off" }, el("span", { class: "dot-sm warn" }), el("span", {}, el("strong", {}, "reeved isn't running"), el("br"), "Nothing is watching this machine. Start it from Findings."))
+        : rows(b.findings, ([title, sev, count]) => [el("span", { class: "dot-sm " + SEV[sev] }), el("span", { class: "grow" }, title), count > 1 ? el("span", { class: "muted small" }, `×${count}`) : null], "Nothing found. reeved is watching."),
     ),
     tile(
       "activity", "Activity", "receipts",

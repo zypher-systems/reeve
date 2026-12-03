@@ -152,17 +152,21 @@ function drawNeeds(s, a) {
       el("div", { class: "card-head" }, el("strong", {}, `Kernel ${a.reboot} is installed`), el("span", { class: "muted" }, "the machine still runs the old one")),
       el("p", { class: "muted" }, "Reboot when it suits you; Reeve won't do it for you.")));
   }
-  for (const f of a.fixes) {
+  // Plans open while they fit; a short window shows each fix with its
+  // actions and a closed plan, so the whole queue stays in view.
+  const roomy = window.innerHeight >= 800;
+  a.fixes.forEach((f) => {
     items.push(el("div", { class: "card" },
       el("div", { class: "card-head" }, sevPill(f.severity), el("strong", { class: "grow" }, f.title), el("span", { class: "muted small" }, `drafted ${f.drafted} by ${f.model}${f.usd !== null ? " · " + usd(f.usd) : ""}`)),
       f.detail ? el("p", { class: "muted" }, f.detail) : null,
-      el("details", { class: "plan", open: a.fixes.length === 1 }, el("summary", {}, "The drafted plan"), markdown(f.plan)),
+      // The decision first, so it's on screen however long the plan is.
       el("div", { class: "row" },
         button("Use this fix", "btn-primary", () => act({ do: "use_fix", id: f.id }), { title: "Reeve re-checks the machine, then carries out the plan step by step; you approve each change" }),
         button("Ask Reeve about it", "btn-secondary", () => act({ do: "diagnose", id: f.id })),
         el("span", { class: "fill" }),
-        button("Dismiss", "btn-ghost", () => act({ do: "finding", id: f.id, status: "dismissed" })))));
-  }
+        button("Dismiss", "btn-ghost", () => act({ do: "finding", id: f.id, status: "dismissed" }))),
+      el("details", { class: "plan", open: roomy && a.fixes.length <= 3 }, el("summary", {}, "The drafted plan"), markdown(f.plan))));
+  });
   return el("div", { class: "area" },
     head("Needs you", "Approvals waiting, and fixes the drafter wrote while you were away."),
     items.length ? el("div", { class: "stack" }, items) : empty("Nothing needs you", s.observer_alive ? "reeved is watching; drafted fixes appear here." : "Start reeved to have fixes drafted while you're away."));
@@ -237,15 +241,15 @@ function findingDetail(f) {
     el("div", { class: "detail-head" }, sevPill(f.severity), el("h2", {}, f.title)),
     el("div", { class: "muted small" }, `${f.status}${f.live ? " · still happening" : ""} · seen ${f.count}× · first ${f.first_seen} · last ${f.last_seen}`),
     f.detail ? el("p", {}, f.detail) : null,
-    f.evidence.length ? el("details", { class: "plan", open: true }, el("summary", {}, "Evidence from the logs"), el("pre", { class: "tool-result" }, f.evidence.join("\n"))) : null,
-    f.plan ? el("details", { class: "plan" }, el("summary", {}, "The drafted fix"), markdown(f.plan)) : null,
     el("div", { class: "row" },
       f.plan ? button("Use the drafted fix", "btn-primary", () => act({ do: "use_fix", id: f.id })) : null,
       button("Ask Reeve to look into it", f.plan ? "btn-secondary" : "btn-primary", () => act({ do: "diagnose", id: f.id }), { title: "Reeve investigates first and changes nothing until you approve" }),
       el("span", { class: "fill" }),
       f.status === "open" ? button("Acknowledge", "btn-ghost", () => act({ do: "finding", id: f.id, status: "acknowledged" })) : null,
       f.status !== "dismissed" ? button("Dismiss", "btn-ghost", () => act({ do: "finding", id: f.id, status: "dismissed" })) : null,
-      f.status !== "open" ? button("Reopen", "btn-ghost", () => act({ do: "finding", id: f.id, status: "open" })) : null));
+      f.status !== "open" ? button("Reopen", "btn-ghost", () => act({ do: "finding", id: f.id, status: "open" })) : null),
+    f.plan ? el("details", { class: "plan", open: true }, el("summary", {}, "The drafted fix"), markdown(f.plan)) : null,
+    f.evidence.length ? el("details", { class: "plan", open: true }, el("summary", {}, "Evidence from the logs"), el("pre", { class: "tool-result" }, f.evidence.join("\n"))) : null);
 }
 
 function drawFindings(s, a) {
@@ -448,7 +452,7 @@ function orderForm(s, f) {
     head(f.editing ? "Change the order" : "New standing order", f.restored ? "Picked up where you left off." : "Every part in plain words; what it will do is on the right.", cancel, save),
     f.error ? el("div", { class: "area-note err" }, f.error.replace(/ctrl\+s again/g, "Save again").replace(/ \(u in Orders undoes that\)/g, "")) : null,
     el("div", { class: "form-layout" },
-      el("div", { class: "form-main" }, sections.map(([title, parts], i) => el("section", { class: "card fsection" }, el("h3", {}, `${i + 1}  ${title}`), parts))),
+      el("div", { class: "form-main" }, sections.map(([title, parts], i) => el("section", { class: "card fsection" }, el("h3", {}, el("span", { class: "fnum" }, String(i + 1)), title), parts))),
       el("aside", { class: "card form-preview" }, el("h3", {}, "What it will do"),
         f.preview.length ? el("ul", { class: "describe" }, f.preview.map((l) => el("li", {}, l))) : el("p", { class: "muted" }, "Fill in a name and what to do, and it's described here."),
         el("p", { class: "muted small" }, f.editing ? `Saves to ~/.reeve/orders/${f.editing}.toml, with a receipt.` : "Saves to ~/.reeve/orders/, with a receipt."))));
@@ -509,6 +513,10 @@ function drawMemory(s, a) {
 function line(points, max) {
   const w = 600, h = 120;
   const g = svg("svg", { class: "chart", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
+  for (const f of [0.25, 0.5, 0.75]) {
+    const y = (h - 4 - f * (h - 8)).toFixed(1);
+    g.append(svg("path", { class: "grid", d: `M0,${y}L${w},${y}` }));
+  }
   const step = w / Math.max(points.length - 1, 1);
   let d = "", pen = false;
   points.forEach((p, i) => {
@@ -521,10 +529,14 @@ function line(points, max) {
   return g;
 }
 
-function listBlock(title, items, fmt) {
+// `total`: how many there are, when only some are listed. `cls`: a list
+// laid out as columns (path, time, by Reeve) instead of bullets.
+function listBlock(title, items, fmt, total, cls) {
   if (!items.length) return null;
-  return el("div", { class: "card" }, el("div", { class: "card-head" }, el("strong", {}, title), el("span", { class: "muted small" }, String(items.length))),
-    el("ul", { class: "plain-list mono" }, items.slice(0, 60).map((x) => el("li", {}, fmt ? fmt(x) : x))), items.length > 60 ? el("div", { class: "muted small" }, `and ${items.length - 60} more`) : null);
+  const n = total || items.length;
+  return el("div", { class: "card" }, el("div", { class: "card-head" }, el("strong", {}, title), el("span", { class: "badge" }, String(n))),
+    el("ul", { class: (cls || "plain-list") + " mono" }, items.slice(0, 60).map((x) => el("li", {}, fmt ? fmt(x) : x))),
+    n > Math.min(items.length, 60) ? el("div", { class: "muted small" }, `and ${n - Math.min(items.length, 60)} more`) : null);
 }
 
 function drawSystem(s, a) {
@@ -538,7 +550,7 @@ function drawSystem(s, a) {
     body = el("div", { class: "stack" },
       r.reboot_for ? el("div", { class: "card card-warn" }, el("strong", {}, `Kernel ${r.reboot_for} is installed: reboot to use it.`)) : null,
       listBlock("Installed", r.installed), listBlock("Upgraded", r.upgraded), listBlock("Removed", r.removed),
-      listBlock(`Changed in /etc (${r.etc_total})`, r.etc, ([path, at, seq]) => [path, " ", el("span", { class: "muted" }, at), seq !== null ? el("span", { class: "badge badge-new" }, `Reeve #${seq}`) : null]),
+      listBlock("Changed in /etc", r.etc, ([path, at, seq]) => [el("span", { class: "etc-path" }, path), el("span", { class: "muted" }, at), seq !== null ? el("span", { class: "badge badge-new" }, `Reeve #${seq}`) : el("span", {})], r.etc_total, "cols-list"),
       listBlock("Services enabled", r.units_enabled), listBlock("Services disabled", r.units_disabled),
       !(r.installed.length || r.upgraded.length || r.removed.length || r.etc.length || r.units_enabled.length || r.units_disabled.length) ? empty("Nothing changed", "No packages, /etc files or services changed in this window.") : null);
   } else if (!r.coverage) {
@@ -550,17 +562,30 @@ function drawSystem(s, a) {
     body = el("div", { class: "stack" },
       r.headlines.length ? el("div", { class: "card" }, el("ul", { class: "tile-rows" }, r.headlines.map(([tone, t]) => el("li", {}, el("span", { class: "dot-sm " + tone }), el("span", {}, t))))) : null,
       el("div", { class: "grid2" },
-        el("div", { class: "card" }, el("div", { class: "card-head" }, el("strong", {}, "CPU %")), line(r.cpu, 100)),
-        el("div", { class: "card" }, el("div", { class: "card-head" }, el("strong", {}, "Memory %")), line(r.mem, 100))),
+        chartCard("CPU", r.cpu, a.days),
+        chartCard("Memory", r.mem, a.days)),
       el("div", { class: "card" }, el("table", { class: "table" },
-        el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Low"), el("th", {}, "Average"), el("th", {}, "Peak"))),
-        el("tbody", {}, r.stats.map(([what, lo, avg, hi]) => el("tr", {}, el("td", {}, what), el("td", {}, lo.toFixed(1)), el("td", {}, avg.toFixed(1)), el("td", {}, hi.toFixed(1))))))),
+        el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", { class: "num" }, "Low"), el("th", { class: "num" }, "Average"), el("th", { class: "num" }, "Peak"))),
+        el("tbody", {}, r.stats.map(([what, lo, avg, hi]) => el("tr", {}, el("td", {}, what), el("td", { class: "num" }, lo.toFixed(1)), el("td", { class: "num" }, avg.toFixed(1)), el("td", { class: "num" }, hi.toFixed(1))))))),
       el("div", { class: "muted small" }, `reeved covered ${Math.round(r.coverage * 100)}% of this window · ${r.receipts} receipts by Reeve`));
   }
   return el("div", { class: "area" },
     head(title, a.changed ? "Packages, /etc and services, and which of it Reeve did." : "How the machine has been running.", days,
       button("Open the full report", "btn-ghost", () => act({ do: "open_report" }), { title: "The state of the machine for the last 7 days, in your browser" })),
     body);
+}
+
+// A percentage over the window, with its scale (0–100%) and its span of time.
+function chartCard(title, points, days) {
+  const vals = points.filter((p) => p !== null);
+  const peak = vals.length ? Math.max(...vals) : null;
+  const span = days === 1 ? ["24 h ago", "12 h ago"] : [`${days} days ago`, `${Math.round(days / 2)} days ago`];
+  return el("div", { class: "card" },
+    el("div", { class: "card-head" }, el("strong", {}, title + " %"), peak !== null && peak > 100 ? el("span", { class: "muted small" }, "above 100% is drawn at the top") : null),
+    el("div", { class: "chart-wrap" },
+      el("div", { class: "chart-y", "aria-hidden": "true" }, el("span", {}, "100%"), el("span", {}, "50%"), el("span", {}, "0%")),
+      line(points, 100),
+      el("div", { class: "chart-x", "aria-hidden": "true" }, el("span", {}, span[0]), el("span", {}, span[1]), el("span", {}, "now"))));
 }
 
 // ── spend ─────────────────────────────────────────────────────────────────
@@ -579,8 +604,8 @@ function drawSpend(s, a) {
       el("div", { class: "muted small" }, [sessionCap ? `Session cap ${usd(sessionCap)}` : "No session cap", dayCap ? `daily ${usd(dayCap)}` : "no daily cap", monthCap ? `monthly ${usd(monthCap)}` : "no monthly cap", drafterCap ? `drafter ${usd(drafterCap)}/day` : null].filter(Boolean).join(" · ") + ". Caps stop work; they're set in ~/.reeve/config.toml.")),
     a.lines.length
       ? el("div", { class: "card" }, el("table", { class: "table" },
-          el("thead", {}, el("tr", {}, el("th", {}, "Role"), el("th", {}, "Model"), el("th", {}, "Calls"), el("th", {}, "Cost"))),
-          el("tbody", {}, a.lines.map(([role, model, calls, cost]) => el("tr", {}, el("td", {}, role), el("td", { class: "mono" }, model), el("td", {}, String(calls)), el("td", { class: "mono" }, usd(cost)))))))
+          el("thead", {}, el("tr", {}, el("th", {}, "Role"), el("th", {}, "Model"), el("th", { class: "num" }, "Calls"), el("th", { class: "num" }, "Cost"))),
+          el("tbody", {}, a.lines.map(([role, model, calls, cost]) => el("tr", {}, el("td", {}, role), el("td", { class: "mono" }, model), el("td", { class: "num" }, String(calls)), el("td", { class: "mono num" }, usd(cost)))))))
       : empty("Nothing spent", "No model calls in this range."));
 }
 
@@ -639,17 +664,19 @@ function drawSettings(s, a) {
     el("div", { class: "card-head" },
       el("strong", {}, c.name),
       c.active ? el("span", { class: "pill tier-t1" }, "in use") : null,
-      el("span", { class: "muted small" }, c.kind),
+      c.kind !== c.name ? el("span", { class: "muted small" }, c.kind) : null,
       el("span", { class: "fill" }),
       c.status ? el("span", { class: "small " + (c.status.ok ? "good" : "bad") }, c.status.text) : null),
     el("div", { class: "kv kv-wide" },
       el("span", {}, "Address"), el("span", { class: "mono" }, c.base_url),
-      el("span", {}, "Key"), el("span", {}, c.key || (c.kind === "local" ? "none needed" : "not set")),
+      el("span", {}, "Key"), c.key || c.kind === "local" ? el("span", {}, c.key || "none needed") : el("span", { class: "warn" }, "not set"),
       el("span", {}, "Model"), el("span", { class: "mono" }, c.model || "—")),
     st.keyFor === c.name ? keyForm(c) : el("div", { class: "row" },
-      !c.active ? button("Use it", "btn-primary", () => act({ do: "use", connection: c.name })) : null,
+      // One primary action per card: the key while it's missing, then using it.
+      !c.key && c.kind !== "local" ? button("Set key", "btn-primary", () => { st.keyFor = c.name; redraw(); }) : null,
+      !c.active ? button("Use it", c.key || c.kind === "local" ? "btn-primary" : "btn-secondary", () => act({ do: "use", connection: c.name })) : null,
       button("Choose model", "btn-secondary", () => { st.q = ""; act({ do: "models", connection: c.name }); }),
-      c.kind !== "local" ? button(c.key ? "Replace key" : "Set key", c.key ? "btn-ghost" : "btn-primary", () => { st.keyFor = c.name; redraw(); }) : null,
+      c.key && c.kind !== "local" ? button("Replace key", "btn-ghost", () => { st.keyFor = c.name; redraw(); }) : null,
       c.key ? button("Check key", "btn-ghost", () => act({ do: "verify", connection: c.name })) : null,
       el("span", { class: "fill" }),
       c.key && c.key.includes("keys/") ? button("Forget key", "btn-ghost-danger", async () => { if (await confirmBox(`Forget the key for ${c.name}?`, "Its file in ~/.reeve/keys is deleted.", "Forget", true)) act({ do: "forget_key", connection: c.name }); }) : null)));
@@ -735,7 +762,10 @@ function wireSearch() {
     results.replaceChildren(...found.map((h, i) => el("button", {
       type: "button", class: "search-row",
       onclick: () => { results.hidden = true; box.value = ""; call("pick", { index: i }); },
-    }, el("span", { class: "search-group" }, h.group), el("span", { class: "grow" }, el("span", {}, h.title), h.detail ? el("span", { class: "muted small" }, "  " + h.detail) : null), el("span", { class: "muted small" }, h.place))));
+    }, el("span", { class: "search-group" }, h.group),
+      el("span", { class: "search-text" }, el("span", { class: "search-title" }, h.title), h.detail ? el("span", { class: "search-detail" }, h.detail) : null),
+      // Where it opens, without the TUI's F-key: shortcuts live in the ? sheet.
+      el("span", { class: "search-place" }, String(h.place || "").replace(/^F\d+\s+/, "")))));
     results.hidden = document.activeElement !== box && !results.contains(document.activeElement) || !found.length;
   });
 }
