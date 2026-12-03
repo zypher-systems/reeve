@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.14.0
+Version:        0.14.1
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -132,6 +132,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Thu Dec 03 2026 Zypher Systems <zypher@zyphersystems.com> - 0.14.1-1
+- Design polish for reeve-gui: Markdown tables in chat, a clearer approval card, decisions first on the board and in Needs you, narrow windows that keep the title bar and composer on one line, a guided first run, and charts with a scale.
+
 * Wed Dec 02 2026 Zypher Systems <zypher@zyphersystems.com> - 0.14.0-1
 - What the TUI shares with the coming window (screen state, the controller, the worker) moves to a new reeve-app crate.
 - One front end at a time: a second TUI or window says which one is open.
