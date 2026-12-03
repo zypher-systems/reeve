@@ -16,39 +16,67 @@ it does, and it learns how your system behaves.
 
 ## Install
 
+Reeve comes in two parts: `reeve`, the terminal interface with the `reeved` observer, and `reeve-gui`,
+the desktop window. The window needs `reeve`, and never replaces it. Install one of these:
+
+**The terminal only** (servers, headless machines, or if you don't want the window):
+
 ```sh
 curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh
 ```
 
-This installs `/usr/local/bin/reeve` (using sudo for the copy) and the `reeved` user service, starts the
-observer, and checks the release's `SHA256SUMS` against Reeve's release key (`release/reeve-release.pub.pem`,
-with OpenSSL) and every download against those sums. Options: `--user` (everything under `~/.local`, no sudo),
-`--gui` (Reeve's window too, with its entry in your applications menu), `--no-start`, `--version v0.1.0`,
-`--uninstall`. Your data in `~/.reeve` is never touched.
+**The terminal and the window** (x86_64 desktops; adds Reeve to your applications menu):
 
-Packages:
+```sh
+curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh -s -- --gui
+```
 
-- **Fedora:** `sudo dnf install ./reeve-<version>-1.x86_64.rpm` from the release (and
-  `./reeve-gui-<version>-1.x86_64.rpm` for the window), or build from source with the release's `reeve.spec`
-  (offline, from the release's source and vendored-crates tarballs, their checksums filled in):
-  `spectool -g -R reeve.spec && rpmbuild -ba reeve.spec` (`--without gui` skips the window's subpackage).
-- **Debian / Ubuntu:** `sudo apt install ./reeve_<version>-1_amd64.deb` from the release (and
-  `./reeve-gui_<version>-1_amd64.deb`; Debian 12 or Ubuntu 22.04 and later).
+The window needs webkit2gtk 4.1: `webkit2gtk4.1` (Fedora), `libwebkit2gtk-4.1-0` (Debian, Ubuntu) or
+`webkit2gtk-4.1` (Arch). To add the window later, run the second command. It keeps your data.
+
+The installer puts `reeve` (and `reeve-gui`) in `/usr/local/bin`, using sudo for the copy. It installs and
+starts the `reeved` user service. It checks the release's `SHA256SUMS` against Reeve's release key
+(`release/reeve-release.pub.pem`, with OpenSSL), and every download against those sums. More options, after
+`sh -s --`: `--user` (everything under `~/.local`, no sudo), `--no-start`, `--version v0.14.1`, `--uninstall`
+(the window too). Your data in `~/.reeve` is never touched.
+
+Packages, from the [latest release](https://codevault.sh/zypher-systems/Reeve/releases/latest). Leave out the
+`reeve-gui` package for the terminal only:
+
+- **Fedora:**
+
+  ```sh
+  sudo dnf install ./reeve-<version>-1.x86_64.rpm ./reeve-gui-<version>-1.x86_64.rpm
+  ```
+
+  Or build from source with the release's `reeve.spec`, offline, from the release's source and
+  vendored-crates tarballs (their checksums are filled in):
+  `spectool -g -R reeve.spec && rpmbuild -ba reeve.spec`. Add `--without gui` to skip the window.
+- **Debian 12+ / Ubuntu 22.04+:**
+
+  ```sh
+  sudo apt install ./reeve_<version>-1_amd64.deb ./reeve-gui_<version>-1_amd64.deb
+  ```
+
 - **Arch / Omarchy:** the release's `PKGBUILD` (`reeve-bin`) and `reeve-gui-bin.PKGBUILD`, or
   `packaging/arch/reeve` to build both from source.
-- **Anything else:** the installer above; the binaries are static, so they run on any Linux on x86_64. Releases after 0.9.1 have no aarch64 build; build from source there: `cargo install --git https://codevault.sh/zypher-systems/Reeve reeve-cli`.
+- **Anything else:** the installer above. The binaries are static, so they run on any Linux on x86_64.
+  Releases after 0.9.1 have no aarch64 build, so build from source there:
+  `cargo install --git https://codevault.sh/zypher-systems/Reeve reeve-cli` (the terminal only).
 
 Every archive and package carries `third-party/`: the licenses of the crates built into Reeve.
 
 With a package, start the observer yourself: `systemctl --user enable --now reeved` (or `reeve daemon install`).
 
-Then run `reeve`, type `/providers`, and paste your API key. `reeve doctor` checks the whole install.
+Then add a model: open Reeve from your applications menu and use **Settings**, or run `reeve`, type
+`/providers`, and paste your API key. `reeve doctor` checks the whole install.
 
 A model comes through a *connection*: OpenRouter, Anthropic's own API, any OpenAI-compatible endpoint
 (OpenAI, Groq, vLLM, …), or a model server on this machine (Ollama, llama.cpp, LM Studio: no key, $0).
 `/providers` adds one and picks its model; the drafter and standing orders can each use their own.
 
-Updating: when a newer release is out, the header shows `↑ <version>`. `reeve update` installs it the same way
+Updating: run `reeve update`. When a newer release is out, the TUI's header shows `↑ <version>`.
+`reeve update` updates `reeve`, and the window too where it's installed. It installs the new release the same way
 Reeve was installed (the release's installer, dnf, apt-get, or your AUR helper), checked against the release's
 signed `SHA256SUMS` and with a receipt. A package that came from a distribution's repository is updated through
 that repository instead, so its signed build stays the one installed; if the repository doesn't have the new
