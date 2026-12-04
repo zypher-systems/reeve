@@ -164,8 +164,7 @@ fn main() -> ExitCode {
             edit_save
         ])
         .setup(move |app| {
-            single::listen(&home, socket_tx, app.handle().clone());
-            bridge::spawn(start(), app.handle().clone(), rx);
+            bridge::spawn(start(), app.handle().clone(), rx, socket_tx);
             Ok(())
         })
         .run(tauri::generate_context!());

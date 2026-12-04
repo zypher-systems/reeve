@@ -339,6 +339,19 @@ jobs:
           DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start --no-gui
           test -x "$HOME/.local/bin/reeve" && test ! -e "$HOME/.local/bin/reeve-gui"
           ./install.sh --user --uninstall
+          # The default system install, the way most people run it (as root
+          # here, so no sudo). A desktop gets both; no session, the terminal.
+          DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --no-start
+          test -x /usr/local/bin/reeve && test -x /usr/local/bin/reeve-gui
+          test -f /usr/local/lib/systemd/user/reeve-tray.service
+          test -f /usr/local/lib/systemd/user/reeved.service.d/tray.conf
+          ./install.sh --uninstall
+          test ! -e /usr/local/bin/reeve && test ! -e /usr/local/bin/reeve-gui
+          test ! -e /usr/local/lib/systemd/user/reeve-tray.service
+          env -u DISPLAY -u WAYLAND_DISPLAY REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --no-start
+          test -x /usr/local/bin/reeve && test ! -e /usr/local/bin/reeve-gui
+          ./install.sh --uninstall
+          test ! -e /usr/local/bin/reeve
           # --gui and a release without the window: refused before anything
           # is downloaded or installed, with the way forward.
           mkdir -p "$RUNNER_TEMP/nowin"

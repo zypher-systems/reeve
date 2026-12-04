@@ -50,13 +50,14 @@ version="${REEVE_VERSION:-}"
 service=1
 start=1
 from=""
+prefix_flag=""
 gui=""   # 1: --gui, 0: --no-gui, empty: decided below
 gui_from=""
 uninstall=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --user) mode=user ;;
-        --prefix) prefix="${2:?--prefix needs a directory}"; shift ;;
+        --prefix) prefix="${2:?--prefix needs a directory}"; prefix_flag=" --prefix $prefix"; shift ;;
         --version) version="${2:?--version needs a tag}"; shift ;;
         --no-service) service=0 ;;
         --no-start) start=0 ;;
@@ -235,7 +236,10 @@ fi
 # its signed sums, or for --from from the files beside it.
 gui_target="$cpu-unknown-linux-gnu"
 gui_asset="reeve-gui-$gui_target.tar.gz"
-gui_cmd="curl -fsSL $HOME_URL/raw/main/install.sh | sh -s --$( [ "$mode" = user ] && printf ' --user' ) --gui"
+# Not `$( [ … ] && printf … )`: under set -e a false test there would end
+# the script.
+if [ "$mode" = user ]; then user_flag=" --user"; else user_flag=""; fi
+gui_cmd="curl -fsSL $HOME_URL/raw/main/install.sh | sh -s --$user_flag$prefix_flag --gui"
 release_has_window() {
     if [ -n "$gui_from" ]; then
         return 0

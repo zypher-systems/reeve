@@ -4,7 +4,7 @@
 //! and sends the window a new `State` whenever the picture changes.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -161,10 +161,15 @@ pub fn decision(name: &str, reason: Option<String>) -> Option<Decision> {
 pub type Start = Result<(Config, PathBuf), String>;
 
 /// Start the controller thread.
-pub fn spawn(start: Start, handle: AppHandle, cmds: Receiver<Cmd>) {
+///
+/// `socket` is the sender the one-window socket hands `show` requests to.
+/// The socket is bound only once this window has taken the front-end lock:
+/// a window refused because another front end is open must not answer for
+/// the window that opens after it (see `single`).
+pub fn spawn(start: Start, handle: AppHandle, cmds: Receiver<Cmd>, socket: Sender<Cmd>) {
     thread::Builder::new()
         .name("reeve-controller".into())
-        .spawn(move || run(start, &handle, &cmds))
+        .spawn(move || run(start, &handle, &cmds, socket))
         .expect("start the controller thread");
 }
 
@@ -173,12 +178,16 @@ fn send(handle: &AppHandle, s: &state::State) {
     let _ = handle.emit(STATE_EVENT, s);
 }
 
-fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>) {
+fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cmd>) {
+    let home = start.as_ref().ok().map(|(_, h)| h.clone());
     let started = start.and_then(|(cfg, home)| App::start(cfg, home, "gui"));
     let (mut app, mut view, ui_rx) = match started {
         Ok(s) => s,
         Err(why) => return blocked(why, handle, cmds),
     };
+    if let Some(home) = home {
+        crate::single::listen(&home, socket, handle.clone());
+    }
     let mut sampler = Sampler::new();
     view.sample(sampler.sample());
     let mut last_sample = Instant::now();

@@ -7,6 +7,10 @@ Description=Reeve tray icon: open Reeve's window or terminal while reeved runs
 Documentation=https://codevault.sh/zypher-systems/Reeve
 PartOf=reeved.service
 After=reeved.service graphical-session.target
+# Without a session bus it can't start: give up after a few tries instead
+# of restarting forever.
+StartLimitIntervalSec=120
+StartLimitBurst=4
 
 [Service]
 ExecStart=/usr/bin/reeve-gui tray

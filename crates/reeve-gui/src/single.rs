@@ -8,7 +8,7 @@
 //! acts: bringing the window forward and opening a sidebar item is all a
 //! caller can do.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -61,6 +61,20 @@ fn forward_to(sock: &Path, area: &str) -> bool {
     BufReader::new(s).read_line(&mut reply).is_ok() && reply.trim() == "ok"
 }
 
+/// The longest request taken, newline included. A longer one is dropped
+/// after this many bytes, never read whole.
+const MAX_REQUEST: u64 = 64;
+
+/// Read one request line, at most [`MAX_REQUEST`] bytes and ending in a
+/// newline; anything else is `None`.
+fn read_request(r: impl Read) -> Option<String> {
+    let mut line = String::new();
+    BufReader::new(r.take(MAX_REQUEST + 1))
+        .read_line(&mut line)
+        .ok()?;
+    (line.len() as u64 <= MAX_REQUEST && line.ends_with('\n')).then_some(line)
+}
+
 /// One request, read from a caller: the area to show, or why not.
 fn request(line: &str) -> Result<String, &'static str> {
     let area = line
@@ -109,11 +123,9 @@ pub fn listen(home: &Path, cmds: Sender<Cmd>, handle: AppHandle) {
             for conn in listener.incoming() {
                 let Ok(mut s) = conn else { continue };
                 let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
-                let mut line = String::new();
-                let read = BufReader::new(&s).read_line(&mut line);
-                if read.is_err() || line.len() > 64 {
+                let Some(line) = read_request(&s) else {
                     continue;
-                }
+                };
                 match request(&line) {
                     Ok(area) => {
                         if !area.is_empty() {
@@ -158,6 +170,22 @@ mod tests {
     }
 
     #[test]
+    fn a_request_is_read_only_up_to_its_limit() {
+        assert_eq!(
+            read_request(&b"show needs\n"[..]),
+            Some("show needs\n".into())
+        );
+        // Endless, with no newline: cut at the limit and dropped.
+        let flood = std::io::repeat(b'a');
+        assert_eq!(read_request(flood), None);
+        // Just over the limit, newline and all.
+        let long = format!("show {}\n", "a".repeat(64));
+        assert_eq!(read_request(long.as_bytes()), None);
+        // No newline: the caller hung up mid-request.
+        assert_eq!(read_request(&b"show needs"[..]), None);
+    }
+
+    #[test]
     fn each_home_gets_its_own_socket() {
         let a = path(Path::new("/home/a/.reeve"));
         let b = path(Path::new("/home/b/.reeve"));
@@ -182,8 +210,7 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         let server = thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&s).read_line(&mut line).unwrap();
+            let line = read_request(&s).unwrap();
             let got = request(&line);
             writeln!(s, "ok").unwrap();
             got
