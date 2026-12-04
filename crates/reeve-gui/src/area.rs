@@ -23,7 +23,7 @@ pub enum Area {
     Memory(Memory),
     System(System),
     Spend(Spend),
-    Settings(Settings),
+    Settings(Box<Settings>),
 }
 
 /// A short local time: `14:05` today, `Mon 14:05` this week, else the date.
@@ -434,8 +434,8 @@ pub struct Spend {
     /// `day`, `week`, `month`.
     pub range: &'static str,
     pub total: f64,
-    /// (role, model, calls, usd).
-    pub lines: Vec<(String, String, u64, f64)>,
+    /// (role, model, calls, usd, session, it's this session).
+    pub lines: Vec<(String, String, u64, f64, String, bool)>,
     pub caps: Caps,
     pub note: Option<Note>,
 }
@@ -471,6 +471,84 @@ pub struct Settings {
     pub yolo: bool,
     /// Changes Reeve can undo run without asking.
     pub auto_undo: bool,
+    /// reeved and the drafter: the TUI's `/observer`.
+    pub observer: Option<Observer>,
+    /// The drafter's own model picker, when it's open.
+    pub drafter_models: Option<Models>,
+    /// Masking and OpenRouter routing: the TUI's `/privacy`.
+    pub privacy: Option<Privacy>,
+    /// The section asked for last (`connections`, `observer`, `privacy`),
+    /// for the page to bring into view.
+    pub focus: &'static str,
+}
+
+/// reeved's service and heartbeat, and the drafter's settings.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Observer {
+    /// `active`, `inactive`, `not installed`…
+    pub service: String,
+    /// When reeved started and last checked in (local times, not ages, so
+    /// the page isn't redrawn every second).
+    pub started: Option<String>,
+    pub beat: Option<String>,
+    /// It can read the system journal.
+    pub journal: Option<bool>,
+    pub last_error: Option<String>,
+    /// What it's busy with now: `drafting a proposal`, …
+    pub busy: Vec<String>,
+    pub drafter: Drafter,
+    /// Connections the drafter can use.
+    pub connections: Vec<String>,
+    /// The main model, the drafter's default.
+    pub main_model: String,
+    pub spent_today: f64,
+    pub drafts_today: u32,
+    pub note: Option<Note>,
+}
+
+/// The drafter's settings, as the form edits them.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct Drafter {
+    pub enabled: bool,
+    pub connection: Option<String>,
+    pub model: Option<String>,
+    pub daily_usd: f64,
+    pub per_draft_usd: f64,
+    pub max_drafts_per_day: u32,
+    /// `info`, `warning` or `critical`.
+    pub min_severity: String,
+}
+
+impl From<&reeve_core::config::DrafterConfig> for Drafter {
+    fn from(d: &reeve_core::config::DrafterConfig) -> Self {
+        Self {
+            enabled: d.enabled,
+            connection: d.connection.clone(),
+            model: d.model.clone(),
+            daily_usd: d.daily_usd,
+            per_draft_usd: d.per_draft_usd,
+            max_drafts_per_day: d.max_drafts_per_day,
+            min_severity: d.min_severity.clone(),
+        }
+    }
+}
+
+/// Masking levels, OpenRouter routing, and what's been masked.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Privacy {
+    /// `off`, `standard` or `strict`.
+    pub level: &'static str,
+    pub background: &'static str,
+    pub no_training: bool,
+    pub zdr: bool,
+    /// Your own words to mask (config.toml).
+    pub terms: Vec<String>,
+    /// The connection in use is local: nothing is masked.
+    pub local: bool,
+    pub openrouter: bool,
+    /// (placeholder, what it is, a safe preview).
+    pub masked: Vec<(String, &'static str, String)>,
+    pub note: Option<Note>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -502,6 +580,10 @@ pub struct Models {
     pub current: Option<String>,
     /// (id, name, input $/M, output $/M, context).
     pub list: Vec<ModelRow>,
+    /// Every model is listed, those Reeve can't drive too.
+    pub show_all: bool,
+    /// How many are left out while `show_all` is off.
+    pub hidden: usize,
 }
 
 // ── building it ─────────────────────────────────────────────────────────────
@@ -580,13 +662,8 @@ fn report(r: &reeve_observer::report::Report) -> Report {
 /// The area that's open, read from the controller's panels.
 pub fn of(v: &View) -> Option<Area> {
     // Settings sits on top of whatever was open.
-    if v.overlays.iter().any(|o| {
-        matches!(
-            o,
-            Overlay::Providers(_) | Overlay::Models(_) | Overlay::Key(_) | Overlay::Add(_)
-        )
-    }) {
-        return Some(Area::Settings(settings(v)));
+    if v.overlays.iter().any(is_settings) {
+        return Some(Area::Settings(Box::new(settings(v))));
     }
     Some(match v.overlays.first()? {
         Overlay::Needs(p) => Area::Needs(Needs {
@@ -753,7 +830,10 @@ pub fn of(v: &View) -> Option<Area> {
             lines: p
                 .lines()
                 .into_iter()
-                .map(|l| (l.role, l.model, l.calls, l.usd))
+                .map(|l| {
+                    let now = l.session == p.current;
+                    (l.role, l.model, l.calls, l.usd, l.session, now)
+                })
                 .collect(),
             caps: Caps {
                 daily: p.caps.0,
@@ -767,32 +847,122 @@ pub fn of(v: &View) -> Option<Area> {
     })
 }
 
+/// A panel the window shows on its Settings page.
+pub fn is_settings(o: &Overlay) -> bool {
+    matches!(
+        o,
+        Overlay::Providers(_)
+            | Overlay::Models(_)
+            | Overlay::Key(_)
+            | Overlay::Add(_)
+            | Overlay::Observer(_)
+            | Overlay::Privacy(_)
+    )
+}
+
+/// The Settings section a panel belongs to.
+pub fn section(o: &Overlay) -> Option<&'static str> {
+    Some(match o {
+        Overlay::Observer(_)
+        | Overlay::Models(reeve_app::overlay::ModelPicker {
+            for_drafter: true, ..
+        }) => "observer",
+        Overlay::Privacy(_) => "privacy",
+        o if is_settings(o) => "connections",
+        _ => return None,
+    })
+}
+
+fn picker(m: &reeve_app::overlay::ModelPicker) -> Models {
+    Models {
+        connection: m.connection.clone(),
+        loading: m.loading,
+        error: m.error.clone(),
+        current: m.current.clone(),
+        // The same models the TUI lists: those Reeve can drive (and the one
+        // in use), or every one with "show all".
+        list: m
+            .models
+            .iter()
+            .filter(|x| m.shown(x))
+            .map(|x| {
+                (
+                    x.id.clone(),
+                    x.name.clone(),
+                    x.input_per_million,
+                    x.output_per_million,
+                    x.context_length,
+                )
+            })
+            .collect(),
+        show_all: m.show_all,
+        hidden: m.hidden(),
+    }
+}
+
+fn observer(p: &reeve_app::overlay::ObserverPanel) -> Observer {
+    let st = p.status.as_ref();
+    Observer {
+        service: p.service.clone(),
+        started: st.and_then(|s| s.started).map(when),
+        beat: st.and_then(|s| s.beat).map(when),
+        journal: st.map(|s| s.journal),
+        last_error: st.and_then(|s| s.last_error.clone()),
+        busy: st
+            .map(|s| {
+                [
+                    (s.drafting_since, "drafting a proposal"),
+                    (s.checking_since, "running the 6-hourly checks"),
+                ]
+                .into_iter()
+                .filter_map(|(since, what)| since.map(|t| format!("{what} (since {})", when(t))))
+                .collect()
+            })
+            .unwrap_or_default(),
+        drafter: Drafter::from(&p.drafter),
+        connections: p.connections.clone(),
+        main_model: p.main_model.clone(),
+        spent_today: st.map_or(0.0, |s| s.drafter_usd_today),
+        drafts_today: st.map_or(0, |s| s.drafts_today),
+        note: note(&p.note),
+    }
+}
+
+fn privacy(p: &reeve_app::overlay::PrivacyPanel) -> Privacy {
+    use reeve_core::privacy::Level;
+    Privacy {
+        level: Level::parse(&p.cfg.level).as_str(),
+        background: Level::parse(&p.cfg.background).as_str(),
+        no_training: p.cfg.no_training,
+        zdr: p.cfg.zdr,
+        terms: p.cfg.terms.clone(),
+        local: p.local,
+        openrouter: p.openrouter,
+        masked: p
+            .state
+            .as_ref()
+            .map(|s| {
+                s.entries
+                    .iter()
+                    .map(|e| (e.placeholder.clone(), e.kind.label(), e.preview()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        note: note(&p.note),
+    }
+}
+
 fn settings(v: &View) -> Settings {
     let rows = v.overlays.iter().find_map(|o| match o {
         Overlay::Providers(p) => Some(&p.rows),
         _ => None,
     });
     let models = v.overlays.iter().rev().find_map(|o| match o {
-        Overlay::Models(m) if !m.for_drafter => Some(Models {
-            connection: m.connection.clone(),
-            loading: m.loading,
-            error: m.error.clone(),
-            current: m.current.clone(),
-            list: m
-                .models
-                .iter()
-                .filter(|x| x.chat != Some(false))
-                .map(|x| {
-                    (
-                        x.id.clone(),
-                        x.name.clone(),
-                        x.input_per_million,
-                        x.output_per_million,
-                        x.context_length,
-                    )
-                })
-                .collect(),
-        }),
+        Overlay::Models(m) if !m.for_drafter => Some(picker(m)),
+        _ => None,
+    });
+    let drafter_models = v.overlays.iter().rev().find_map(|o| match o {
+        Overlay::Models(m) if m.for_drafter => Some(picker(m)),
         _ => None,
     });
     Settings {
@@ -815,6 +985,21 @@ fn settings(v: &View) -> Settings {
         kinds: reeve_app::overlay::KINDS.to_vec(),
         yolo: v.yolo,
         auto_undo: v.auto_undo,
+        observer: v.overlays.iter().rev().find_map(|o| match o {
+            Overlay::Observer(p) => Some(observer(p)),
+            _ => None,
+        }),
+        drafter_models,
+        privacy: v.overlays.iter().rev().find_map(|o| match o {
+            Overlay::Privacy(p) => Some(privacy(p)),
+            _ => None,
+        }),
+        focus: v
+            .overlays
+            .iter()
+            .rev()
+            .find_map(section)
+            .unwrap_or("connections"),
     }
 }
 
@@ -833,6 +1018,55 @@ mod tests {
         v.overlays.push(Overlay::Providers(Providers::default()));
         assert!(matches!(of(&v), Some(Area::Settings(_))));
         assert_eq!(crate::state::of(&v).open, "settings");
+    }
+
+    #[test]
+    fn settings_holds_the_observer_and_privacy_and_says_which_was_asked_for() {
+        use reeve_app::overlay::{ObserverPanel, PrivacyPanel};
+        let mut v = View::new(HostInfo::default());
+        let obs = || {
+            Overlay::Observer(ObserverPanel {
+                service: "active".into(),
+                status: None,
+                drafter: reeve_core::config::DrafterConfig::default(),
+                connections: vec!["openrouter".into()],
+                main_model: "m".into(),
+                field: 0,
+                note: None,
+            })
+        };
+        let priv_ = || {
+            Overlay::Privacy(PrivacyPanel {
+                cfg: reeve_core::config::PrivacyConfig::default(),
+                state: None,
+                local: false,
+                openrouter: true,
+                scroll: 0,
+                note: None,
+            })
+        };
+        v.overlays = vec![priv_(), Overlay::Providers(Providers::default()), obs()];
+        let Some(Area::Settings(s)) = of(&v) else {
+            panic!("settings")
+        };
+        assert_eq!(s.focus, "observer");
+        assert_eq!(s.observer.as_ref().unwrap().service, "active");
+        assert_eq!(s.privacy.as_ref().unwrap().level, "standard");
+        assert_eq!(crate::state::of(&v).open, "settings");
+        v.overlays = vec![obs(), priv_(), Overlay::Providers(Providers::default())];
+        let Some(Area::Settings(s)) = of(&v) else {
+            panic!("settings")
+        };
+        assert_eq!(s.focus, "connections");
+        // The drafter's picker is the observer's, not the main one.
+        let mut m = reeve_app::overlay::ModelPicker::loading("openrouter", None, None);
+        m.for_drafter = true;
+        v.overlays.push(Overlay::Models(m));
+        let Some(Area::Settings(s)) = of(&v) else {
+            panic!("settings")
+        };
+        assert_eq!(s.focus, "observer");
+        assert!(s.drafter_models.is_some() && s.models.is_none());
     }
 
     #[test]

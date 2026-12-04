@@ -221,6 +221,8 @@ pub struct Pending {
     pub req: ApprovalRequest,
     /// For T3: the confirmation typed so far.
     pub typed: String,
+    /// Why not, while it's being typed (Tab on the card): ⏎ denies with it.
+    pub reason: Option<String>,
     /// This request's own number: an answer names it, so one meant for an
     /// earlier card can't answer this one.
     pub id: u64,

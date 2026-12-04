@@ -63,6 +63,70 @@ pub enum Cmd {
 
 /// The event that opens the window's editor.
 pub const EDIT_EVENT: &str = "edit";
+/// The event that opens the keyboard-shortcuts sheet (the TUI's `/help`).
+pub const HELP_EVENT: &str = "help";
+
+/// Open the Settings page: connections, reeved and the drafter, and
+/// privacy, each the panel the TUI shows for it. `focus` is the section
+/// to bring into view.
+pub fn open_settings(app: &mut App, view: &mut View, focus: &str) {
+    view.overlays.clear();
+    // The panel pushed last is the one in focus (see `area::section`).
+    let order: [&str; 3] = match focus {
+        "observer" => ["privacy", "connections", "observer"],
+        "privacy" => ["observer", "connections", "privacy"],
+        _ => ["observer", "privacy", "connections"],
+    };
+    for part in order {
+        match part {
+            "observer" => app.open_observer(view),
+            "privacy" => app.open_privacy(view),
+            _ => app.command(view, "/providers"),
+        }
+    }
+}
+
+/// The Settings page shows all three panels. One opened on its own (from
+/// search, a typed `/observer`, or after the TUI's flow closed the rest)
+/// gets the other two, slipped in underneath so it keeps the focus.
+fn settle_settings(app: &mut App, view: &mut View) {
+    use reeve_app::overlay::Overlay;
+    if !view.overlays.iter().any(crate::area::is_settings) {
+        return;
+    }
+    let has = |view: &View, f: fn(&Overlay) -> bool| view.overlays.iter().any(f);
+    let missing: Vec<&str> = [
+        (
+            "connections",
+            has(view, |o| matches!(o, Overlay::Providers(_))),
+        ),
+        ("observer", has(view, |o| matches!(o, Overlay::Observer(_)))),
+        ("privacy", has(view, |o| matches!(o, Overlay::Privacy(_)))),
+    ]
+    .into_iter()
+    .filter(|(_, there)| !there)
+    .map(|(name, _)| name)
+    .collect();
+    for part in missing {
+        match part {
+            "observer" => app.open_observer(view),
+            "privacy" => app.open_privacy(view),
+            _ => app.command(view, "/providers"),
+        }
+        if let Some(o) = view.overlays.pop() {
+            view.overlays.insert(0, o);
+        }
+    }
+}
+
+/// reeved's heartbeat, kept fresh while the Settings page shows it.
+fn refresh_observer(app: &App, view: &mut View) {
+    for o in &mut view.overlays {
+        if let reeve_app::overlay::Overlay::Observer(p) = o {
+            p.status = reeve_core::findings::ObserverStatus::load(&app.home);
+        }
+    }
+}
 
 /// A file opened in the window's editor, where the TUI would use $EDITOR.
 #[derive(Debug, Clone, PartialEq)]
@@ -203,6 +267,16 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
             last_sample = Instant::now();
             app.poll_observer(&mut view);
             app.refresh_board(&mut view);
+            refresh_observer(&app, &mut view);
+        }
+        settle_settings(&mut app, &mut view);
+        // The TUI's `/help` (from search): the window's own sheet.
+        if matches!(
+            view.overlays.last(),
+            Some(reeve_app::overlay::Overlay::Help)
+        ) {
+            view.overlays.pop();
+            let _ = handle.emit(HELP_EVENT, ());
         }
         // Where the TUI hands a file to $EDITOR, the window opens its own.
         if let Some((e, open)) = edit_request(&app, &mut view) {
@@ -281,14 +355,25 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<Option<String>
                 return Err("Answer sudo's password question first.".into());
             }
             if id == "settings" {
-                view.overlays.clear();
-                app.command(view, "/providers");
+                open_settings(app, view, "connections");
                 return Ok(None);
             }
             let screen = state::screen_for(&id).ok_or_else(|| format!("no such area: {id}"))?;
             app.go(view, screen);
         }
         Cmd::Send(text) => {
+            // A command typed whole (`/observer`) does what it does in the
+            // TUI, rather than going to the model as words.
+            if let Some(c) = reeve_app::overlay::COMMANDS
+                .iter()
+                .find(|c| c.name == text.trim())
+            {
+                if app.pw_reply.is_some() {
+                    return Err("Answer sudo's password question first.".into());
+                }
+                app.perform(view, Action::Command(c.name));
+                return Ok(None);
+            }
             app.send_message(view, text)?;
             app.go(view, reeve_app::view::Screen::Chat);
         }
@@ -412,8 +497,89 @@ pub fn action(v: &serde_json::Value) -> Result<Action, String> {
             connection: conn()?,
             model: text(v, "model")?,
         },
+        // reeved and the drafter (the TUI's `/observer`).
+        "uninstall_daemon" => Action::UninstallDaemon,
+        "drafter_model" => Action::DrafterModel(text(v, "connection").unwrap_or_default()),
+        "choose_drafter_model" => Action::ChooseDrafterModel {
+            connection: conn()?,
+            model: text(v, "model")?,
+        },
         "close" => Action::Close,
         other => return Err(format!("the window can't ask for {other}")),
+    })
+}
+
+/// The drafter's settings from the page, checked as the TUI's panel would
+/// keep them: a known connection, sane amounts, a real severity.
+fn drafter(
+    cfg: &Config,
+    v: &serde_json::Value,
+) -> Result<reeve_core::config::DrafterConfig, String> {
+    let d: crate::area::Drafter =
+        serde_json::from_value(v.get("drafter").cloned().ok_or("missing drafter")?)
+            .map_err(|e| format!("bad drafter settings: {e}"))?;
+    if !["info", "warning", "critical"].contains(&d.min_severity.as_str()) {
+        return Err(format!("no such severity: {}", d.min_severity));
+    }
+    for (name, x) in [
+        ("daily budget", d.daily_usd),
+        ("per draft", d.per_draft_usd),
+    ] {
+        if !x.is_finite() || !(0.0..=1000.0).contains(&x) {
+            return Err(format!("the {name} must be between $0 and $1000"));
+        }
+    }
+    if d.max_drafts_per_day > 1000 {
+        return Err("at most 1000 drafts a day".into());
+    }
+    if let Some(c) = &d.connection {
+        if !cfg.connections.contains_key(c) {
+            return Err(format!("there's no connection called {c}"));
+        }
+    }
+    let was = &cfg.observer.drafter;
+    // A new connection drops a model chosen for the old one, as in the TUI.
+    let model = if d.connection == was.connection {
+        d.model
+    } else {
+        None
+    };
+    let round = |x: f64| (x * 100.0).round() / 100.0;
+    Ok(reeve_core::config::DrafterConfig {
+        enabled: d.enabled,
+        connection: d.connection,
+        model,
+        daily_usd: round(d.daily_usd),
+        per_draft_usd: round(d.per_draft_usd),
+        max_drafts_per_day: d.max_drafts_per_day,
+        min_severity: d.min_severity,
+    })
+}
+
+/// Privacy settings from the page; your own terms stay as config has them.
+fn privacy(
+    cfg: &Config,
+    v: &serde_json::Value,
+) -> Result<reeve_core::config::PrivacyConfig, String> {
+    let level = |key: &str| {
+        let l = text(v, key)?;
+        if ["off", "standard", "strict"].contains(&l.as_str()) {
+            Ok(l)
+        } else {
+            Err(format!("no such masking level: {l}"))
+        }
+    };
+    let flag = |key: &str| {
+        v.get(key)
+            .and_then(|x| x.as_bool())
+            .ok_or(format!("missing {key}"))
+    };
+    Ok(reeve_core::config::PrivacyConfig {
+        level: level("level")?,
+        background: level("background")?,
+        no_training: flag("no_training")?,
+        zdr: flag("zdr")?,
+        terms: cfg.privacy.terms.clone(),
     })
 }
 
@@ -470,6 +636,28 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<S
             app.open_tile(view, reeve_app::view::Tile::Spend);
         }
         "yolo" => app.toggle_yolo(view),
+        // What the update badge says (the TUI's `/update`).
+        "update_note" => app.command(view, "/update"),
+        "models_show_all" => {
+            let on = v.get("on").and_then(|x| x.as_bool()).ok_or("missing on")?;
+            if let Some(reeve_app::overlay::Overlay::Models(m)) = view
+                .overlays
+                .iter_mut()
+                .rev()
+                .find(|o| matches!(o, reeve_app::overlay::Overlay::Models(_)))
+            {
+                m.show_all = on;
+                m.sel = 0;
+            }
+        }
+        "save_drafter" => {
+            let d = drafter(&app.cfg, v)?;
+            app.perform(view, Action::SaveDrafter(d));
+        }
+        "save_privacy" => {
+            let p = privacy(&app.cfg, v)?;
+            app.perform(view, Action::SavePrivacy(p));
+        }
         // reeved is `reeve daemon run`: a unit written for this binary
         // would open a window instead. Start it with `reeve`.
         "install_daemon" => {
@@ -552,7 +740,20 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<S
             known(app, v)?;
             let a = action(v)?;
             let in_settings = matches!(crate::area::of(view), Some(crate::area::Area::Settings(_)));
+            let focus = view
+                .overlays
+                .iter()
+                .rev()
+                .find_map(crate::area::section)
+                .unwrap_or("connections");
             let closes_picker = matches!(a, Action::Close | Action::ChooseModel { .. });
+            // Done with the drafter's picker: the page stays on the observer.
+            let drafter_picker = matches!(
+                view.overlays.last(),
+                Some(reeve_app::overlay::Overlay::Models(m)) if m.for_drafter
+            );
+            let back_to_observer = matches!(a, Action::ChooseDrafterModel { .. })
+                || (matches!(a, Action::Close) && drafter_picker);
             app.perform(view, a);
             // The TUI's setup flow ends in the chat; in the window, a change
             // made in Settings stays in Settings (a chosen model closes the
@@ -561,12 +762,21 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<S
                 && app.pw_reply.is_none()
                 && !matches!(crate::area::of(view), Some(crate::area::Area::Settings(_)))
             {
-                view.overlays.clear();
-                app.command(view, "/providers");
+                open_settings(app, view, focus);
             }
             if closes_picker {
                 view.overlays
                     .retain(|o| !matches!(o, reeve_app::overlay::Overlay::Models(_)));
+            }
+            if back_to_observer {
+                if let Some(i) = view
+                    .overlays
+                    .iter()
+                    .position(|o| matches!(o, reeve_app::overlay::Overlay::Observer(_)))
+                {
+                    let o = view.overlays.remove(i);
+                    view.overlays.push(o);
+                }
             }
         }
     }
@@ -618,8 +828,13 @@ mod tests {
         );
         assert!(action(&json!({"do": "system_report", "days": 0})).is_err());
         assert!(action(&json!({"do": "system_report", "days": 400})).is_err());
+        // Stopping reeved, as the TUI's `/observer` can (the page asks first).
+        assert_eq!(
+            action(&json!({"do": "uninstall_daemon"})),
+            Ok(Action::UninstallDaemon)
+        );
         // The window can't reach actions it has no business with.
-        assert!(action(&json!({"do": "uninstall_daemon"})).is_err());
+        assert!(action(&json!({"do": "save_settings_file"})).is_err());
         // Starting reeved goes through `reeve`, never this binary's path.
         assert!(action(&json!({"do": "install_daemon"})).is_err());
         assert!(action(&json!({"do": "memory_edit", "layer": "nowhere", "id": "x"})).is_err());
@@ -639,6 +854,64 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn drafter_and_privacy_settings_are_checked() {
+        use serde_json::json;
+        let mut cfg = Config::default();
+        cfg.privacy.terms = vec!["acme".into()];
+        let names: Vec<String> = cfg.connections.keys().cloned().collect();
+        let known = names.first().cloned().expect("a default connection");
+        let d = |patch: serde_json::Value| {
+            let mut base = json!({
+                "enabled": true, "connection": null, "model": null, "daily_usd": 0.25,
+                "per_draft_usd": 0.05, "max_drafts_per_day": 10, "min_severity": "warning"
+            });
+            for (k, v) in patch.as_object().unwrap() {
+                base[k] = v.clone();
+            }
+            drafter(&cfg, &json!({ "drafter": base }))
+        };
+        let ok = d(json!({ "daily_usd": 0.333 })).unwrap();
+        assert!(
+            ok.enabled && (ok.daily_usd - 0.33).abs() < 1e-9,
+            "cents, as the TUI steps"
+        );
+        assert!(d(json!({ "min_severity": "loud" })).is_err());
+        assert!(d(json!({ "daily_usd": -1.0 })).is_err());
+        assert!(d(json!({ "per_draft_usd": 5000.0 })).is_err());
+        assert!(d(json!({ "connection": "nowhere" })).is_err());
+        // A new connection drops a model chosen for the old one.
+        let moved = d(json!({ "connection": known, "model": "x/y" })).unwrap();
+        assert_eq!(moved.model, None);
+        let p = privacy(
+            &cfg,
+            &json!({ "level": "strict", "background": "off", "no_training": false, "zdr": true }),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                p.level.as_str(),
+                p.background.as_str(),
+                p.no_training,
+                p.zdr
+            ),
+            ("strict", "off", false, true)
+        );
+        assert_eq!(
+            p.terms,
+            vec!["acme".to_string()],
+            "your own words stay as config has them"
+        );
+        assert!(
+            privacy(
+                &cfg,
+                &json!({ "level": "max", "background": "off", "no_training": true, "zdr": true })
+            )
+            .is_err()
+        );
+        assert!(privacy(&cfg, &json!({ "level": "off", "background": "off" })).is_err());
     }
 
     #[test]

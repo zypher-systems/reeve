@@ -251,6 +251,9 @@ function drawFrame(s) {
     el("span", {}, `${usd(s.spend.month_usd)} month`)]);
   $("spend-chip").title = `Spent ${usd(s.spend.today_usd)} today and ${usd(s.spend.month_usd)} this month: open Spend`;
   $("yolo-pill").hidden = !s.yolo;
+  // The TUI's update badge; a click says what to do (its /update).
+  $("update-chip").hidden = !s.update;
+  setText($("update-chip"), s.update || "");
   $("settings-btn").setAttribute("aria-current", s.open === "settings" ? "page" : "false");
   setText($("composer-model"), s.ready ? s.model : "");
   $("composer-model").hidden = !s.ready;
@@ -286,6 +289,14 @@ function sendInput() {
   const box = $("input");
   const text = box.value;
   if (!text.trim()) return;
+  // One word after a slash may be a command (`/observer`), which works
+  // without a model and mid-turn, as in the TUI; Reeve says if it isn't.
+  if (/^\/\S+$/.test(text.trim())) {
+    box.value = "";
+    autosize();
+    call("send", { text: text.trim() });
+    return;
+  }
   if (!state || !state.ready) { toast("Reeve isn't connected to a model yet."); return; }
   if (state.busy) { toast("Reeve is still working on the last message."); return; }
   // On an area with something picked, the message is about it, as the
@@ -785,6 +796,7 @@ function wire() {
   });
   document.addEventListener("click", () => { $("plus-menu").hidden = true; });
   $("spend-chip").addEventListener("click", () => open("spend"));
+  $("update-chip").addEventListener("click", () => call("act", { action: { do: "update_note" } }));
   $("settings-btn").addEventListener("click", () => open("settings"));
   $("help-btn").addEventListener("click", () => { $("keys-modal").hidden = false; });
   $("keys-close").addEventListener("click", () => { $("keys-modal").hidden = true; });
@@ -847,6 +859,8 @@ function wire() {
 document.addEventListener("DOMContentLoaded", () => {
   wire();
   tauri.event.listen("notice", (e) => toast(String(e.payload)));
+  // The TUI's /help, from search or typed: the shortcuts sheet.
+  tauri.event.listen("help", () => { $("keys-modal").hidden = false; });
   // A file to edit, where the TUI would open $EDITOR.
   tauri.event.listen("edit", (e) => {
     $("edit-title").textContent = "Edit " + e.payload.title;

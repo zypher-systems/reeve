@@ -455,6 +455,7 @@ fn asking() -> crate::view::Pending {
             details: Vec::new(),
         },
         typed: String::new(),
+        reason: None,
         id: 0,
     }
 }
@@ -539,6 +540,7 @@ fn shots() {
             ),
         },
         typed: String::new(),
+        reason: None,
         id: 0,
     });
     write(&dir, "5-aur-card", html_at(&aur, &t, "aur card", 120, 60));

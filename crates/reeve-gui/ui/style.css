@@ -198,6 +198,8 @@ button, input, textarea { font: inherit; color: inherit; }
   flex: none;
 }
 .chip:hover { border-color: var(--sky); }
+.chip-update { color: var(--warn); border-color: rgba(251, 191, 36, 0.45); }
+.kv-controls { align-items: center; row-gap: 10px; }
 
 .winbtns { display: flex; height: 100%; margin-left: 4px; }
 .winbtn {
