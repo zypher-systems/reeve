@@ -2042,8 +2042,19 @@ impl App {
             .find(|o| matches!(o, Overlay::Receipts(_)))
         {
             p.load(book.recent(500));
-            // Stay on the receipt acted on: a second `u` must not undo the undo.
-            p.sel = p.items.iter().position(|r| r.seq == seq).unwrap_or(0);
+            // Stay on the receipt acted on: a second `u` must not undo the
+            // undo. If the filter now hides it ("undoable"), go to the first
+            // one shown that isn't the undo; with none, stay where no key acts.
+            let at = p.items.iter().position(|r| r.seq == seq).unwrap_or(0);
+            let shown = p.shown();
+            p.sel = if shown.contains(&at) {
+                at
+            } else {
+                shown
+                    .into_iter()
+                    .find(|&i| p.items[i].undoes != Some(seq))
+                    .unwrap_or(at)
+            };
             p.note = Some(note);
         } else if let Err(e) = note {
             view.push(Speaker::Error, format!("couldn't undo #{seq}: {e}"));
@@ -2490,6 +2501,44 @@ mod tests {
         assert_ne!(
             crate::view::next_approval_id(),
             crate::view::next_approval_id()
+        );
+    }
+
+    #[test]
+    fn an_undo_under_a_filter_lands_on_a_row_still_shown_never_the_undo() {
+        use reeve_core::receipts::{Receipt, ReceiptBook, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let book = ReceiptBook::new(dir.path());
+        let mut add = |undoes: Option<u64>, undo: bool| {
+            let mut r = Receipt::draft("s", "pkg_install", serde_json::json!({}), Tier::T2);
+            r.outcome.status = Status::Ok;
+            r.undoes = undoes;
+            r.undo = undo.then(|| reeve_core::undo::Undo::Pacman { changes: vec![] });
+            book.append(r).unwrap()
+        };
+        let one = add(None, true);
+        let two = add(None, true);
+        let mut p = crate::overlay::ReceiptsPanel::new(book.recent(500));
+        p.list.kind = crate::overlay::RECEIPT_FILTERS
+            .iter()
+            .position(|k| *k == "undoable")
+            .unwrap();
+        p.sel = p.items.iter().position(|r| r.seq == two.seq).unwrap();
+        view.overlays.push(Overlay::Receipts(p));
+        // #2 is undone; its undo receipt is undoable itself.
+        let undo = add(Some(two.seq), true);
+        app.undone(&mut view, two.seq, Ok(Box::new(undo.clone())));
+        let Some(Overlay::Receipts(p)) = view.overlays.last() else {
+            panic!("receipts")
+        };
+        let at = p.selected().map(|r| r.seq);
+        assert_eq!(
+            at,
+            Some(one.seq),
+            "the next one shown, not the undo #{}",
+            undo.seq
         );
     }
 
