@@ -1,6 +1,8 @@
 #!/bin/sh
 # Install Reeve (the `reeve` binary and the `reeved` observer service) from
-# its releases on codevault.
+# its releases on codevault. On an x86_64 desktop it installs Reeve's window
+# (reeve-gui) and its tray icon too; anywhere else (a server, an SSH session,
+# a release without the window) the terminal only, and it says why.
 #
 #   curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh
 #
@@ -12,8 +14,9 @@
 #   --no-service    don't install the reeved unit
 #   --no-start      install the unit, but don't enable or start it
 #   --from FILE     install from a downloaded reeve-<target>.tar.gz (skips the download)
-#   --gui           also install Reeve's window (reeve-gui, x86_64; needs webkit2gtk 4.1),
-#                   with its tray icon
+#   --gui           install the window and its tray icon even without a desktop
+#                   session here (x86_64; the window needs webkit2gtk 4.1)
+#   --no-gui        the terminal only, even on a desktop
 #   --gui-from FILE install the window from a downloaded reeve-gui-<target>.tar.gz
 #   --uninstall     stop reeved and remove what this script installed, the window
 #                   too (keeps ~/.reeve)
@@ -47,7 +50,7 @@ version="${REEVE_VERSION:-}"
 service=1
 start=1
 from=""
-gui=0
+gui=""   # 1: --gui, 0: --no-gui, empty: decided below
 gui_from=""
 uninstall=0
 while [ $# -gt 0 ]; do
@@ -59,9 +62,10 @@ while [ $# -gt 0 ]; do
         --no-start) start=0 ;;
         --from) from="${2:?--from needs a file}"; shift ;;
         --gui) gui=1 ;;
+        --no-gui) gui=0 ;;
         --gui-from) gui=1; gui_from="${2:?--gui-from needs a file}"; shift ;;
         --uninstall) uninstall=1 ;;
-        -h | --help) sed -n '2,28p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,31p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $1 (see --help)" ;;
     esac
     shift
@@ -224,6 +228,66 @@ else
     fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "couldn't download the checksums; refusing to install unverified"
     fetch "$base/SHA256SUMS.sig" "$tmp/SHA256SUMS.sig" || die "this release has no signature (releases before 0.8.0 aren't signed; use that release's own install.sh); refusing to install"
     check_signature
+fi
+
+# The window: asked for (--gui), refused (--no-gui), or decided here, all
+# before downloading anything else (#27). What the release holds comes from
+# its signed sums, or for --from from the files beside it.
+gui_target="$cpu-unknown-linux-gnu"
+gui_asset="reeve-gui-$gui_target.tar.gz"
+gui_cmd="curl -fsSL $HOME_URL/raw/main/install.sh | sh -s --$( [ "$mode" = user ] && printf ' --user' ) --gui"
+release_has_window() {
+    if [ -n "$gui_from" ]; then
+        return 0
+    elif [ -n "$from" ] && [ ! -f "$tmp/SHA256SUMS" ]; then
+        [ -f "$(dirname "$from")/$gui_asset" ]
+    else
+        [ -f "$tmp/SHA256SUMS" ] && grep -q " \*\{0,1\}$gui_asset\$" "$tmp/SHA256SUMS"
+    fi
+}
+# The release, by its source tarball in the sums (reeve-0.9.1.tar.gz).
+release_name() {
+    n=""
+    [ -f "$tmp/SHA256SUMS" ] && n=$(sed -n 's/.* \*\{0,1\}reeve-\([0-9][0-9.]*\)\.tar\.gz$/\1/p' "$tmp/SHA256SUMS" | head -n 1)
+    if [ -n "$n" ]; then printf 'Reeve %s' "$n"; elif [ -n "$version" ]; then printf 'Reeve %s' "$version"; else printf 'this release'; fi
+}
+# A desktop session to show the window in.
+desktop_session() {
+    if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; then return 0; fi
+    case "${XDG_SESSION_TYPE:-}" in wayland | x11) return 0 ;; esac
+    return 1
+}
+if [ "$gui" = 1 ]; then
+    [ "$cpu" = x86_64 ] || die "Reeve's window is built for x86_64 only"
+    release_has_window || die "$(release_name) has no window: it first came in Reeve 0.14.0. Run this without --gui for the terminal only, or pass --version v0.14.0 (or later) for the window."
+elif [ -z "$gui" ]; then
+    why=""
+    if [ -x "$bindir/reeve-gui" ]; then
+        # An update keeps the window it has.
+        release_has_window || why="$(release_name) has no window (it came in 0.14.0); the one installed stays as it is"
+    elif [ -x "$bindir/reeve" ]; then
+        # An update keeps an install without the window as it is.
+        why="it's an update of an install without the window"
+    elif [ "$cpu" != x86_64 ]; then
+        why="the window is built for x86_64 only"
+    elif ! desktop_session; then
+        why="there's no desktop session here (no WAYLAND_DISPLAY or DISPLAY)"
+    elif ! release_has_window; then
+        why="$(release_name) has no window (it came in 0.14.0)"
+    fi
+    if [ -z "$why" ]; then
+        gui=1
+    else
+        gui=0
+        say "installing the terminal only: $why"
+        if [ "$cpu" = x86_64 ]; then say "  to add the window later: $gui_cmd"; fi
+    fi
+fi
+if [ "$gui" -eq 1 ] && command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q libwebkit2gtk-4.1; then
+    warn "the window needs webkit2gtk 4.1 to start; install webkit2gtk4.1 (Fedora), libwebkit2gtk-4.1-0 (Debian, Ubuntu) or webkit2gtk-4.1 (Arch)"
+fi
+
+if [ -z "$from" ]; then
     fetch "$base/$asset" "$tmp/$asset" || die "couldn't download $base/$asset"
 fi
 
@@ -245,10 +309,7 @@ check_sum "$asset"
 
 # The window's archive, checked against the same signed sums, before
 # anything is installed.
-gui_target="$cpu-unknown-linux-gnu"
-gui_asset="reeve-gui-$gui_target.tar.gz"
 if [ "$gui" -eq 1 ]; then
-    [ "$cpu" = x86_64 ] || die "Reeve's window is built for x86_64 only"
     if [ -n "$gui_from" ]; then
         [ -f "$gui_from" ] || die "no such file $gui_from"
         cp "$gui_from" "$tmp/$gui_asset"
@@ -259,7 +320,7 @@ if [ "$gui" -eq 1 ]; then
         cp "$g" "$tmp/$gui_asset"
     else
         say "downloading $gui_asset"
-        fetch "$base/$gui_asset" "$tmp/$gui_asset" || die "couldn't download $base/$gui_asset (this release may have no window: it came in 0.14.0)"
+        fetch "$base/$gui_asset" "$tmp/$gui_asset" || die "couldn't download $base/$gui_asset"
     fi
     check_sum "$gui_asset"
 fi
@@ -329,9 +390,6 @@ if [ "$gui" -eq 1 ]; then
                 systemctl --user restart reeve-tray.service >/dev/null 2>&1 || warn "couldn't start the tray icon; check: systemctl --user status reeve-tray"
             fi
         fi
-    fi
-    if command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q libwebkit2gtk-4.1; then
-        warn "the window needs webkit2gtk 4.1: webkit2gtk4.1 (Fedora), libwebkit2gtk-4.1-0 (Debian, Ubuntu) or webkit2gtk-4.1 (Arch)"
     fi
 fi
 

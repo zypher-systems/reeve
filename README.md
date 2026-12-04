@@ -17,19 +17,18 @@ it does, and it learns how your system behaves.
 ## Install
 
 Reeve comes in two parts: `reeve`, the terminal interface with the `reeved` observer, and `reeve-gui`,
-the desktop window. The window needs `reeve`, and never replaces it. Install one of these:
-
-**The terminal only** (servers, headless machines, or if you don't want the window):
+the desktop window with its tray icon. The window needs `reeve`, and never replaces it. One command
+installs Reeve:
 
 ```sh
 curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh
 ```
 
-**The terminal and the window** (x86_64 desktops; adds Reeve to your applications menu):
-
-```sh
-curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh -s -- --gui
-```
+On an x86_64 desktop it installs both the terminal and the window, and adds Reeve to your
+applications menu. Anywhere else, such as a server, an SSH session or another CPU, it installs the
+terminal only and says why. Add `-s -- --no-gui` after `sh` for the terminal only on a desktop, or
+`-s -- --gui` to add the window to an install that doesn't have it. Running the command again, or
+`reeve update`, keeps whichever parts you have.
 
 With the window comes an icon in your desktop's tray. It shows while reeved runs and turns amber
 when a fix is waiting. Click it to open the window, or use its menu to open Reeve in a terminal.
@@ -37,12 +36,12 @@ when a fix is waiting. Click it to open the window, or use its menu to open Reev
 GNOME with the AppIndicator extension.
 
 The window needs webkit2gtk 4.1: `webkit2gtk4.1` (Fedora), `libwebkit2gtk-4.1-0` (Debian, Ubuntu) or
-`webkit2gtk-4.1` (Arch). To add the window later, run the second command. It keeps your data.
+`webkit2gtk-4.1` (Arch). The installer says before installing if it's missing.
 
 The installer puts `reeve` (and `reeve-gui`) in `/usr/local/bin`, using sudo for the copy. It installs and
 starts the `reeved` user service. It checks the release's `SHA256SUMS` against Reeve's release key
 (`release/reeve-release.pub.pem`, with OpenSSL), and every download against those sums. More options, after
-`sh -s --`: `--user` (everything under `~/.local`, no sudo), `--no-start`, `--version v0.14.1`, `--uninstall`
+`sh -s --`: `--user` (everything under `~/.local`, no sudo), `--no-gui`, `--gui`, `--no-start`, `--version v0.15.1`, `--uninstall`
 (the window too). Your data in `~/.reeve` is never touched.
 
 Packages, from the [latest release](https://codevault.sh/zypher-systems/Reeve/releases/latest). Leave out the

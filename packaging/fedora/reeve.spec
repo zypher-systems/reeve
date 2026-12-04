@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.15.0
+Version:        0.15.1
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Thu Dec 03 2026 Zypher Systems <zypher@zyphersystems.com> - 0.15.1-1
+- install.sh installs the window too wherever it can run (an x86_64 desktop), the terminal only elsewhere; --no-gui; --gui refuses a release without the window before downloading.
+
 * Thu Dec 03 2026 Zypher Systems <zypher@zyphersystems.com> - 0.15.0-1
 - reeve-gui: an icon in the desktop's tray while reeved runs (reeve-tray.service, part of reeved.service), opening the window or the TUI; reeve tray on|off|status.
 - A second reeve-gui brings the open window forward; reeve-gui --open <area>.

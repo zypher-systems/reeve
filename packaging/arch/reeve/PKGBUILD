@@ -4,7 +4,7 @@
 # two packages: reeve, and reeve-gui (the window), which needs it.
 pkgbase=reeve
 pkgname=('reeve' 'reeve-gui')
-pkgver=0.15.0
+pkgver=0.15.1
 pkgrel=1
 pkgdesc="An operator agent that manages this computer, with receipts"
 arch=('x86_64' 'aarch64')

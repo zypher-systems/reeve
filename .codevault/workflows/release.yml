@@ -291,8 +291,9 @@ jobs:
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: installer, from the signed release files
         # dist/ served as a release mirror: install from it as a user would,
-        # signature and checksums checked, into a scratch home. Then the same
-        # files with one checksum changed after signing must be refused.
+        # signature and checksums checked, into a scratch home. The one command
+        # puts the window in on a desktop and leaves it out elsewhere. Then the
+        # same files with one checksum changed after signing must be refused.
         if: steps.sign.outputs.signed == 'true'
         run: |
           set -eu
@@ -313,7 +314,8 @@ jobs:
           sleep 2
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME"
-          REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start --gui
+          # A desktop session, no flags: the terminal and the window.
+          DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start
           "$HOME/.local/bin/reeve" --version
           test -x "$HOME/.local/bin/reeve-gui"
           grep -q "^Exec=$HOME/.local/bin/reeve-gui$" "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
@@ -324,6 +326,29 @@ jobs:
           test ! -e "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
           test ! -e "$HOME/.local/share/systemd/user/reeve-tray.service"
           test ! -e "$HOME/.local/share/systemd/user/reeved.service.d/tray.conf"
+          # No desktop session (a server, SSH): the terminal only, and why.
+          env -u DISPLAY -u WAYLAND_DISPLAY XDG_SESSION_TYPE=tty REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 \
+            ./install.sh --user --no-start > "$RUNNER_TEMP/ssh.log"
+          grep -q "installing the terminal only: there's no desktop session here" "$RUNNER_TEMP/ssh.log"
+          test -x "$HOME/.local/bin/reeve" && test ! -e "$HOME/.local/bin/reeve-gui"
+          # An update of that install, now on a desktop, keeps it terminal only.
+          DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start
+          test ! -e "$HOME/.local/bin/reeve-gui"
+          ./install.sh --user --uninstall
+          # --no-gui on a desktop.
+          DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start --no-gui
+          test -x "$HOME/.local/bin/reeve" && test ! -e "$HOME/.local/bin/reeve-gui"
+          ./install.sh --user --uninstall
+          # --gui and a release without the window: refused before anything
+          # is downloaded or installed, with the way forward.
+          mkdir -p "$RUNNER_TEMP/nowin"
+          cp "dist/reeve-$TARGET.tar.gz" "$RUNNER_TEMP/nowin/"
+          grep -v " \*\{0,1\}reeve-gui-" dist/SHA256SUMS > "$RUNNER_TEMP/nowin/SHA256SUMS"
+          if ./install.sh --user --no-start --gui --from "$RUNNER_TEMP/nowin/reeve-$TARGET.tar.gz" 2> "$RUNNER_TEMP/nowin.log"; then
+            echo "::error::--gui installed from a release without the window"; exit 1
+          fi
+          grep -q "has no window: it first came in Reeve 0.14.0" "$RUNNER_TEMP/nowin.log"
+          test ! -e "$HOME/.local/bin/reeve"
           if REEVE_DOWNLOAD_URL=http://127.0.0.1:8766 ./install.sh --user --no-start; then
             echo "::error::the installer took checksums changed after signing"; exit 1
           fi

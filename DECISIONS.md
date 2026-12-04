@@ -2,6 +2,27 @@
 
 Why, not what. Newest first. Each entry: Decision / Chosen vs rejected / Why / Where / Residual risk.
 
+### 2026-12-03: One install command, which installs the window wherever it can run
+- **Decision:** `install.sh` with no flags installs the terminal and the window (with its tray icon) when all of these hold:
+  - the machine is x86_64;
+  - there's a desktop session (`WAYLAND_DISPLAY` or `DISPLAY` set, or `XDG_SESSION_TYPE` is `wayland` or `x11`);
+  - the release's signed `SHA256SUMS` lists the window's archive (or, for `--from`, the archive is next to it).
+
+  Otherwise it installs the terminal only and says why in one line, with the command that adds the window. More rules:
+  - **An update keeps what's there:** an existing `reeve` without `reeve-gui` stays terminal only, and an existing window is kept.
+  - **Overrides:** `--no-gui` and `--gui`.
+  - **Early refusal:** `--gui` against a release without the window stops before anything else is downloaded, naming the release from its sums (#27).
+  - **webkit2gtk:** a missing webkit2gtk 4.1 is a warning before the install. The installer never installs distribution packages.
+- **Chosen vs rejected:** The owner chose detection.
+  - Rejected always installing both, with `--no-gui` as the way out: servers would get a binary they can't run, which links webkit.
+  - Rejected installing webkit2gtk through dnf, apt or pacman: an installer piped from curl shouldn't add distribution packages on its own.
+  - Rejected letting an update add the window on a desktop: an update shouldn't change what's installed.
+- **Why:** The owner asked for a single install command that installs both versions (#29). Most people who'd want the tray icon are on a desktop, and the second command was easy to miss.
+- **Where:** `install.sh` (`release_has_window`, `release_name`, `desktop_session`, the decision after the signature check), `.codevault/workflows/release.yml` (the installer round trip), `README.md`.
+- **Residual risk:**
+  - A desktop session that exports none of those variables to the shell running the installer (an unusual `sudo -i`, say) gets the terminal only, with the command to add the window.
+  - `curl … | sudo sh` drops `DISPLAY` and gets the terminal only, as a root install should.
+
 ### 2026-12-03: The tray icon is `reeve-gui tray`, a StatusNotifierItem bound to reeved
 - **Decision:** Reeve's tray icon is a mode of the window's binary, `reeve-gui tray`, run by its own user unit `reeve-tray.service` (`PartOf=reeved.service`).
   - **Starting and stopping:** the window's package adds a drop-in, `reeved.service.d/tray.conf` with `Wants=reeve-tray.service`, so every start of reeved starts the icon. Every stop or restart of reeved, an update included, takes it down or around with it. Stopping the icon never stops reeved.
