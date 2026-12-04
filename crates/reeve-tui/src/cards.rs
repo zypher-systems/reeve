@@ -267,6 +267,23 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
     out.push(Line::raw(""));
     let key = |k: &str| crate::board::key(k, t);
     let label = |l: &str| Span::styled(format!(" {l}   "), t.muted());
+    if let Some(reason) = &p.reason {
+        // Saying why not: the line, then what ⏎ and esc do.
+        out.push(Line::from(vec![
+            Span::styled("why not ", t.muted()),
+            Span::styled(
+                format!(" {}▏", truncate_left(reason, width.saturating_sub(12))),
+                Style::default().fg(t.fg).bg(t.input),
+            ),
+        ]));
+        out.push(Line::from(vec![
+            key("⏎"),
+            label("deny, and Reeve reads why"),
+            key("esc"),
+            label("back"),
+        ]));
+        return out;
+    }
     if r.tier == Tier::T3 {
         out.push(Line::from(vec![
             Span::styled("type ", t.muted()),
@@ -279,7 +296,7 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
                 format!(" {:<4}", p.typed),
                 Style::default().fg(t.fg).bg(t.input),
             ),
-            Span::styled("   esc deny", t.ghost()),
+            Span::styled("   esc deny · tab say why not", t.ghost()),
         ]));
     } else {
         let mut spans = vec![key("⏎"), label("approve")];
@@ -296,6 +313,8 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
         }
         spans.push(key("n"));
         spans.push(label("deny"));
+        spans.push(key("tab"));
+        spans.push(label("say why not"));
         // What `s` would allow, just above the keys.
         if let (true, Some(scope)) = (r.can_allow_session, &r.session_scope) {
             let blank = out.pop();
@@ -309,6 +328,16 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
         out.push(Line::from(spans));
     }
     out
+}
+
+/// The end of `s` that fits in `w` columns: what's being typed stays in view.
+fn truncate_left(s: &str, w: usize) -> String {
+    let n = s.chars().count();
+    if n <= w {
+        return s.to_string();
+    }
+    let tail: String = s.chars().skip(n - w.saturating_sub(1)).collect();
+    format!("…{tail}")
 }
 
 /// Rows the card needs at `width`.
@@ -520,6 +549,7 @@ mod tests {
         v.approval = Some(Pending {
             req: req(Tier::T1),
             typed: String::new(),
+            reason: None,
             id: 0,
         });
         let s = render(&v);
@@ -555,6 +585,7 @@ mod tests {
         v.approval = Some(Pending {
             req: r,
             typed: String::new(),
+            reason: None,
             id: 0,
         });
         let s = render(&v);
@@ -586,6 +617,7 @@ mod tests {
         v.approval = Some(Pending {
             req: r,
             typed: String::new(),
+            reason: None,
             id: 0,
         });
         let s = render(&v);
@@ -651,11 +683,36 @@ mod tests {
         v.approval = Some(Pending {
             req: r,
             typed: "ye".into(),
+            reason: None,
             id: 0,
         });
         let s = render(&v);
         assert!(
             s.contains("type yes") && s.contains("ye") && !s.contains("allow for this session"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn tab_says_why_not_on_the_card() {
+        let mut v = View::new(HostInfo::default());
+        v.chat = true;
+        v.push(Speaker::User, "x");
+        v.approval = Some(Pending {
+            req: req(Tier::T1),
+            typed: String::new(),
+            reason: None,
+            id: 0,
+        });
+        assert!(render(&v).contains("say why not"));
+        v.approval.as_mut().unwrap().reason = Some("not on a weekday".into());
+        let s = render(&v);
+        assert!(
+            s.contains("why not") && s.contains("not on a weekday"),
+            "{s}"
+        );
+        assert!(
+            s.contains("Reeve reads why") && !s.contains("approve "),
             "{s}"
         );
     }

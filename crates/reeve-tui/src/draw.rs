@@ -592,6 +592,37 @@ mod tests {
         s
     }
 
+    #[test]
+    fn a_filtered_list_says_what_it_shows() {
+        use crate::overlay::{FindingsPanel, Overlay};
+        let finding = |id: &str, title: &str, status: &str| {
+            serde_json::from_value::<reeve_core::findings::Finding>(serde_json::json!({
+                "id": id, "severity": "warning", "title": title, "detail": "",
+                "count": 1, "status": status,
+                "first_seen": "2026-12-01T00:00:00Z", "last_seen": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        let mut p = FindingsPanel {
+            items: vec![
+                finding("a", "Disk nearly full", "open"),
+                finding("b", "Bluetooth keeps failing", "open"),
+                finding("c", "Old kernel kept", "dismissed"),
+            ],
+            ..Default::default()
+        };
+        p.list.kind = 1;
+        p.list.query = "disk".into();
+        p.list.typing = true;
+        let mut v = View::new(HostInfo::default());
+        v.overlays.push(Overlay::Findings(p));
+        let s = render(&v, 140, 30);
+        assert!(s.contains("showing live") && s.contains("disk▏"), "{s}");
+        assert!(s.contains("Disk nearly full"), "{s}");
+        assert!(!s.contains("Bluetooth") && !s.contains("Old kernel"), "{s}");
+        assert!(s.contains("keep these words"), "{s}");
+    }
+
     fn busy_view() -> View {
         let mut v = View::new(HostInfo {
             hostname: "nexus".into(),

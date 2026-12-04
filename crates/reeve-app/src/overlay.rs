@@ -312,6 +312,15 @@ impl Overlay {
         if let Self::OrderForm(f) = self {
             return f.on_key(k);
         }
+        // A filter being typed takes every key, esc included (it ends the
+        // typing, not the panel).
+        if self.typing() {
+            return match self {
+                Self::Findings(f) => f.on_key(k),
+                Self::Receipts(r) => r.on_key(k),
+                _ => Action::None,
+            };
+        }
         if k.code == KeyCode::Esc {
             return Action::Close;
         }
@@ -333,6 +342,15 @@ impl Overlay {
             Self::OrderForm(f) => f.on_key(k),
             Self::Privacy(p) => p.on_key(k),
             Self::Help => Action::Close,
+        }
+    }
+
+    /// A filter is being typed: keys are text, not commands.
+    pub fn typing(&self) -> bool {
+        match self {
+            Self::Findings(f) => f.list.typing,
+            Self::Receipts(r) => r.list.typing,
+            _ => false,
         }
     }
 
@@ -468,6 +486,75 @@ impl Providers {
     }
 }
 
+// ── filtering a list ────────────────────────────────────────────────────────
+
+/// A list's filter: one of a few kinds, and words typed after `s`. The
+/// window has the same filters as buttons and a search box.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ListFilter {
+    /// Which kind is shown, an index into the panel's `FILTERS`.
+    pub kind: usize,
+    /// Words that must all appear (any case).
+    pub query: String,
+    /// The words are being typed.
+    pub typing: bool,
+}
+
+impl ListFilter {
+    /// Every word of the query is in `hay`.
+    pub fn matches(&self, hay: &str) -> bool {
+        let hay = hay.to_lowercase();
+        self.query
+            .split_whitespace()
+            .all(|w| hay.contains(&w.to_lowercase()))
+    }
+
+    /// A key while typing: `true` if it changed what's shown.
+    fn type_key(&mut self, k: KeyEvent) -> bool {
+        match k.code {
+            KeyCode::Esc => {
+                self.typing = false;
+                self.query.clear();
+                true
+            }
+            KeyCode::Enter | KeyCode::Up | KeyCode::Down => {
+                self.typing = false;
+                false
+            }
+            KeyCode::Backspace => self.query.pop().is_some(),
+            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                if self.query.chars().count() < 80 {
+                    self.query.push(c);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Move `sel` (an index into the whole list) by `by` rows among `shown`,
+/// the indices the filter lets through.
+fn step_in(shown: &[usize], sel: usize, by: isize) -> usize {
+    let Some(last) = shown.len().checked_sub(1) else {
+        return sel;
+    };
+    let at = shown
+        .iter()
+        .position(|&i| i == sel)
+        .map_or(0, |p| p.saturating_add_signed(by).min(last));
+    shown[at]
+}
+
+/// Keep `sel` on a row the filter shows: the first one if it's hidden.
+fn settle(shown: &[usize], sel: usize) -> usize {
+    if shown.contains(&sel) {
+        sel
+    } else {
+        shown.first().copied().unwrap_or(0)
+    }
+}
+
 // ── /receipts ───────────────────────────────────────────────────────────────
 
 /// Everything Reeve did (F4): the receipts, newest first.
@@ -481,7 +568,12 @@ pub struct ReceiptsPanel {
     pub sel: usize,
     /// The last verify or undo result.
     pub note: Option<Result<String, String>>,
+    /// What's shown: [`RECEIPT_FILTERS`] and words.
+    pub list: ListFilter,
 }
+
+/// The activity screen's filters, as both front ends name them.
+pub const RECEIPT_FILTERS: &[&str] = &["all", "changes", "undoable", "failed"];
 
 impl ReceiptsPanel {
     /// The panel over `items` (newest first).
@@ -495,22 +587,73 @@ impl ReceiptsPanel {
     pub fn load(&mut self, items: Vec<reeve_core::receipts::Receipt>) {
         self.undone = reeve_core::receipts::undone(&items);
         self.items = items;
+        // An undo can hide its receipt under "undoable": move to one shown.
+        self.sel = settle(
+            &self.shown(),
+            self.sel.min(self.items.len().saturating_sub(1)),
+        );
     }
 
-    /// The selected receipt.
+    /// The selected receipt, if the filter shows it.
     pub fn selected(&self) -> Option<&reeve_core::receipts::Receipt> {
-        self.items.get(self.sel)
+        self.items.get(self.sel).filter(|r| self.shows(r))
+    }
+
+    /// Reeve can undo it, and hasn't.
+    pub fn undoable(&self, r: &reeve_core::receipts::Receipt) -> bool {
+        r.undo.is_some() && !self.undone.contains(&r.seq)
+    }
+
+    /// The filter lets `r` through.
+    pub fn shows(&self, r: &reeve_core::receipts::Receipt) -> bool {
+        use reeve_core::receipts::Status;
+        let kind = match RECEIPT_FILTERS.get(self.list.kind).copied() {
+            Some("changes") => r.tier != reeve_core::policy::Tier::T0,
+            Some("undoable") => self.undoable(r),
+            Some("failed") => r.outcome.status != Status::Ok,
+            _ => true,
+        };
+        kind && self.list.matches(&format!(
+            "{} {} {} {}",
+            r.seq,
+            r.tool,
+            r.target(),
+            r.outcome.summary
+        ))
+    }
+
+    /// Indices of the receipts the filter shows.
+    pub fn shown(&self) -> Vec<usize> {
+        (0..self.items.len())
+            .filter(|&i| self.shows(&self.items[i]))
+            .collect()
+    }
+
+    /// Show everything again (to land on one receipt by number).
+    pub fn show_all(&mut self) {
+        self.list = ListFilter::default();
     }
 
     pub fn on_key(&mut self, k: KeyEvent) -> Action {
-        let n = self.items.len();
+        if self.list.typing {
+            if self.list.type_key(k) {
+                self.sel = settle(&self.shown(), self.sel);
+            }
+            return Action::None;
+        }
+        let shown = self.shown();
         match k.code {
-            KeyCode::Up => self.sel = self.sel.saturating_sub(1),
-            KeyCode::Down => self.sel = (self.sel + 1).min(n.saturating_sub(1)),
-            KeyCode::PageUp => self.sel = self.sel.saturating_sub(10),
-            KeyCode::PageDown => self.sel = (self.sel + 10).min(n.saturating_sub(1)),
-            KeyCode::Home => self.sel = 0,
-            KeyCode::End => self.sel = n.saturating_sub(1),
+            KeyCode::Up => self.sel = step_in(&shown, self.sel, -1),
+            KeyCode::Down => self.sel = step_in(&shown, self.sel, 1),
+            KeyCode::PageUp => self.sel = step_in(&shown, self.sel, -10),
+            KeyCode::PageDown => self.sel = step_in(&shown, self.sel, 10),
+            KeyCode::Home => self.sel = step_in(&shown, self.sel, isize::MIN / 2),
+            KeyCode::End => self.sel = step_in(&shown, self.sel, isize::MAX / 2),
+            KeyCode::Char('f') => {
+                self.list.kind = (self.list.kind + 1) % RECEIPT_FILTERS.len();
+                self.sel = settle(&self.shown(), self.sel);
+            }
+            KeyCode::Char('s') => self.list.typing = true,
             KeyCode::Char('u') => {
                 if let Some(r) = self.selected() {
                     if r.undo.is_some() && !self.undone.contains(&r.seq) {
@@ -541,12 +684,43 @@ pub struct FindingsPanel {
     pub sel: usize,
     /// Detail scroll.
     pub scroll: usize,
+    /// What's shown: [`FINDING_FILTERS`] and words.
+    pub list: ListFilter,
 }
 
+/// The findings screen's filters, as both front ends name them. `all` is
+/// first: the terminal opens on everything, live ones first.
+pub const FINDING_FILTERS: &[&str] = &["all", "live", "acknowledged", "dismissed", "resolved"];
+
 impl FindingsPanel {
-    /// The selected finding.
+    /// The selected finding, if the filter shows it.
     pub fn selected(&self) -> Option<&reeve_core::findings::Finding> {
-        self.items.get(self.sel)
+        self.items.get(self.sel).filter(|f| self.shows(f))
+    }
+
+    /// The filter lets `f` through.
+    pub fn shows(&self, f: &reeve_core::findings::Finding) -> bool {
+        use reeve_core::findings::FindingStatus as S;
+        let kind = match FINDING_FILTERS.get(self.list.kind).copied() {
+            Some("live") => f.is_live(),
+            Some("acknowledged") => f.status == S::Acknowledged,
+            Some("dismissed") => f.status == S::Dismissed,
+            Some("resolved") => f.status == S::Resolved,
+            _ => true,
+        };
+        kind && self.list.matches(&format!("{} {}", f.title, f.detail))
+    }
+
+    /// Indices of the findings the filter shows.
+    pub fn shown(&self) -> Vec<usize> {
+        (0..self.items.len())
+            .filter(|&i| self.shows(&self.items[i]))
+            .collect()
+    }
+
+    /// Show everything again (to land on one finding by id).
+    pub fn show_all(&mut self) {
+        self.list = ListFilter::default();
     }
 
     /// New list, same selection.
@@ -559,22 +733,43 @@ impl FindingsPanel {
             }
         }
         self.sel = self.sel.min(self.items.len().saturating_sub(1));
+        // Dismissing under "live" hides the finding: move to one shown.
+        self.sel = settle(&self.shown(), self.sel);
     }
 
     pub fn on_key(&mut self, k: KeyEvent) -> Action {
         use reeve_core::findings::FindingStatus as S;
-        let n = self.items.len();
+        if self.list.typing {
+            if self.list.type_key(k) {
+                self.sel = settle(&self.shown(), self.sel);
+                self.scroll = 0;
+            }
+            return Action::None;
+        }
+        // Up and down follow the screen's order: live ones, then the rest.
+        let mut shown = self.shown();
+        shown.sort_by_key(|&i| !self.items[i].is_live());
         match k.code {
             KeyCode::Up => {
-                self.sel = self.sel.saturating_sub(1);
+                self.sel = step_in(&shown, self.sel, -1);
                 self.scroll = 0;
             }
             KeyCode::Down => {
-                self.sel = (self.sel + 1).min(n.saturating_sub(1));
+                self.sel = step_in(&shown, self.sel, 1);
                 self.scroll = 0;
             }
             KeyCode::PageDown => self.scroll += 5,
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(5),
+            KeyCode::Char('f') => {
+                self.list.kind = (self.list.kind + 1) % FINDING_FILTERS.len();
+                self.sel = settle(&self.shown(), self.sel);
+                self.scroll = 0;
+                return Action::None;
+            }
+            KeyCode::Char('s') => {
+                self.list.typing = true;
+                return Action::None;
+            }
             _ => {}
         }
         let Some(f) = self.selected() else {
@@ -1387,6 +1582,116 @@ pub fn template_url(kind: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn findings_and_receipts_filter_as_the_window_does() {
+        use reeve_core::findings::{Finding, FindingStatus as S};
+        use reeve_core::policy::Tier;
+        use reeve_core::receipts::{Receipt, Status};
+        let key = |c| KeyEvent::from(c);
+        let finding = |id: &str, title: &str, status| {
+            let mut f: Finding = serde_json::from_value(serde_json::json!({
+                "id": id, "severity": "warning", "title": title,
+                "detail": "", "count": 1, "status": "open", "first_seen": "2026-12-01T00:00:00Z",
+                "last_seen": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap();
+            f.status = status;
+            f
+        };
+        let mut p = FindingsPanel {
+            items: vec![
+                finding("a", "Disk nearly full", S::Open),
+                finding("b", "Bluetooth keeps failing", S::Acknowledged),
+                finding("c", "Old kernel", S::Dismissed),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(p.shown(), vec![0, 1, 2], "everything to start with");
+        p.on_key(key(KeyCode::Char('f')));
+        assert_eq!(FINDING_FILTERS[p.list.kind], "live");
+        assert_eq!(p.shown(), vec![0, 1]);
+        p.on_key(key(KeyCode::Char('f')));
+        p.on_key(key(KeyCode::Char('f')));
+        assert_eq!(FINDING_FILTERS[p.list.kind], "dismissed");
+        assert_eq!(
+            p.selected().map(|f| f.id.as_str()),
+            Some("c"),
+            "lands on one shown"
+        );
+        // Words: `s`, then text; the panel's own keys are text meanwhile.
+        p.list.kind = 0;
+        p.on_key(key(KeyCode::Char('s')));
+        for c in "BLUE".chars() {
+            assert_eq!(p.on_key(key(KeyCode::Char(c))), Action::None);
+        }
+        assert_eq!(p.shown(), vec![1]);
+        assert_eq!(p.selected().map(|f| f.id.as_str()), Some("b"));
+        let mut o = Overlay::Findings(p.clone());
+        assert!(o.typing());
+        assert_eq!(
+            o.on_key(key(KeyCode::Esc)),
+            Action::None,
+            "esc ends the typing, not the panel"
+        );
+        assert!(!o.typing());
+        let Overlay::Findings(q) = o else {
+            unreachable!()
+        };
+        assert_eq!(q.shown(), vec![0, 1, 2], "and drops the words");
+        // Nothing shown: nothing selected, so no key acts on a hidden one.
+        p.list.query = "zzz".into();
+        assert!(p.selected().is_none());
+
+        let receipt = |seq: u64, tier, status, undo: bool| {
+            let mut r = Receipt::draft("s", "fs_write", serde_json::json!({}), tier);
+            r.seq = seq;
+            r.outcome.status = status;
+            r.undo = undo.then(|| reeve_core::undo::Undo::Pacman { changes: vec![] });
+            r
+        };
+        let mut r = ReceiptsPanel::new(vec![
+            receipt(3, Tier::T1, Status::Ok, true),
+            receipt(2, Tier::T0, Status::Ok, false),
+            receipt(1, Tier::T2, Status::Error, false),
+        ]);
+        let names: Vec<_> = (0..RECEIPT_FILTERS.len())
+            .map(|k| {
+                r.list.kind = k;
+                r.shown()
+            })
+            .collect();
+        assert_eq!(names, vec![vec![0, 1, 2], vec![0, 2], vec![0], vec![2]]);
+        r.list.kind = 1;
+        r.sel = 0;
+        r.on_key(key(KeyCode::Down));
+        assert_eq!(r.sel, 2, "down skips the hidden T0 read");
+
+        // Acting on the selected row can hide it (dismissed under "live"):
+        // the selection moves to one still shown, so keys keep working.
+        let mut p = FindingsPanel {
+            items: vec![
+                finding("a", "Disk nearly full", S::Open),
+                finding("b", "Bluetooth keeps failing", S::Open),
+            ],
+            ..Default::default()
+        };
+        p.list.kind = 1;
+        let mut after = p.items.clone();
+        after[0].status = S::Dismissed;
+        p.refresh(after);
+        assert_eq!(p.selected().map(|f| f.id.as_str()), Some("b"));
+        // The same for receipts: under "changes", the selected one turns
+        // out to be a read (T0) on reload, and the selection moves to the
+        // other change still shown.
+        r.list.kind = 1;
+        r.sel = 0;
+        assert_eq!(r.selected().map(|x| x.seq), Some(3));
+        let mut items = r.items.clone();
+        items[0].tier = Tier::T0;
+        r.load(items);
+        assert_eq!(r.selected().map(|x| x.seq), Some(1));
+    }
 
     #[test]
     fn a_failed_undo_leaves_its_target_undoable() {

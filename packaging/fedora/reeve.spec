@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.15.1
+Version:        0.16.0
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Fri Dec 04 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.0-1
+- The terminal and the window can do the same things: reeved, the drafter and privacy in the window's Settings; deny with a reason, and Findings and Activity filters, in the terminal; the update badge, typed commands and every model in the window's pickers.
+- The window no longer flashes the item under the mouse once a second, and clicks made during an update land.
+
 * Thu Dec 03 2026 Zypher Systems <zypher@zyphersystems.com> - 0.15.1-1
 - install.sh installs the window too wherever it can run (an x86_64 desktop), the terminal only elsewhere; --no-gui; --gui refuses a release without the window before downloading.
 

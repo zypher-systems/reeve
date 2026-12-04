@@ -150,7 +150,8 @@ function drawNeeds(s, a) {
   if (a.reboot) {
     items.push(el("div", { class: "card" },
       el("div", { class: "card-head" }, el("strong", {}, `Kernel ${a.reboot} is installed`), el("span", { class: "muted" }, "the machine still runs the old one")),
-      el("p", { class: "muted" }, "Reboot when it suits you; Reeve won't do it for you.")));
+      el("p", { class: "muted" }, "Reboot when it suits you; Reeve won't do it for you."),
+      el("div", { class: "row" }, button("Ask Reeve about it", "btn-secondary", () => prefill(`About rebooting into kernel ${a.reboot}: `)))));
   }
   // Plans open while they fit; a short window shows each fix with its
   // actions and a closed plan, so the whole queue stays in view.
@@ -312,6 +313,7 @@ function drawOrders(s, a) {
       button("Run now", "btn-secondary", () => act({ do: "order_run", id: o.id }), { title: "Ask reeved to run it within 10 seconds" }),
       button("Change it", "btn-ghost", () => act({ do: "order_form", id: o.id })),
       button("Ask Reeve to change it", "btn-ghost", () => prefill(`Change my standing order "${o.name}" (${o.id}) so that `)),
+      button("Ask about it", "btn-ghost", () => prefill(`About the standing order "${o.name}": `)),
       button("Edit the file", "btn-ghost", () => act({ do: "order_edit", id: o.id })),
       o.describe.some((l) => l.includes("sudoers")) ? button("Sudoers lines", "btn-ghost", () => act({ do: "order_sudoers", id: o.id }), { title: "The lines that let it run its sudo commands with nobody there to type a password" }) : null,
       el("span", { class: "fill" }),
@@ -491,6 +493,7 @@ function drawMemory(s, a) {
             n.status === "new" || n.status === "pending" ? button("Keep it", "btn-primary", () => act({ do: "memory_accept", layer: st.tab, id: n.id }), { title: "Put it in effect: Reeve uses it from now on" }) : null,
             button(n.status === "retired" ? "Restore" : "Retire", "btn-ghost", () => act({ do: "memory_retire", layer: st.tab, id: n.id })),
             button("Edit", "btn-ghost", () => act({ do: "memory_edit", layer: st.tab, id: n.id })),
+            button("Ask about it", "btn-ghost", () => prefill(`About the memory note "${n.title}": `)),
             el("span", { class: "fill" }),
             button("Delete", "btn-ghost-danger", async () => { if (await confirmBox(`Delete "${n.title}"?`, "Its file is removed for good.", "Delete", true)) act({ do: "memory_delete", layer: st.tab, id: n.id }); })))))
       : empty("Nothing here yet", st.tab === "facts" ? "Run a survey and Reeve learns how this machine is set up." : "Reeve adds notes as it learns; new ones wait for your yes.");
@@ -605,7 +608,11 @@ function drawSpend(s, a) {
     a.lines.length
       ? el("div", { class: "card" }, el("table", { class: "table" },
           el("thead", {}, el("tr", {}, el("th", {}, "Role"), el("th", {}, "Model"), el("th", { class: "num" }, "Calls"), el("th", { class: "num" }, "Cost"))),
-          el("tbody", {}, a.lines.map(([role, model, calls, cost]) => el("tr", {}, el("td", {}, role), el("td", { class: "mono" }, model), el("td", { class: "num" }, String(calls)), el("td", { class: "mono num" }, usd(cost)))))))
+          el("tbody", {}, a.lines.map(([role, model, calls, cost, session, now]) => el("tr", {
+            class: "pick",
+            title: now ? "This session: open the chat" : "An earlier session",
+            onclick: () => (now ? open("chat") : toast(`An earlier session: its report is in ~/.reeve/sessions/${session}/report.md`)),
+          }, el("td", {}, role), el("td", { class: "mono" }, model), el("td", { class: "num" }, String(calls)), el("td", { class: "mono num" }, usd(cost)))))))
       : empty("Nothing spent", "No model calls in this range."));
 }
 
@@ -625,20 +632,27 @@ function keyForm(c) {
     el("span", { class: "muted small" }, "Stored in ~/.reeve/keys, readable only by you."));
 }
 
-function modelPicker(m) {
+// `drafter`: the drafter's own picker (Settings → Observer).
+function modelPicker(m, drafter) {
   const st = ui.settings;
   const q = st.q.toLowerCase();
+  const choose = (model) => act({ do: drafter ? "choose_drafter_model" : "choose_model", connection: m.connection, model });
   const list = m.list.filter(([id, name]) => !q || id.toLowerCase().includes(q) || (name || "").toLowerCase().includes(q)).slice(0, 200);
   const price = (v) => (v === null || v === undefined ? "—" : "$" + (v < 1 ? v.toFixed(2) : v.toFixed(v < 10 ? 2 : 0)));
   return el("div", { class: "card picker" },
-    el("div", { class: "card-head" }, el("strong", {}, `Models on ${m.connection}`), m.current ? el("span", { class: "muted small" }, `now: ${m.current}`) : null, el("span", { class: "fill" }), button("Close", "btn-ghost btn-sm", () => act({ do: "close" }))),
-    el("div", { class: "row" }, filterBox("Search models, or type an id", st.q, (v) => { st.q = v; redraw(); }, "model-q"),
-      q && !m.list.some(([id]) => id.toLowerCase() === q) ? button(`Use "${st.q}"`, "btn-secondary", () => act({ do: "choose_model", connection: m.connection, model: st.q.trim() })) : null),
+    el("div", { class: "card-head" }, el("strong", {}, `${drafter ? "The drafter's model" : "Models"} on ${m.connection}`), m.current ? el("span", { class: "muted small" }, `now: ${m.current}`) : null, el("span", { class: "fill" }), button("Close", "btn-ghost btn-sm", () => act({ do: "close" }))),
+    el("div", { class: "row" }, filterBox("Search models, or type an id", st.q, (v) => { st.q = v; redraw(); }, drafter ? "drafter-model-q" : "model-q"),
+      q && !m.list.some(([id]) => id.toLowerCase() === q) ? button(`Use "${st.q}"`, "btn-secondary", () => choose(st.q.trim())) : null,
+      m.hidden || m.show_all
+        ? el("label", { class: "check-row", title: "Models that can't call tools or chat, which Reeve can't drive" },
+            (() => { const c = el("input", { type: "checkbox" }); c.checked = m.show_all; c.addEventListener("change", () => act({ do: "models_show_all", on: c.checked })); return c; })(),
+            m.show_all ? "Showing every model" : `Show ${m.hidden} more Reeve can't drive`)
+        : null),
     m.loading ? el("div", { class: "working" }, el("span", { class: "spinner" }), el("span", {}, "Asking for the list…")) : null,
     m.error ? el("div", { class: "area-note err" }, m.error) : null,
     el("div", { class: "picker-list" }, el("table", { class: "table" },
       el("thead", {}, el("tr", {}, el("th", {}, "Model"), el("th", {}, "In $/M"), el("th", {}, "Out $/M"), el("th", {}, "Context"))),
-      el("tbody", {}, list.map(([id, name, inp, out, ctx]) => el("tr", { class: "pick" + (id === m.current ? " current" : ""), onclick: () => act({ do: "choose_model", connection: m.connection, model: id }), title: "Use this model" },
+      el("tbody", {}, list.map(([id, name, inp, out, ctx]) => el("tr", { class: "pick" + (id === m.current ? " current" : ""), onclick: () => choose(id), title: "Use this model" },
         el("td", {}, el("div", { class: "mono" }, id), name && name !== id ? el("div", { class: "muted small" }, name) : null),
         el("td", { class: "mono" }, price(inp)), el("td", { class: "mono" }, price(out)), el("td", { class: "mono" }, ctx ? Math.round(ctx / 1000) + "k" : "—")))))));
 }
@@ -656,6 +670,113 @@ function addForm(kinds) {
       act({ do: "add_connection", name: name.value, kind: kind.value, base_url: url.value, model: model.value });
       name.value = ""; url.value = ""; model.value = "";
     }), el("span", { class: "muted small" }, "Then set its key and pick a model.")));
+}
+
+// reeved and the drafter: the TUI's /observer.
+function observerSection(s, o, picker) {
+  const d = o.drafter;
+  const save = (patch) => act({ do: "save_drafter", drafter: Object.assign({}, d, patch) });
+  const installed = o.service && o.service !== "not installed";
+  const num = (key, value, step, label) => {
+    // Kept across redraws while typing, under the saved value: once a save
+    // comes back, the field shows what was saved (rounded, or unchanged if
+    // refused), not what was typed.
+    const i = el("input", { type: "number", class: "field-input", min: "0", step, value: String(value), "data-keep": `drafter-${key}-${value}`, "aria-label": label });
+    i.addEventListener("change", () => {
+      const v = Number(i.value);
+      i.value = String(value);
+      if (Number.isFinite(v) && v >= 0) save({ [key]: key === "max_drafts_per_day" ? Math.round(v) : v });
+    });
+    return i;
+  };
+  const conn = el("select", { class: "field-input", "aria-label": "The drafter's connection" },
+    el("option", { value: "" }, "the main connection"),
+    o.connections.map((c) => el("option", { value: c }, c)));
+  conn.value = d.connection || "";
+  conn.addEventListener("change", () => save({ connection: conn.value || null, model: null }));
+  const sev = el("select", { class: "field-input", "aria-label": "The least severe finding worth a draft" },
+    [["info", "info and above"], ["warning", "warnings and above"], ["critical", "critical only"]].map(([v, t]) => el("option", { value: v }, t)));
+  sev.value = d.min_severity;
+  sev.addEventListener("change", () => save({ min_severity: sev.value }));
+  return el("div", { class: "stack" },
+    el("div", { class: "card" },
+      el("div", { class: "card-head" },
+        el("strong", {}, "reeved"),
+        el("span", { class: "pill " + (s.observer_alive ? "pill-undo" : "pill-warn") }, s.observer_alive ? "running" : "not running"),
+        el("span", { class: "muted small" }, `service: ${o.service}`)),
+      el("p", { class: "muted" }, "Watches this machine with rules only: no model, no cost. It never changes anything."),
+      el("div", { class: "kv kv-wide" },
+        el("span", {}, "Started"), el("span", {}, o.started || "—"),
+        el("span", {}, "Last check-in"), el("span", {}, o.beat || "never"),
+        o.journal !== null ? el("span", {}, "Journal") : null,
+        o.journal !== null ? el("span", { class: o.journal ? null : "warn" }, o.journal ? "readable" : "not readable: join the systemd-journal group") : null,
+        ...o.busy.flatMap((b) => [el("span", {}, "Now"), el("span", {}, b)]),
+        o.last_error ? el("span", {}, "Last note") : null, o.last_error ? el("span", { class: "warn" }, o.last_error) : null),
+      el("div", { class: "row" },
+        !s.observer_alive ? button(installed ? "Start reeved" : "Install and start reeved", "btn-primary", () => act({ do: "install_daemon" })) : null,
+        el("span", { class: "fill" }),
+        installed ? button("Stop and remove reeved", "btn-ghost-danger", async () => {
+          if (await confirmBox("Stop and remove reeved?", "Its service is stopped and removed. Nothing watches this machine until you start it again; findings, receipts and memory are kept.", "Stop and remove", true)) act({ do: "uninstall_daemon" });
+        }) : null)),
+    el("div", { class: "card" + (d.enabled ? "" : " card-off") },
+      el("div", { class: "card-head" },
+        toggle(d.enabled, (on) => save({ enabled: on }), d.enabled ? "The drafter is on: click to turn it off" : "The drafter is off: click to turn it on"),
+        el("strong", {}, "The drafter"),
+        el("span", { class: "muted small" }, `$${o.spent_today.toFixed(2)} spent today · ${o.drafts_today} draft${o.drafts_today === 1 ? "" : "s"} today`)),
+      el("p", { class: "muted" }, "Drafts a proposed fix for each finding while you're away. It only reads, and has its own budget; you approve every change when you use a fix."),
+      el("div", { class: "form-grid" },
+        el("label", {}, "Connection", conn),
+        el("label", {}, "Model", el("div", { class: "row" },
+          el("span", { class: "mono grow" }, d.model || `the main model (${o.main_model})`),
+          button("Choose…", "btn-secondary btn-sm", () => { ui.settings.q = ""; act({ do: "drafter_model", connection: d.connection || "" }); }))),
+        el("label", {}, "Daily budget, $", num("daily_usd", d.daily_usd, "0.05", "Daily budget in dollars")),
+        el("label", {}, "Most per draft, $", num("per_draft_usd", d.per_draft_usd, "0.01", "Most per draft in dollars")),
+        el("label", {}, "Drafts a day, at most", num("max_drafts_per_day", d.max_drafts_per_day, "1", "Drafts a day, at most")),
+        el("label", {}, "Draft for", sev)),
+      el("div", { class: "muted small" }, "Its spend counts toward your day and month caps too; whichever is hit first stops it. A model with no known price won't run while any budget is set."),
+      noteLine(o.note)),
+    picker ? modelPicker(picker, true) : null);
+}
+
+// Masking and OpenRouter routing: the TUI's /privacy.
+function privacySection(p) {
+  const save = (patch) => act(Object.assign({ do: "save_privacy", level: p.level, background: p.background, no_training: p.no_training, zdr: p.zdr }, patch));
+  const LEVELS = [["off", "Off"], ["standard", "Standard"], ["strict", "Strict"]];
+  return el("div", { class: "stack" },
+    el("div", { class: "card" },
+      el("p", { class: "muted" }, "Before anything leaves this machine, Reeve swaps these for placeholders, and puts the real values back here."),
+      p.local ? el("div", { class: "good small" }, "The connection in use is local: nothing leaves the machine, so nothing is masked.") : null,
+      el("div", { class: "kv kv-wide kv-controls" },
+        el("span", {}, "In the chat"), el("div", { class: "row" }, segmented(LEVELS, p.level, (v) => save({ level: v })), el("span", { class: "muted small" }, "standard: secrets, emails, public IPs, user and host names")),
+        el("span", {}, "In the background"), el("div", { class: "row" }, segmented(LEVELS, p.background, (v) => save({ background: v })), el("span", { class: "muted small" }, "the drafter and standing orders; strict adds private IPs, MACs and UUIDs"))),
+      p.terms.length ? el("div", { class: "muted small" }, "Your own words, masked everywhere: " + p.terms.join(", ")) : null,
+      el("div", { class: "muted small" }, "Pattern matching, not a guarantee. Add your own words to mask in ~/.reeve/config.toml under [privacy] terms.")),
+    el("div", { class: "card" },
+      el("div", { class: "card-head" }, el("strong", {}, "OpenRouter routing"), p.openrouter ? null : el("span", { class: "muted small" }, "not the connection in use")),
+      el("div", { class: "check" }, toggle(p.no_training, (on) => save({ no_training: on }), "No training on prompts"), el("span", {}, el("strong", {}, "No training on prompts"), el("br"), el("span", { class: "muted small" }, "Only providers that don't store or train on them"))),
+      el("div", { class: "check" }, toggle(p.zdr, (on) => save({ zdr: on }), "Zero data retention"), el("span", {}, el("strong", {}, "Zero data retention"), el("br"), el("span", { class: "muted small" }, "Only zero-data-retention endpoints (fewer models)")))),
+    el("div", { class: "card" },
+      el("div", { class: "card-head" }, el("strong", {}, "Masked this session"), el("span", { class: "badge" }, String(p.masked.length))),
+      p.masked.length
+        ? el("div", { class: "picker-list" }, el("table", { class: "table" },
+            el("thead", {}, el("tr", {}, el("th", {}, "Placeholder"), el("th", {}, "What it is"), el("th", {}, "Value"))),
+            el("tbody", {}, p.masked.slice(0, 300).map(([ph, kind, preview]) => el("tr", {}, el("td", { class: "mono" }, ph), el("td", { class: "muted" }, kind), el("td", { class: "mono" }, preview))))))
+        : el("div", { class: "muted small" }, "Nothing yet: the list fills as values turn up in what Reeve sends."),
+      noteLine(p.note)));
+}
+
+// Bring a section into view when it was asked for (search, /observer).
+let settingsFocus = "connections";
+// Connections is the top of the page: there, the section buttons show too.
+function showSection(id) {
+  if (id === "connections") { $("content").scrollTo({ top: 0, behavior: "smooth" }); return; }
+  const h = document.getElementById("sec-" + id);
+  if (h) h.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+function focusSection(focus) {
+  if (focus === settingsFocus) return;
+  settingsFocus = focus;
+  requestAnimationFrame(() => showSection(focus));
 }
 
 function drawSettings(s, a) {
@@ -680,13 +801,22 @@ function drawSettings(s, a) {
       c.key ? button("Check key", "btn-ghost", () => act({ do: "verify", connection: c.name })) : null,
       el("span", { class: "fill" }),
       c.key && c.key.includes("keys/") ? button("Forget key", "btn-ghost-danger", async () => { if (await confirmBox(`Forget the key for ${c.name}?`, "Its file in ~/.reeve/keys is deleted.", "Forget", true)) act({ do: "forget_key", connection: c.name }); }) : null)));
+  focusSection(a.focus);
+  const jump = (id) => () => showSection(id);
   return el("div", { class: "area" },
-    head("Settings", "Model connections, approvals and what Reeve may spend."),
-    el("h3", { class: "section" }, "Connections"),
+    head("Settings", "Model connections, reeved and the drafter, privacy, approvals and what Reeve may spend.",
+      el("div", { class: "seg", role: "navigation", "aria-label": "Settings sections" },
+        [["connections", "Connections"], ["observer", "Observer"], ["privacy", "Privacy"], ["approvals", "Approvals"]].map(([id, text]) =>
+          el("button", { type: "button", class: "seg-btn", onclick: jump(id) }, text)))),
+    el("h3", { class: "section", id: "sec-connections" }, "Connections"),
     a.models ? modelPicker(a.models) : null,
     el("div", { class: "stack" }, conns),
     addForm(a.kinds),
-    el("h3", { class: "section" }, "Approvals"),
+    a.observer ? el("h3", { class: "section", id: "sec-observer" }, "Observer: reeved and the drafter") : null,
+    a.observer ? observerSection(s, a.observer, a.drafter_models) : null,
+    a.privacy ? el("h3", { class: "section", id: "sec-privacy" }, "Privacy") : null,
+    a.privacy ? privacySection(a.privacy) : null,
+    el("h3", { class: "section", id: "sec-approvals" }, "Approvals"),
     el("div", { class: "card" },
       el("div", { class: "card-head" }, toggle(a.yolo, () => act({ do: "yolo" }), "YOLO"), el("strong", {}, "YOLO: approve without asking"), el("span", { class: "fill" }), a.yolo ? el("span", { class: "pill pill-warn" }, "on") : null),
       el("p", { class: "muted" }, "For this session only. T0–T2 steps run without asking; the safeguard floor (T3) still asks, every step still gets a receipt, and snapshots are still taken."),
@@ -719,6 +849,7 @@ function currentContext(s) {
 function drawArea(s) {
   const a = s.area;
   if (!a) return null;
+  if (a.kind !== "settings") settingsFocus = "connections";
   switch (a.kind) {
     case "needs": return drawNeeds(s, a);
     case "activity": return drawActivity(s, a);

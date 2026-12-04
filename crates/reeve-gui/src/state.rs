@@ -51,6 +51,8 @@ pub struct State {
     pub area: Option<crate::area::Area>,
     /// The owner's skills: (id, what it does).
     pub skills: Vec<(String, String)>,
+    /// The TUI's update badge: `↑ 0.17.0`, `restart for 0.17.0`.
+    pub update: Option<String>,
 }
 
 /// How much of the conversation the window is sent.
@@ -359,6 +361,10 @@ pub fn of(v: &View) -> State {
         board: board(v),
         area: crate::area::of(v),
         skills: v.skills.clone(),
+        update: v.update.map(|b| match b {
+            reeve_core::update::Badge::Available(ver) => format!("↑ {ver}"),
+            reeve_core::update::Badge::Restart(ver) => format!("restart for {ver}"),
+        }),
     }
 }
 

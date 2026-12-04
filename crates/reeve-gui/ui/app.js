@@ -13,7 +13,7 @@ function el(tag, attrs, ...kids) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "class") n.className = v;
-    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k.startsWith("on")) on(n, k.slice(2), v);
     else n.setAttribute(k, v === true ? "" : v);
   }
   for (const k of kids.flat()) {
@@ -21,6 +21,46 @@ function el(tag, attrs, ...kids) {
     n.append(k instanceof Node ? k : document.createTextNode(String(k)));
   }
   return n;
+}
+
+// A handler set through `el` is kept on the node and called through one
+// listener, so `morph` can hand an old node the new page's handler.
+function on(n, type, fn) {
+  if (!n._on) n._on = {};
+  if (!(type in n._on)) n.addEventListener(type, (ev) => { const f = n._on[type]; if (f) f(ev); });
+  n._on[type] = fn;
+}
+
+// Make the page already shown look like a freshly built one, changing only
+// what differs. The node under the mouse stays the same node, so it keeps
+// its hover colour and a click that straddles an update still lands. Only
+// for pages built entirely with `el`/`svg`: a listener added any other way
+// is lost.
+function morph(from, to) {
+  if (from.nodeType !== to.nodeType || from.nodeName !== to.nodeName || (from.nodeType !== Node.ELEMENT_NODE && from.nodeType !== Node.TEXT_NODE)) {
+    from.replaceWith(to);
+    return;
+  }
+  if (from.nodeType === Node.TEXT_NODE) {
+    if (from.data !== to.data) from.data = to.data;
+    return;
+  }
+  for (const a of [...from.attributes]) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
+  for (const a of to.attributes) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+  if (from._on) for (const t of Object.keys(from._on)) if (!(to._on && t in to._on)) from._on[t] = null;
+  if (to._on) for (const [t, f] of Object.entries(to._on)) on(from, t, f);
+  morphKids(from, [...to.childNodes]);
+}
+
+function morphKids(parent, kids) {
+  const had = [...parent.childNodes];
+  kids.forEach((k, i) => (had[i] ? morph(had[i], k) : parent.append(k)));
+  for (let i = kids.length; i < had.length; i++) had[i].remove();
+}
+
+// Set text only when it changed.
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -164,12 +204,13 @@ function toast(text) {
 
 // ── the frame: sidebar, title bar, banner ─────────────────────────────────
 
+// The sidebar, crumbs and spend chip are drawn on every update (each
+// second while the CPU moves), so they're patched in place, not rebuilt.
 function drawNav(s) {
-  const nav = $("nav");
-  nav.replaceChildren();
+  const kids = [];
   s.nav.forEach((item, i) => {
-    if (i === 2) nav.append(el("div", { class: "nav-sep", role: "separator" }));
-    nav.append(
+    if (i === 2) kids.push(el("div", { class: "nav-sep", role: "separator" }));
+    kids.push(
       el(
         "button",
         {
@@ -184,37 +225,37 @@ function drawNav(s) {
       ),
     );
   });
+  morphKids($("nav"), kids);
 }
 
 const label = (s, id) => (id === "settings" ? "Settings" : (s.nav.find((n) => n.id === id) || { label: id }).label);
 
 function drawCrumbs(s) {
-  const c = $("crumbs");
-  c.replaceChildren();
-  if (s.open === "board") {
-    c.append(el("span", { class: "here" }, "Board"));
-  } else {
-    c.append(
+  morphKids($("crumbs"), s.open === "board"
+    ? [el("span", { class: "here" }, "Board")]
+    : [
       el("button", { type: "button", title: "Back to the board", onclick: () => open("board") }, "Board"),
       el("span", { class: "sep", "aria-hidden": "true" }, "/"),
       el("span", { class: "here" }, label(s, s.open)),
-    );
-  }
+    ]);
 }
 
 function drawFrame(s) {
-  $("host-name").textContent = s.host.name || "this machine";
+  setText($("host-name"), s.host.name || "this machine");
   $("conn-dot").className = "dot " + (s.ready ? "dot-good" : "dot-warn");
-  $("conn-text").textContent = s.ready ? `${s.connection} · ${s.model}` : "no model connected";
-  $("observer").textContent = s.observer_alive ? "reeved is watching" : "reeved isn't running";
+  setText($("conn-text"), s.ready ? `${s.connection} · ${s.model}` : "no model connected");
+  setText($("observer"), s.observer_alive ? "reeved is watching" : "reeved isn't running");
   // Narrow windows drop the "today" half (CSS); the tooltip keeps both.
-  $("spend-chip").replaceChildren(
+  morphKids($("spend-chip"), [
     el("span", { class: "chip-today" }, `${usd(s.spend.today_usd)} today · `),
-    el("span", {}, `${usd(s.spend.month_usd)} month`));
+    el("span", {}, `${usd(s.spend.month_usd)} month`)]);
   $("spend-chip").title = `Spent ${usd(s.spend.today_usd)} today and ${usd(s.spend.month_usd)} this month: open Spend`;
   $("yolo-pill").hidden = !s.yolo;
+  // The TUI's update badge; a click says what to do (its /update).
+  $("update-chip").hidden = !s.update;
+  setText($("update-chip"), s.update || "");
   $("settings-btn").setAttribute("aria-current", s.open === "settings" ? "page" : "false");
-  $("composer-model").textContent = s.ready ? s.model : "";
+  setText($("composer-model"), s.ready ? s.model : "");
   $("composer-model").hidden = !s.ready;
   drawAbout();
 
@@ -235,11 +276,11 @@ function drawComposer(s) {
   $("stop").hidden = !s.busy;
   $("send").disabled = s.busy || !s.ready;
   const idle = s.ready && !s.busy;
-  $("composer-hint").textContent = !s.ready
+  setText($("composer-hint"), !s.ready
     ? "Connect a model in Settings to send"
     : s.busy
       ? (s.approval ? "Waiting for your answer above" : "Reeve is working… Stop ends this turn")
-      : "Enter sends · Shift+Enter for a new line";
+      : "Enter sends · Shift+Enter for a new line");
   // The keys hint is the first thing a narrow window lets go of.
   $("composer-hint").classList.toggle("hint-keys", idle);
 }
@@ -248,6 +289,14 @@ function sendInput() {
   const box = $("input");
   const text = box.value;
   if (!text.trim()) return;
+  // One word after a slash may be a command (`/observer`), which works
+  // without a model and mid-turn, as in the TUI; Reeve says if it isn't.
+  if (/^\/\S+$/.test(text.trim())) {
+    box.value = "";
+    autosize();
+    call("send", { text: text.trim() });
+    return;
+  }
   if (!state || !state.ready) { toast("Reeve isn't connected to a model yet."); return; }
   if (state.busy) { toast("Reeve is still working on the last message."); return; }
   // On an area with something picked, the message is about it, as the
@@ -269,7 +318,7 @@ function aboutNow() {
 function drawAbout() {
   const c = aboutNow();
   $("about-chip").hidden = !c;
-  $("about-text").textContent = c ? "About " + c : "";
+  setText($("about-text"), c ? "About " + c : "");
 }
 
 function autosize() {
@@ -674,8 +723,16 @@ function draw(s, force) {
     : s.open + JSON.stringify([s.area, s.observer_alive, s.ready, s.busy, !!s.approval, s.spend]);
   if (key === boardKey && !force) return;
   boardKey = key;
-  const page = s.open === "board" ? drawBoard(s) : (drawArea(s) || drawSoon(s));
-  replaceKeeping(content, page);
+  if (s.open === "board") {
+    // The board is patched in place: rebuilding it every second made the
+    // tile under the mouse flash and could swallow a click.
+    const page = drawBoard(s);
+    const shown = content.firstElementChild;
+    if (content.childNodes.length === 1 && shown && shown.classList.contains("board")) morph(shown, page);
+    else content.replaceChildren(page);
+    return;
+  }
+  replaceKeeping(content, drawArea(s) || drawSoon(s));
 }
 
 // Swap the page, keeping what was typed into fields marked `data-keep`
@@ -739,6 +796,7 @@ function wire() {
   });
   document.addEventListener("click", () => { $("plus-menu").hidden = true; });
   $("spend-chip").addEventListener("click", () => open("spend"));
+  $("update-chip").addEventListener("click", () => call("act", { action: { do: "update_note" } }));
   $("settings-btn").addEventListener("click", () => open("settings"));
   $("help-btn").addEventListener("click", () => { $("keys-modal").hidden = false; });
   $("keys-close").addEventListener("click", () => { $("keys-modal").hidden = true; });
@@ -776,9 +834,11 @@ function wire() {
   $("win-max").addEventListener("click", () => win.toggleMaximize());
   $("win-close").addEventListener("click", () => win.close());
   $("blocked-close").addEventListener("click", () => win.close());
-  // Double-clicking the title bar maximises, as window managers do.
+  // Double-clicking the title bar maximises, as window managers do. Tauri
+  // already does it on the drag regions themselves; toggling there too
+  // undid it, so only the bits between them (the crumbs' text) come here.
   document.querySelector(".titlebar").addEventListener("dblclick", (ev) => {
-    if (ev.target.closest("button")) return;
+    if (ev.target.closest("button, input, .search, [data-tauri-drag-region]")) return;
     win.toggleMaximize();
   });
 
@@ -799,6 +859,8 @@ function wire() {
 document.addEventListener("DOMContentLoaded", () => {
   wire();
   tauri.event.listen("notice", (e) => toast(String(e.payload)));
+  // The TUI's /help, from search or typed: the shortcuts sheet.
+  tauri.event.listen("help", () => { $("keys-modal").hidden = false; });
   // A file to edit, where the TUI would open $EDITOR.
   tauri.event.listen("edit", (e) => {
     $("edit-title").textContent = "Edit " + e.payload.title;

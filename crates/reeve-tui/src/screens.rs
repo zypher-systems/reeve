@@ -189,21 +189,50 @@ fn finding_row(x: &Finding, on: bool, w: usize, t: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
+/// The filter over a list, when one is set or being typed: `live · “disk”`.
+fn filter_line(
+    l: &crate::overlay::ListFilter,
+    names: &[&str],
+    shown: usize,
+    t: &Theme,
+) -> Option<Line<'static>> {
+    if l.kind == 0 && l.query.is_empty() && !l.typing {
+        return None;
+    }
+    let mut spans = vec![label("showing ", t)];
+    spans.push(Span::styled(
+        names.get(l.kind).copied().unwrap_or("all").to_string(),
+        Style::default().fg(t.brass),
+    ));
+    if l.typing || !l.query.is_empty() {
+        spans.push(Span::styled("  matching ", t.ghost()));
+        spans.push(Span::styled(
+            format!(" {}{} ", l.query, if l.typing { "▏" } else { "" }),
+            Style::default().fg(t.fg).bg(t.input),
+        ));
+    }
+    spans.push(Span::styled(format!("  {shown}"), t.ghost()));
+    Some(Line::from(spans))
+}
+
 fn findings(f: &mut Frame, area: Rect, p: &FindingsPanel, t: &Theme) {
     let [body, foot] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
     let (list, detail) = list_detail(f, body, 40, t);
     let w = list.width as usize;
     let mut lines = Vec::new();
-    let live: Vec<(usize, &Finding)> = p
-        .items
+    let shown = p.shown();
+    if let Some(l) = filter_line(&p.list, crate::overlay::FINDING_FILTERS, shown.len(), t) {
+        lines.push(l);
+        lines.push(Line::raw(""));
+    }
+    let live: Vec<(usize, &Finding)> = shown
         .iter()
-        .enumerate()
+        .map(|&i| (i, &p.items[i]))
         .filter(|(_, x)| x.is_live())
         .collect();
-    let rest: Vec<(usize, &Finding)> = p
-        .items
+    let rest: Vec<(usize, &Finding)> = shown
         .iter()
-        .enumerate()
+        .map(|&i| (i, &p.items[i]))
         .filter(|(_, x)| !x.is_live())
         .collect();
     lines.push(Line::from(vec![
@@ -213,6 +242,11 @@ fn findings(f: &mut Frame, area: Rect, p: &FindingsPanel, t: &Theme) {
     if p.items.is_empty() {
         lines.push(Line::from(Span::styled(
             "Nothing found. reeved reports here; /observer starts it.",
+            Style::default().fg(t.dim),
+        )));
+    } else if shown.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "Nothing matches. f changes the filter.",
             Style::default().fg(t.dim),
         )));
     }
@@ -323,17 +357,24 @@ fn findings(f: &mut Frame, area: Rect, p: &FindingsPanel, t: &Theme) {
     }
     let out: Vec<Line> = out.into_iter().skip(p.scroll).collect();
     f.render_widget(Paragraph::new(out), detail);
-    let mut k = vec![("⏎", "ask about it")];
-    if p.selected().is_some_and(|x| x.proposal.is_some()) {
-        k.insert(0, ("p", "run the fix"));
-    }
-    k.extend([
-        ("a", "acknowledge"),
-        ("x", "dismiss"),
-        ("o", "reopen"),
-        ("pgup/pgdn", "detail"),
-        ("?", "ask about it, in words"),
-    ]);
+    let k = if p.list.typing {
+        vec![("⏎", "keep these words"), ("esc", "clear them")]
+    } else {
+        let mut k = vec![("⏎", "ask about it")];
+        if p.selected().is_some_and(|x| x.proposal.is_some()) {
+            k.insert(0, ("p", "run the fix"));
+        }
+        k.extend([
+            ("a", "acknowledge"),
+            ("x", "dismiss"),
+            ("o", "reopen"),
+            ("f", "filter"),
+            ("s", "search"),
+            ("pgup/pgdn", "detail"),
+            ("?", "ask about it, in words"),
+        ]);
+        k
+    };
     f.render_widget(Paragraph::new(keys(&k, t)), foot);
 }
 
@@ -579,19 +620,28 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
         ),
         t.ghost(),
     ))];
+    let shown = p.shown();
+    if let Some(l) = filter_line(&p.list, crate::overlay::RECEIPT_FILTERS, shown.len(), t) {
+        lines.insert(0, l);
+    }
     if p.items.is_empty() {
         lines.push(Line::from(Span::styled(
             "No receipts yet: Reeve hasn't done anything.",
             t.muted(),
         )));
+    } else if shown.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "Nothing matches. f changes the filter.",
+            t.muted(),
+        )));
     }
-    let h = list.height as usize;
-    let start = p.sel.saturating_sub(h.saturating_sub(3));
+    let h = list.height.saturating_sub(lines.len() as u16 - 1) as usize;
+    let at = shown.iter().position(|&i| i == p.sel).unwrap_or(0);
+    let start = at.saturating_sub(h.saturating_sub(3));
     let what_w = w.saturating_sub(6 + 7 + 5 + 15 + 3);
-    for (i, rc) in p
-        .items
+    for (i, rc) in shown
         .iter()
-        .enumerate()
+        .map(|&i| (i, &p.items[i]))
         .skip(start)
         .take(h.saturating_sub(1))
     {
@@ -763,12 +813,18 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
     let _ = v;
     f.render_widget(Paragraph::new(out), detail);
     let mut foot_line = keys(
-        &[
-            ("↑↓", "move"),
-            ("u", "undo"),
-            ("v", "verify the chain"),
-            ("?", "ask about it"),
-        ],
+        if p.list.typing {
+            &[("⏎", "keep these words"), ("esc", "clear them")]
+        } else {
+            &[
+                ("↑↓", "move"),
+                ("u", "undo"),
+                ("v", "verify the chain"),
+                ("f", "filter"),
+                ("s", "search"),
+                ("?", "ask about it"),
+            ]
+        },
         t,
     );
     match &p.note {

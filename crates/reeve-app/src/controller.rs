@@ -184,6 +184,7 @@ impl App {
                 view.approval = Some(Pending {
                     req: *req,
                     typed: String::new(),
+                    reason: None,
                     id: crate::view::next_approval_id(),
                 });
                 view.composing = false;
@@ -335,7 +336,15 @@ impl App {
                 return;
             }
             let floating = view.overlays.iter().any(|o| o.tile().is_none());
-            if !floating {
+            // A filter or a reason being typed gets the keys, digits and
+            // Tab included.
+            let typing = view.overlays.last().is_some_and(Overlay::typing)
+                || view.approval.as_ref().is_some_and(|p| p.reason.is_some());
+            // With an approval in front of you, Tab is "say why not".
+            let asking_here = view.approval.is_some()
+                && (view.screen() == Screen::Chat
+                    || matches!(view.overlays.last(), Some(Overlay::Needs(p)) if p.on_approval()));
+            if !floating && !typing {
                 // F1–F8 open a tile from anywhere; Tab and Shift+Tab walk
                 // the board and each tile (unless the slash palette wants
                 // Tab to complete).
@@ -348,7 +357,7 @@ impl App {
                         }
                         return;
                     }
-                    KeyCode::Tab if !completing && !view.composing => {
+                    KeyCode::Tab if !completing && !view.composing && !asking_here => {
                         let next = view.screen().next();
                         self.go(view, next);
                         return;
@@ -406,12 +415,18 @@ impl App {
         // On F1, the approval's own row answers it.
         let on_approval =
             matches!(view.overlays.last(), Some(Overlay::Needs(p)) if p.on_approval());
+        let saying_why = view.approval.as_ref().is_some_and(|p| p.reason.is_some());
         if on_approval
             && view.approval.is_some()
-            && !matches!(
-                k.code,
-                KeyCode::Esc | KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
-            )
+            && (saying_why
+                || !matches!(
+                    k.code,
+                    KeyCode::Esc
+                        | KeyCode::Up
+                        | KeyCode::Down
+                        | KeyCode::PageUp
+                        | KeyCode::PageDown
+                ))
         {
             self.approval_key(view, k);
             if view.approval.is_none() {
@@ -665,6 +680,7 @@ impl App {
                 self.open_tile(view, tile);
                 match view.overlays.first_mut() {
                     Some(Overlay::Findings(p)) => {
+                        p.show_all();
                         if let Some(i) = p.items.iter().position(|f| f.id == id) {
                             p.sel = i;
                         }
@@ -701,6 +717,7 @@ impl App {
             Action::ShowReceipt(seq) => {
                 self.open_tile(view, Tile::Activity);
                 if let Some(Overlay::Receipts(p)) = view.overlays.last_mut() {
+                    p.show_all();
                     if let Some(i) = p.items.iter().position(|r| r.seq == seq) {
                         p.sel = i;
                     }
@@ -1116,7 +1133,12 @@ impl App {
                 // The agent picks it up for its next request; the masked
                 // table is kept, so earlier placeholders still restore.
                 self.connect(view);
-                if let Some(Overlay::Privacy(panel)) = view.overlays.last_mut() {
+                if let Some(Overlay::Privacy(panel)) = view
+                    .overlays
+                    .iter_mut()
+                    .rev()
+                    .find(|o| matches!(o, Overlay::Privacy(_)))
+                {
                     panel.cfg = self.cfg.privacy.clone();
                     panel.note = Some(Ok("saved; applies from the next request".into()));
                 }
@@ -2020,8 +2042,19 @@ impl App {
             .find(|o| matches!(o, Overlay::Receipts(_)))
         {
             p.load(book.recent(500));
-            // Stay on the receipt acted on: a second `u` must not undo the undo.
-            p.sel = p.items.iter().position(|r| r.seq == seq).unwrap_or(0);
+            // Stay on the receipt acted on: a second `u` must not undo the
+            // undo. If the filter now hides it ("undoable"), go to the first
+            // one shown that isn't the undo; with none, stay where no key acts.
+            let at = p.items.iter().position(|r| r.seq == seq).unwrap_or(0);
+            let shown = p.shown();
+            p.sel = if shown.contains(&at) {
+                at
+            } else {
+                shown
+                    .into_iter()
+                    .find(|&i| p.items[i].undoes != Some(seq))
+                    .unwrap_or(at)
+            };
             p.note = Some(note);
         } else if let Err(e) = note {
             view.push(Speaker::Error, format!("couldn't undo #{seq}: {e}"));
@@ -2040,13 +2073,39 @@ impl App {
             return;
         };
         let floor = p.req.tier == Tier::T3;
+        if k.code == KeyCode::Char('c') && ctrl {
+            // Stop the whole turn; the dropped reply reads as a no.
+            self.cancel.notify_one();
+            self.reply = None;
+            view.approval = None;
+            return;
+        }
+        // Saying why not: Tab opens the line, ⏎ denies with it, esc goes
+        // back to the card. Reeve reads the reason.
+        if let Some(reason) = p.reason.as_mut() {
+            match k.code {
+                KeyCode::Enter => {
+                    let why = reason.trim().to_string();
+                    let d = Decision::Deny((!why.is_empty()).then_some(why));
+                    self.decide(view, d);
+                }
+                KeyCode::Esc => p.reason = None,
+                KeyCode::Backspace => {
+                    reason.pop();
+                }
+                KeyCode::Char(c) if !ctrl => {
+                    if reason.chars().count() < 300 {
+                        reason.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         let decision = match k.code {
-            KeyCode::Char('c') if ctrl => {
-                // Stop the whole turn; the dropped reply reads as a no.
-                self.cancel.notify_one();
-                self.reply = None;
-                view.approval = None;
-                return;
+            KeyCode::Tab => {
+                p.reason = Some(String::new());
+                None
             }
             KeyCode::Esc => Some(Decision::Deny(None)),
             KeyCode::Enter if floor => {
@@ -2297,6 +2356,7 @@ mod tests {
                 details: vec![],
             },
             typed: String::new(),
+            reason: None,
             id: 0,
         }
     }
@@ -2442,5 +2502,88 @@ mod tests {
             crate::view::next_approval_id(),
             crate::view::next_approval_id()
         );
+    }
+
+    #[test]
+    fn an_undo_under_a_filter_lands_on_a_row_still_shown_never_the_undo() {
+        use reeve_core::receipts::{Receipt, ReceiptBook, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let book = ReceiptBook::new(dir.path());
+        let add = |undoes: Option<u64>, undo: bool| {
+            let mut r = Receipt::draft("s", "pkg_install", serde_json::json!({}), Tier::T2);
+            r.outcome.status = Status::Ok;
+            r.undoes = undoes;
+            r.undo = undo.then(|| reeve_core::undo::Undo::Pacman { changes: vec![] });
+            book.append(r).unwrap()
+        };
+        let one = add(None, true);
+        let two = add(None, true);
+        let mut p = crate::overlay::ReceiptsPanel::new(book.recent(500));
+        p.list.kind = crate::overlay::RECEIPT_FILTERS
+            .iter()
+            .position(|k| *k == "undoable")
+            .unwrap();
+        p.sel = p.items.iter().position(|r| r.seq == two.seq).unwrap();
+        view.overlays.push(Overlay::Receipts(p));
+        // #2 is undone; its undo receipt is undoable itself.
+        let undo = add(Some(two.seq), true);
+        app.undone(&mut view, two.seq, Ok(Box::new(undo.clone())));
+        let Some(Overlay::Receipts(p)) = view.overlays.last() else {
+            panic!("receipts")
+        };
+        let at = p.selected().map(|r| r.seq);
+        assert_eq!(
+            at,
+            Some(one.seq),
+            "the next one shown, not the undo #{}",
+            undo.seq
+        );
+    }
+
+    #[test]
+    fn tab_on_the_card_denies_with_a_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.chat = true;
+        let key = |c| KeyEvent::from(c);
+        for tier in [Tier::T1, Tier::T3] {
+            let mut rx = wait_for(&mut view, &mut app, tier);
+            app.on_key(&mut view, key(KeyCode::Tab));
+            assert_eq!(
+                view.approval.as_ref().unwrap().reason.as_deref(),
+                Some(""),
+                "{tier:?}: Tab opens the reason, it doesn't switch screens"
+            );
+            assert_eq!(view.screen(), Screen::Chat);
+            // Keys that mean something on the card are text here.
+            for c in "not 2day".chars() {
+                app.on_key(&mut view, key(KeyCode::Char(c)));
+            }
+            app.on_key(&mut view, key(KeyCode::Backspace));
+            app.on_key(&mut view, key(KeyCode::Char('y')));
+            assert!(rx.try_recv().is_err(), "{tier:?}: y is typed, not a yes");
+            // esc goes back to the card, which still asks.
+            app.on_key(&mut view, key(KeyCode::Esc));
+            assert!(view.approval.as_ref().is_some_and(|p| p.reason.is_none()));
+            app.on_key(&mut view, key(KeyCode::Tab));
+            for c in "not today".chars() {
+                app.on_key(&mut view, key(KeyCode::Char(c)));
+            }
+            app.on_key(&mut view, key(KeyCode::Enter));
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                Decision::Deny(Some("not today".into()))
+            );
+            assert!(view.approval.is_none());
+        }
+        // A blank reason is a plain no.
+        let mut rx = wait_for(&mut view, &mut app, Tier::T1);
+        app.on_key(&mut view, key(KeyCode::Tab));
+        app.on_key(&mut view, key(KeyCode::Char(' ')));
+        app.on_key(&mut view, key(KeyCode::Enter));
+        assert_eq!(rx.try_recv().unwrap(), Decision::Deny(None));
     }
 }

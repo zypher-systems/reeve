@@ -41,7 +41,7 @@ The window needs webkit2gtk 4.1: `webkit2gtk4.1` (Fedora), `libwebkit2gtk-4.1-0`
 The installer puts `reeve` (and `reeve-gui`) in `/usr/local/bin`, using sudo for the copy. It installs and
 starts the `reeved` user service. It checks the release's `SHA256SUMS` against Reeve's release key
 (`release/reeve-release.pub.pem`, with OpenSSL), and every download against those sums. More options, after
-`sh -s --`: `--user` (everything under `~/.local`, no sudo), `--no-gui`, `--gui`, `--no-start`, `--version v0.15.1`, `--uninstall`
+`sh -s --`: `--user` (everything under `~/.local`, no sudo), `--no-gui`, `--gui`, `--no-start`, `--version v0.16.0`, `--uninstall`
 (the window too). Your data in `~/.reeve` is never touched.
 
 Packages, from the [latest release](https://codevault.sh/zypher-systems/Reeve/releases/latest). Leave out the

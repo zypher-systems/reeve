@@ -1094,6 +1094,11 @@ fn help(f: &mut Frame, r: Rect, t: &Theme) {
             "⏎ a s n",
             "an approval: yes · yes to the rest of this request · this kind of change all session · no",
         ),
+        ("tab", "an approval: say why not, then ⏎ denies with it"),
+        (
+            "f  s",
+            "findings and activity: change the filter · search by words",
+        ),
         (
             "ctrl+k",
             "search everything: fixes, findings, orders, memory, receipts",
