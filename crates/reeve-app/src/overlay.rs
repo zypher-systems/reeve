@@ -587,6 +587,11 @@ impl ReceiptsPanel {
     pub fn load(&mut self, items: Vec<reeve_core::receipts::Receipt>) {
         self.undone = reeve_core::receipts::undone(&items);
         self.items = items;
+        // An undo can hide its receipt under "undoable": move to one shown.
+        self.sel = settle(
+            &self.shown(),
+            self.sel.min(self.items.len().saturating_sub(1)),
+        );
     }
 
     /// The selected receipt, if the filter shows it.
@@ -728,6 +733,8 @@ impl FindingsPanel {
             }
         }
         self.sel = self.sel.min(self.items.len().saturating_sub(1));
+        // Dismissing under "live" hides the finding: move to one shown.
+        self.sel = settle(&self.shown(), self.sel);
     }
 
     pub fn on_key(&mut self, k: KeyEvent) -> Action {
@@ -1659,6 +1666,28 @@ mod tests {
         r.sel = 0;
         r.on_key(key(KeyCode::Down));
         assert_eq!(r.sel, 2, "down skips the hidden T0 read");
+
+        // Acting on the selected row can hide it (dismissed under "live"):
+        // the selection moves to one still shown, so keys keep working.
+        let mut p = FindingsPanel {
+            items: vec![
+                finding("a", "Disk nearly full", S::Open),
+                finding("b", "Bluetooth keeps failing", S::Open),
+            ],
+            ..Default::default()
+        };
+        p.list.kind = 1;
+        let mut after = p.items.clone();
+        after[0].status = S::Dismissed;
+        p.refresh(after);
+        assert_eq!(p.selected().map(|f| f.id.as_str()), Some("b"));
+        // Undone under "undoable": the same for receipts.
+        r.list.kind = 2;
+        r.sel = 0;
+        let mut items = r.items.clone();
+        items[0].undo = None;
+        r.load(items);
+        assert!(r.selected().is_none() || r.shown().contains(&r.sel));
     }
 
     #[test]

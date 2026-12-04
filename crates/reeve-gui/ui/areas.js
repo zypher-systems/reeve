@@ -678,9 +678,13 @@ function observerSection(s, o, picker) {
   const save = (patch) => act({ do: "save_drafter", drafter: Object.assign({}, d, patch) });
   const installed = o.service && o.service !== "not installed";
   const num = (key, value, step, label) => {
-    const i = el("input", { type: "number", class: "field-input", min: "0", step, value: String(value), "data-keep": "drafter-" + key, "aria-label": label });
+    // Kept across redraws while typing, under the saved value: once a save
+    // comes back, the field shows what was saved (rounded, or unchanged if
+    // refused), not what was typed.
+    const i = el("input", { type: "number", class: "field-input", min: "0", step, value: String(value), "data-keep": `drafter-${key}-${value}`, "aria-label": label });
     i.addEventListener("change", () => {
       const v = Number(i.value);
+      i.value = String(value);
       if (Number.isFinite(v) && v >= 0) save({ [key]: key === "max_drafts_per_day" ? Math.round(v) : v });
     });
     return i;

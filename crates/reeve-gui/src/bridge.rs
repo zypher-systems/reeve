@@ -119,15 +119,6 @@ fn settle_settings(app: &mut App, view: &mut View) {
     }
 }
 
-/// reeved's heartbeat, kept fresh while the Settings page shows it.
-fn refresh_observer(app: &App, view: &mut View) {
-    for o in &mut view.overlays {
-        if let reeve_app::overlay::Overlay::Observer(p) = o {
-            p.status = reeve_core::findings::ObserverStatus::load(&app.home);
-        }
-    }
-}
-
 /// A file opened in the window's editor, where the TUI would use $EDITOR.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Editing {
@@ -267,7 +258,6 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
             last_sample = Instant::now();
             app.poll_observer(&mut view);
             app.refresh_board(&mut view);
-            refresh_observer(&app, &mut view);
         }
         settle_settings(&mut app, &mut view);
         // The TUI's `/help` (from search): the window's own sheet.
@@ -587,6 +577,18 @@ fn privacy(
 /// the page only ever reaches something Reeve already has.
 fn known(app: &App, v: &serde_json::Value) -> Result<(), String> {
     let what = text(v, "do")?;
+    // A model is chosen for a connection Reeve has (a stale page can name
+    // one removed since); the drafter's empty name means the main one.
+    if matches!(
+        what.as_str(),
+        "choose_model" | "choose_drafter_model" | "drafter_model"
+    ) {
+        let c = text(v, "connection").unwrap_or_default();
+        let blank_ok = what == "drafter_model" && c.is_empty();
+        if !blank_ok && !app.cfg.connections.contains_key(&c) {
+            return Err(format!("there's no connection called {c} any more"));
+        }
+    }
     let Ok(id) = text(v, "id") else {
         return Ok(());
     };
