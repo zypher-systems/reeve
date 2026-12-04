@@ -2511,7 +2511,7 @@ mod tests {
         let (mut app, _work) = app(dir.path());
         let mut view = View::new(reeve_observer::HostInfo::default());
         let book = ReceiptBook::new(dir.path());
-        let mut add = |undoes: Option<u64>, undo: bool| {
+        let add = |undoes: Option<u64>, undo: bool| {
             let mut r = Receipt::draft("s", "pkg_install", serde_json::json!({}), Tier::T2);
             r.outcome.status = Status::Ok;
             r.undoes = undoes;
