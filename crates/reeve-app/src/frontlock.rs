@@ -45,6 +45,38 @@ pub fn take(home: &Path, front: &str) -> Result<FrontLock, String> {
     Ok(FrontLock { _file: f })
 }
 
+/// A front end that's open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Front {
+    /// The TUI (`reeve`).
+    Tui,
+    /// The window (`reeve-gui`).
+    Gui,
+}
+
+/// Which front end is open, for the tray to say, without taking the lock:
+/// trying it, even briefly, could make a front end starting at that moment
+/// refuse to start. Read from the holder's line and checked against
+/// `/proc`, so a line left by a front end that's gone reads as none. Only
+/// a hint: the lock decides.
+pub fn holder(home: &Path) -> Option<Front> {
+    holder_in(home, Path::new("/proc"))
+}
+
+fn holder_in(home: &Path, proc: &Path) -> Option<Front> {
+    let line = fs::read_to_string(path(home)).ok()?;
+    let mut words = line.split_whitespace();
+    let front = match words.next()? {
+        "tui" => Front::Tui,
+        "gui" => Front::Gui,
+        _ => return None,
+    };
+    let pid: u32 = words.next()?.parse().ok()?;
+    // The kernel's short name: `reeve` or `reeve-gui` (cut to 15 bytes).
+    let comm = fs::read_to_string(proc.join(pid.to_string()).join("comm")).ok()?;
+    comm.trim().starts_with("reeve").then_some(front)
+}
+
 /// What a second front end says, from the holder's line (`gui 4242`).
 fn busy_message(held: &str) -> String {
     let mut words = held.split_whitespace();
@@ -91,6 +123,33 @@ mod tests {
         let _l = take(dir.path(), "gui").unwrap();
         let mode = fs::metadata(path(dir.path())).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn the_holder_is_read_without_taking_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc = tempfile::tempdir().unwrap();
+        assert_eq!(holder_in(dir.path(), proc.path()), None, "no file");
+        fs::write(path(dir.path()), "gui 4242\n").unwrap();
+        assert_eq!(holder_in(dir.path(), proc.path()), None, "gone");
+        fs::create_dir(proc.path().join("4242")).unwrap();
+        fs::write(proc.path().join("4242/comm"), "reeve-gui\n").unwrap();
+        assert_eq!(holder_in(dir.path(), proc.path()), Some(Front::Gui));
+        // The pid was reused by something else.
+        fs::write(proc.path().join("4242/comm"), "bash\n").unwrap();
+        assert_eq!(holder_in(dir.path(), proc.path()), None);
+        fs::write(path(dir.path()), "tui 4242\n").unwrap();
+        fs::write(proc.path().join("4242/comm"), "reeve\n").unwrap();
+        assert_eq!(holder_in(dir.path(), proc.path()), Some(Front::Tui));
+    }
+
+    #[test]
+    fn a_held_lock_is_seen_by_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let _l = take(dir.path(), "tui").unwrap();
+        // This test binary isn't named reeve, so only the line is checked.
+        let line = fs::read_to_string(path(dir.path())).unwrap();
+        assert_eq!(line, format!("tui {}\n", std::process::id()));
     }
 
     #[test]

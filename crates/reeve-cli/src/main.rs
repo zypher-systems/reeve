@@ -70,6 +70,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DaemonCmd,
     },
+    /// Reeve's icon in the desktop's tray, shown while reeved runs (where
+    /// the window is installed).
+    Tray {
+        #[command(subcommand)]
+        cmd: Option<TrayCmd>,
+    },
     /// Undo the action on a receipt.
     Undo {
         /// Receipt number.
@@ -126,6 +132,16 @@ enum DaemonCmd {
         #[arg(long)]
         once: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum TrayCmd {
+    /// Show the icon (the default), now and whenever reeved runs.
+    On,
+    /// Hide the icon, now and from then on.
+    Off,
+    /// Is it on, installed and showing (default).
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -226,6 +242,7 @@ fn run(cli: Cli) -> Result<(), String> {
             all,
         }) => models(&cfg, &home, connection, filter, all),
         Some(Cmd::Daemon { cmd }) => daemon(&home, cmd),
+        Some(Cmd::Tray { cmd }) => tray(&cfg, &home, cmd.unwrap_or(TrayCmd::Status)),
         Some(Cmd::Orders { cmd }) => orders_cmd(&cfg, &home, cmd.unwrap_or(OrdersCmd::List)),
         Some(Cmd::Doctor) => {
             doctor(&cfg, &home);
@@ -354,6 +371,58 @@ fn receipts(home: &std::path::Path, cmd: ReceiptsCmd) -> Result<(), String> {
             }
         }
     }
+}
+
+fn tray(cfg: &Config, home: &std::path::Path, cmd: TrayCmd) -> Result<(), String> {
+    use reeve_observer::service;
+    let set = |on: bool| {
+        reeve_core::settings::Settings::modify(home, |s| s.tray = Some(on))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    match cmd {
+        TrayCmd::On => {
+            set(true)?;
+            if !service::tray_installed() {
+                println!(
+                    "The icon is on. It comes with Reeve's window, which isn't installed here: \
+                     install the reeve-gui package, or run install.sh with --gui."
+                );
+            } else if service::state() == "active" {
+                service::tray_start()?;
+                println!("The icon is on, and shows while reeved runs.");
+            } else {
+                println!(
+                    "The icon is on. It shows while reeved runs, and reeved isn't running: \
+                     systemctl --user start reeved"
+                );
+            }
+        }
+        TrayCmd::Off => {
+            set(false)?;
+            if service::tray_installed() {
+                let _ = service::tray_stop();
+            }
+            println!("The icon is off. `reeve tray on` brings it back.");
+        }
+        TrayCmd::Status => {
+            println!(
+                "tray icon: {}",
+                if cfg.tray.enabled {
+                    "on"
+                } else {
+                    "off ([tray] enabled = false)"
+                }
+            );
+            println!(
+                "unit:      {} ({})",
+                service::TRAY_UNIT,
+                service::tray_state()
+            );
+            println!("reeved:    {}", service::state());
+        }
+    }
+    Ok(())
 }
 
 fn daemon(home: &std::path::Path, cmd: DaemonCmd) -> Result<(), String> {

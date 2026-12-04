@@ -12,7 +12,8 @@
 #   --no-service    don't install the reeved unit
 #   --no-start      install the unit, but don't enable or start it
 #   --from FILE     install from a downloaded reeve-<target>.tar.gz (skips the download)
-#   --gui           also install Reeve's window (reeve-gui, x86_64; needs webkit2gtk 4.1)
+#   --gui           also install Reeve's window (reeve-gui, x86_64; needs webkit2gtk 4.1),
+#                   with its tray icon
 #   --gui-from FILE install the window from a downloaded reeve-gui-<target>.tar.gz
 #   --uninstall     stop reeved and remove what this script installed, the window
 #                   too (keeps ~/.reeve)
@@ -60,7 +61,7 @@ while [ $# -gt 0 ]; do
         --gui) gui=1 ;;
         --gui-from) gui=1; gui_from="${2:?--gui-from needs a file}"; shift ;;
         --uninstall) uninstall=1 ;;
-        -h | --help) sed -n '2,27p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,28p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $1 (see --help)" ;;
     esac
     shift
@@ -121,6 +122,19 @@ if [ "$uninstall" -eq 1 ]; then
                 *) as_root rm -f "$f" ;;
             esac
             say "removed $f"
+        fi
+    done
+    # The tray icon's unit and drop-in, where they run this bindir's window.
+    for d in "$unitdir" /usr/local/lib/systemd/user /etc/systemd/user "${XDG_DATA_HOME:-$HOME/.local/share}/systemd/user"; do
+        f="$d/reeve-tray.service"
+        if [ -f "$f" ] && grep -qF "ExecStart=$bindir/reeve-gui tray" "$f"; then
+            user_systemd && systemctl --user stop reeve-tray.service >/dev/null 2>&1 || true
+            for t in "$f" "$d/reeved.service.d/tray.conf"; do
+                [ -f "$t" ] || continue
+                case "$t" in "$HOME"/*) rm -f "$t" ;; *) as_root rm -f "$t" ;; esac
+                say "removed $t"
+            done
+            case "$d" in "$HOME"/*) rmdir "$d/reeved.service.d" 2>/dev/null || true ;; *) as_root rmdir "$d/reeved.service.d" 2>/dev/null || true ;; esac
         fi
     done
     # The window, where this script put it: its entry runs this bindir's copy.
@@ -300,6 +314,22 @@ if [ "$gui" -eq 1 ]; then
     as_root install -m 644 "$tmp/reeve.desktop" "$appfile"
     as_root install -m 644 "$gsrc/systems.zypher.reeve.png" "$iconfile"
     say "installed $bindir/reeve-gui, with Reeve in your applications menu"
+    # The tray icon: a unit that's part of reeved's, and the drop-in that
+    # has reeved start it. Older archives (before 0.15.0) have neither.
+    if [ "$service" -eq 1 ] && [ -f "$gsrc/reeve-tray.service" ] && [ -f "$gsrc/tray.conf" ]; then
+        sed "s|^ExecStart=.*|ExecStart=$bindir/reeve-gui tray|" "$gsrc/reeve-tray.service" > "$tmp/reeve-tray.service"
+        as_root mkdir -p "$unitdir/reeved.service.d"
+        as_root install -m 644 "$tmp/reeve-tray.service" "$unitdir/reeve-tray.service"
+        as_root install -m 644 "$gsrc/tray.conf" "$unitdir/reeved.service.d/tray.conf"
+        say "installed $unitdir/reeve-tray.service (Reeve's tray icon, shown while reeved runs)"
+        if [ "$start" -eq 1 ] && user_systemd; then
+            systemctl --user daemon-reload
+            if systemctl --user is-active --quiet reeved.service; then
+                # A restart picks up a new binary on an update.
+                systemctl --user restart reeve-tray.service >/dev/null 2>&1 || warn "couldn't start the tray icon; check: systemctl --user status reeve-tray"
+            fi
+        fi
+    fi
     if command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q libwebkit2gtk-4.1; then
         warn "the window needs webkit2gtk 4.1: webkit2gtk4.1 (Fedora), libwebkit2gtk-4.1-0 (Debian, Ubuntu) or webkit2gtk-4.1 (Arch)"
     fi

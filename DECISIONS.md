@@ -2,6 +2,31 @@
 
 Why, not what. Newest first. Each entry: Decision / Chosen vs rejected / Why / Where / Residual risk.
 
+### 2026-12-03: The tray icon is `reeve-gui tray`, a StatusNotifierItem bound to reeved
+- **Decision:** Reeve's tray icon is a mode of the window's binary, `reeve-gui tray`, run by its own user unit `reeve-tray.service` (`PartOf=reeved.service`).
+  - **Starting and stopping:** the window's package adds a drop-in, `reeved.service.d/tray.conf` with `Wants=reeve-tray.service`, so every start of reeved starts the icon. Every stop or restart of reeved, an update included, takes it down or around with it. Stopping the icon never stops reeved.
+  - **Drawing:** the icon speaks StatusNotifierItem and DBusMenu over the session bus through `ksni`, in pure Rust. It waits for a tray when there isn't one yet.
+  - **What it shows:** reeved's heartbeat, the count of live findings with a drafted fix (the window's Needs you, less an approval, which only an open front end has), and which front end is open. It reads the last from the front-end lock's holder line, checked against `/proc`, without taking the lock.
+  - **What it does:** it opens the window, or the TUI through `xdg-terminal-exec`, `$TERMINAL` or a known terminal. Each starts in its own `systemd-run --user --scope`, with the session's display variables read from the user manager at click time.
+  - **One window:** a second `reeve-gui` hands an open window `show <area>` over a 0600 socket in the runtime directory and exits. The open window comes forward.
+  - **Turning it off:** `[tray] enabled`, on by default. `reeve tray off` and the icon's "Hide this icon" write it to `settings.toml`.
+- **Chosen vs rejected:**
+  - Rejected Tauri's tray (`tray-icon`): it loads libayatana-appindicator at run time, a new dependency in every package, and needs a GTK main loop in a process that only draws an icon.
+  - Rejected drawing the icon in reeved: reeved is a headless static binary that must run on servers.
+  - Rejected a separate binary: another file in every package, for code that already lives beside the window.
+  - Rejected enabling the unit per user (`systemctl --user enable`): packages can't do that for each user, so a drop-in that ships with the package is what makes the icon appear for everyone who has the window.
+  - Rejected taking the front-end lock to see who holds it: even a brief try could make a front end starting at that moment refuse to start.
+  - Rejected a socket on the window that does more than `show`: the tray must not be a new way to make Reeve act.
+- **Why:** The owner asked for an icon that's there whenever reeved runs, from which the window or the TUI opens (#23).
+- **Where:** `crates/reeve-gui/src/tray.rs`, `crates/reeve-gui/src/single.rs`, `crates/reeve-gui/src/main.rs` (`tray`, `--open`), `crates/reeve-app/src/frontlock.rs` (`holder`), `crates/reeve-core/src/config.rs` (`TrayConfig`, `run_dir`), `crates/reeve-core/src/settings.rs` (`tray`), `crates/reeve-observer/src/service.rs` (`tray_*`), `crates/reeve-cli/src/main.rs` (`reeve tray`), `packaging/systemd/reeve-tray.service`, `packaging/systemd/reeved.service.d/tray.conf`, `install.sh`, `packaging/`.
+- **Residual risk:**
+  - GNOME shows no icon without the AppIndicator extension.
+  - On Wayland, a compositor may only mark the window as wanting attention instead of raising it.
+  - The icon can't show an approval waiting, because only an open front end has one.
+  - With the TUI open, the icon can only say so: it can't raise a terminal window.
+  - A package installed while reeved runs shows the icon at reeved's next start, not at once.
+  - The parity rule (2026-12-03): the icon is desktop-only, so it ships with the window. Its two ways in are the window and the TUI, and neither front end yet has a setting for it. `reeve tray` is the switch until the Settings sections (#19) are built, in both front ends.
+
 ### 2026-12-03: The terminal and the window change together
 - **Decision:** From 0.14.1 on, a change anyone can see or use lands in the TUI and the GUI in the same patch. Its logic goes in `reeve-app`; `reeve-tui` gets the drawing and keys, `reeve-gui` the page and its commands. The patch's tests cover both, and its task and release notes describe both. A change that belongs to one front end only (crossterm input, F-keys, right-click menus, the window's title bar) says why in its commit. A gap left on one side gets its own task, in the same milestone unless the owner says otherwise.
 - **Chosen vs rejected:** Rejected building a feature in one front end and catching the other up later: the two would drift, and the one left behind would always be the one nobody tested.

@@ -44,6 +44,8 @@ pub struct Config {
     pub ui: UiConfig,
     /// Checking for new releases.
     pub updates: UpdatesConfig,
+    /// The tray icon (`reeve-gui tray`), where the window is installed.
+    pub tray: TrayConfig,
 }
 
 impl Default for Config {
@@ -62,6 +64,7 @@ impl Default for Config {
             privacy: PrivacyConfig::default(),
             ui: UiConfig::default(),
             updates: UpdatesConfig::default(),
+            tray: TrayConfig::default(),
         }
     }
 }
@@ -377,6 +380,22 @@ impl Default for UpdatesConfig {
     }
 }
 
+/// `[tray]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrayConfig {
+    /// Show Reeve's icon in the desktop's tray while reeved runs. Only
+    /// where the window (`reeve-gui`) is installed; `reeve tray off` or
+    /// the icon's own "Hide this icon" turns it off.
+    pub enabled: bool,
+}
+
+impl Default for TrayConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 impl Config {
     /// The connection and model to use when nothing more specific is chosen.
     pub fn route(&self) -> Result<(String, &ConnectionConfig, String)> {
@@ -461,6 +480,16 @@ pub fn private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Where Reeve keeps its sockets: `$XDG_RUNTIME_DIR/reeve`, or `run/`
+/// under Reeve's home when there's no runtime directory. The caller makes
+/// it with [`private_dir`].
+pub fn run_dir(reeve_home: &Path) -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|d| !d.is_empty())
+        .map(|d| PathBuf::from(d).join("reeve"))
+        .unwrap_or_else(|| reeve_home.join("run"))
 }
 
 /// Where Reeve keeps its state (`REEVE_HOME` or `~/.reeve`).

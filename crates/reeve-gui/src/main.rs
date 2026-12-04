@@ -6,7 +6,9 @@
 
 mod area;
 mod bridge;
+mod single;
 mod state;
+mod tray;
 
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -112,7 +114,9 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(reeve_core::sudo::helper_main() as u8);
     }
-    match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut area: Option<String> = None;
+    match args.first().map(String::as_str) {
         Some("root") => return ExitCode::from(reeve_core::root::root_main() as u8),
         // For packages and the installer to check what's installed without
         // opening a window.
@@ -120,10 +124,30 @@ fn main() -> ExitCode {
             println!("reeve-gui {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        // The tray icon, started by its user unit beside reeved.
+        Some("tray") => return tray::main(),
+        // Open on a sidebar item (`needs`, `chat`, `settings`, …).
+        Some("--open") => match args.get(1) {
+            Some(a) if single::valid_area(a) => area = Some(a.clone()),
+            _ => {
+                eprintln!("reeve-gui: --open needs an area: chat, board, needs, settings, …");
+                return ExitCode::FAILURE;
+            }
+        },
         _ => {}
     }
 
+    // A window is open already: it comes forward instead.
+    let home = config::home_dir();
+    if single::forward(&home, area.as_deref().unwrap_or("")) {
+        return ExitCode::SUCCESS;
+    }
+
     let (tx, rx) = mpsc::channel::<Cmd>();
+    let socket_tx = tx.clone();
+    if let Some(a) = area {
+        let _ = tx.send(Cmd::Open(a));
+    }
     let result = tauri::Builder::default()
         .manage(tx)
         .invoke_handler(tauri::generate_handler![
@@ -140,6 +164,7 @@ fn main() -> ExitCode {
             edit_save
         ])
         .setup(move |app| {
+            single::listen(&home, socket_tx, app.handle().clone());
             bridge::spawn(start(), app.handle().clone(), rx);
             Ok(())
         })

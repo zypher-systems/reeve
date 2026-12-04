@@ -31,6 +31,11 @@ curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh
 curl -fsSL https://codevault.sh/zypher-systems/Reeve/raw/main/install.sh | sh -s -- --gui
 ```
 
+With the window comes an icon in your desktop's tray. It shows while reeved runs and turns amber
+when a fix is waiting. Click it to open the window, or use its menu to open Reeve in a terminal.
+`reeve tray off` hides it. It works on KDE, waybar (Hyprland, Sway), XFCE and Cinnamon, and on
+GNOME with the AppIndicator extension.
+
 The window needs webkit2gtk 4.1: `webkit2gtk4.1` (Fedora), `libwebkit2gtk-4.1-0` (Debian, Ubuntu) or
 `webkit2gtk-4.1` (Arch). To add the window later, run the second command. It keeps your data.
 
@@ -66,7 +71,9 @@ Packages, from the [latest release](https://codevault.sh/zypher-systems/Reeve/re
 
 Every archive and package carries `third-party/`: the licenses of the crates built into Reeve.
 
-With a package, start the observer yourself: `systemctl --user enable --now reeved` (or `reeve daemon install`).
+With a package, start the observer yourself: `systemctl --user enable --now reeved` (or `reeve daemon install`). The
+tray icon comes up with it. If reeved was already running when you installed `reeve-gui`, run
+`systemctl --user restart reeved` once, or log in again.
 
 Then add a model: open Reeve from your applications menu and use **Settings**, or run `reeve`, type
 `/providers`, and paste your API key. `reeve doctor` checks the whole install.
@@ -99,6 +106,7 @@ cargo build --release --locked -p reeve-cli && ./target/release/reeve
 - `reeve undo N` reverses the action on receipt N and writes a receipt for the undo.
 - `reeve orders [list|show|run|sudoers|check|examples]` manages standing orders.
 - `reeve daemon install|status|uninstall` manages the observer; `reeve doctor` checks the install.
+- `reeve tray [on|off|status]` shows or hides Reeve's tray icon (where the window is installed).
 - `reeve update [--check|--version vX.Y.Z|--rollback]` installs the newest release the way this one was installed.
 
 ## Approvals

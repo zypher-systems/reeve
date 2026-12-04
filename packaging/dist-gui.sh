@@ -3,7 +3,7 @@
 #
 # Expects target/<target>/release/reeve-gui (a glibc build: the window links
 # webkit2gtk). Writes <out>/reeve-gui-<target>.tar.gz (binary, desktop entry,
-# icon, licence, third-party notices) and its .sha256, and leaves the notices
+# icon, the tray icon's unit and drop-in, licence, third-party notices) and its .sha256, and leaves the notices
 # in <out>/third-party-gui for the RPM and .deb built next. install.sh --gui
 # installs from this archive.
 set -eu
@@ -20,6 +20,8 @@ rm -rf "$stage"
 mkdir -p "$stage"
 cp "$bin" "$stage/reeve-gui"
 cp "$root/packaging/desktop/systems.zypher.reeve.desktop" "$root/packaging/desktop/systems.zypher.reeve.png" "$root/LICENSE" "$stage/"
+# The tray icon's unit, and the drop-in that has reeved start it.
+cp "$root/packaging/systemd/reeve-tray.service" "$root/packaging/systemd/reeved.service.d/tray.conf" "$stage/"
 chmod 755 "$stage/reeve-gui"
 (cd "$root" && python3 packaging/third_party.py "$out/third-party-gui" reeve-gui)
 cp -R "$out/third-party-gui" "$stage/third-party"

@@ -30,6 +30,10 @@ pub struct Settings {
     /// Privacy, as set in `/privacy`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub privacy: Option<crate::config::PrivacyConfig>,
+    /// The tray icon on or off, as set by `reeve tray` or the icon's
+    /// "Hide this icon".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tray: Option<bool>,
 }
 
 impl Settings {
@@ -101,6 +105,9 @@ impl Settings {
         if let Some(d) = &self.drafter {
             cfg.observer.drafter = d.clone();
         }
+        if let Some(on) = self.tray {
+            cfg.tray.enabled = on;
+        }
         // A model picked in the TUI for the active connection beats a
         // global `model =` from config.toml, or the pick would do nothing.
         if self.models.contains_key(&cfg.default_connection) {
@@ -149,6 +156,18 @@ mod tests {
         Settings::load(home.path()).unwrap().apply(&mut cfg);
         let (name, _, model) = cfg.route().unwrap();
         assert_eq!((name.as_str(), model.as_str()), ("groq", "llama-4"));
+    }
+
+    #[test]
+    fn the_tray_is_on_until_it_is_turned_off() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert!(cfg.tray.enabled, "on by default");
+        Settings::modify(home.path(), |s| s.tray = Some(false)).unwrap();
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert!(!cfg.tray.enabled);
+        Settings::modify(home.path(), |s| s.tray = Some(true)).unwrap();
+        assert!(crate::config::load_at(home.path()).unwrap().tray.enabled);
     }
 
     #[test]

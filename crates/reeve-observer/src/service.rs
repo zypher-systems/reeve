@@ -125,6 +125,35 @@ pub fn uninstall() -> Result<String, String> {
     })
 }
 
+/// The tray icon's unit (`reeve-gui tray`), installed with the window. It
+/// is part of reeved's: it starts and stops with it.
+pub const TRAY_UNIT: &str = "reeve-tray.service";
+
+/// The tray icon's unit is installed (by the window's package or
+/// `install.sh`).
+pub fn tray_installed() -> bool {
+    systemctl(&["cat", TRAY_UNIT]).is_ok()
+}
+
+/// The tray icon: `active`, `inactive`, `failed`, or `not installed`.
+pub fn tray_state() -> String {
+    if !tray_installed() {
+        return "not installed".into();
+    }
+    systemctl(&["is-active", TRAY_UNIT])
+        .unwrap_or_else(|e| if e.is_empty() { "inactive".into() } else { e })
+}
+
+/// Start the tray icon now (it starts with reeved from then on).
+pub fn tray_start() -> Result<(), String> {
+    systemctl(&["start", TRAY_UNIT]).map(|_| ())
+}
+
+/// Stop the tray icon now.
+pub fn tray_stop() -> Result<(), String> {
+    systemctl(&["stop", TRAY_UNIT]).map(|_| ())
+}
+
 /// `active`, `inactive`, `failed`, or `not installed`.
 pub fn state() -> String {
     if !unit_path().exists() && packaged_unit().is_none() {

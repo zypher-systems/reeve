@@ -151,11 +151,15 @@ jobs:
           cargo generate-rpm -p crates/reeve-gui --target "$GUI_TARGET" -o dist/
           rpm -qpR dist/reeve-gui-*.rpm | grep -q "^reeve = $version"
           rpm -qlp dist/reeve-gui-*.rpm | grep -q /usr/share/applications/systems.zypher.reeve.desktop
+          rpm -qlp dist/reeve-gui-*.rpm | grep -q /usr/lib/systemd/user/reeve-tray.service
+          rpm -qlp dist/reeve-gui-*.rpm | grep -q /usr/lib/systemd/user/reeved.service.d/tray.conf
           cargo install cargo-deb --locked --version 3.8.0
           cargo deb -p reeve-gui --no-build --no-strip --target "$GUI_TARGET" -o dist/
           # Debian versions carry the package revision: reeve's is $version-1.
           dpkg-deb --field dist/reeve-gui_*.deb Depends | grep -q "reeve (= $version-1)"
           dpkg-deb --contents dist/reeve-gui_*.deb | grep -q usr/share/icons/hicolor/512x512/apps/systems.zypher.reeve.png
+          dpkg-deb --contents dist/reeve-gui_*.deb | grep -q usr/lib/systemd/user/reeve-tray.service
+          dpkg-deb --contents dist/reeve-gui_*.deb | grep -q usr/lib/systemd/user/reeved.service.d/tray.conf
           ls -l dist/
       - uses: actions/upload-artifact@v4
         with:
@@ -253,7 +257,10 @@ jobs:
           apt-get install -y --no-install-recommends ./dist/reeve_*.deb ./dist/reeve-gui_*.deb
           /usr/bin/reeve-gui --version
           test -f /usr/share/applications/systems.zypher.reeve.desktop
+          test -f /usr/lib/systemd/user/reeve-tray.service
+          test -f /usr/lib/systemd/user/reeved.service.d/tray.conf
           apt-get remove -y -qq reeve-gui reeve > /dev/null
+          test ! -e /usr/lib/systemd/user/reeve-tray.service
           test ! -e /usr/bin/reeve-gui && test ! -e /usr/bin/reeve
       - name: sign the checksums
         id: sign
@@ -310,9 +317,13 @@ jobs:
           "$HOME/.local/bin/reeve" --version
           test -x "$HOME/.local/bin/reeve-gui"
           grep -q "^Exec=$HOME/.local/bin/reeve-gui$" "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
+          grep -q "^ExecStart=$HOME/.local/bin/reeve-gui tray$" "$HOME/.local/share/systemd/user/reeve-tray.service"
+          grep -q "^Wants=reeve-tray.service$" "$HOME/.local/share/systemd/user/reeved.service.d/tray.conf"
           ./install.sh --user --uninstall
           test ! -e "$HOME/.local/bin/reeve-gui"
           test ! -e "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
+          test ! -e "$HOME/.local/share/systemd/user/reeve-tray.service"
+          test ! -e "$HOME/.local/share/systemd/user/reeved.service.d/tray.conf"
           if REEVE_DOWNLOAD_URL=http://127.0.0.1:8766 ./install.sh --user --no-start; then
             echo "::error::the installer took checksums changed after signing"; exit 1
           fi
