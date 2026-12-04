@@ -4,7 +4,7 @@
 # two packages: reeve, and reeve-gui (the window), which needs it.
 pkgbase=reeve
 pkgname=('reeve' 'reeve-gui')
-pkgver=0.14.1
+pkgver=0.15.1
 pkgrel=1
 pkgdesc="An operator agent that manages this computer, with receipts"
 arch=('x86_64' 'aarch64')
@@ -55,5 +55,7 @@ package_reeve-gui() {
     install -Dm755 target/release/reeve-gui "$pkgdir/usr/bin/reeve-gui"
     install -Dm644 packaging/desktop/systems.zypher.reeve.desktop "$pkgdir/usr/share/applications/systems.zypher.reeve.desktop"
     install -Dm644 packaging/desktop/systems.zypher.reeve.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/systems.zypher.reeve.png"
+    install -Dm644 packaging/systemd/reeve-tray.service "$pkgdir/usr/lib/systemd/user/reeve-tray.service"
+    install -Dm644 packaging/systemd/reeved.service.d/tray.conf "$pkgdir/usr/lib/systemd/user/reeved.service.d/tray.conf"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/reeve-gui/LICENSE"
 }

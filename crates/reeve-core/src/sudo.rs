@@ -127,9 +127,7 @@ impl Askpass {
         }
         set_mode(&wrapper, 0o700)?;
 
-        let run_dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(|d| PathBuf::from(d).join("reeve"))
-            .unwrap_or_else(|| reeve_home.join("run"));
+        let run_dir = crate::config::run_dir(reeve_home);
         fs::create_dir_all(&run_dir)?;
         set_mode(&run_dir, 0o700)?;
         clean_stale(&run_dir);

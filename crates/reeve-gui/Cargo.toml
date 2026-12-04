@@ -19,6 +19,10 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 tauri = { version = "2", features = [] }
+# The tray icon (`reeve-gui tray`): StatusNotifierItem over D-Bus in pure
+# Rust, so the icon needs no GTK, display or appindicator library.
+ksni = { version = "0.3", features = ["blocking"] }
+png = "0.17"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -48,6 +52,9 @@ assets = [
     { source = "target/release/reeve-gui", dest = "/usr/bin/reeve-gui", mode = "755" },
     { source = "packaging/desktop/systems.zypher.reeve.desktop", dest = "/usr/share/applications/systems.zypher.reeve.desktop", mode = "644" },
     { source = "packaging/desktop/systems.zypher.reeve.png", dest = "/usr/share/icons/hicolor/512x512/apps/systems.zypher.reeve.png", mode = "644" },
+    # The tray icon: its unit, and the drop-in that has reeved start it.
+    { source = "packaging/systemd/reeve-tray.service", dest = "/usr/lib/systemd/user/reeve-tray.service", mode = "644" },
+    { source = "packaging/systemd/reeved.service.d/tray.conf", dest = "/usr/lib/systemd/user/reeved.service.d/tray.conf", mode = "644" },
     { source = "LICENSE", dest = "/usr/share/licenses/reeve-gui/LICENSE", mode = "644", doc = true },
     # Written by packaging/dist-gui.sh (packaging/third_party.py): run it first.
     { source = "dist/third-party-gui/*", dest = "/usr/share/doc/reeve-gui/third-party/", mode = "644", doc = true },
@@ -71,11 +78,14 @@ priority = "optional"
 depends = "reeve, libwebkit2gtk-4.1-0, libgtk-3-0"
 extended-description = """Reeve's desktop window: the board, the chat with its
 approval cards, sudo's password in a dialog of Reeve's own, and every area
-the terminal interface has, made for the mouse. It runs the same agent,
-policy and receipts as the reeve command, which it needs."""
+the terminal interface has, made for the mouse, and an icon in the
+desktop's tray while reeved runs. It runs the same agent, policy and
+receipts as the reeve command, which it needs."""
 assets = [
     ["target/release/reeve-gui", "usr/bin/", "755"],
     ["../../packaging/desktop/systems.zypher.reeve.desktop", "usr/share/applications/", "644"],
     ["../../packaging/desktop/systems.zypher.reeve.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["../../packaging/systemd/reeve-tray.service", "usr/lib/systemd/user/", "644"],
+    ["../../packaging/systemd/reeved.service.d/tray.conf", "usr/lib/systemd/user/reeved.service.d/", "644"],
     ["../../dist/third-party-gui/*", "usr/share/doc/reeve-gui/third-party/", "644"],
 ]

@@ -2,6 +2,59 @@
 
 Why, not what. Newest first. Each entry: Decision / Chosen vs rejected / Why / Where / Residual risk.
 
+### 2026-12-03: One install command, which installs the window wherever it can run
+- **Decision:** `install.sh` with no flags installs the terminal and the window (with its tray icon) when all of these hold:
+  - the machine is x86_64;
+  - there's a desktop session (`WAYLAND_DISPLAY` or `DISPLAY` set, or `XDG_SESSION_TYPE` is `wayland` or `x11`);
+  - the release's signed `SHA256SUMS` lists the window's archive (or, for `--from`, the archive is next to it).
+
+  Otherwise it installs the terminal only and says why in one line, with the command that adds the window. More rules:
+  - **An update keeps what's there:** an existing `reeve` without `reeve-gui` stays terminal only, and an existing window is kept.
+  - **Overrides:** `--no-gui` and `--gui`.
+  - **Early refusal:** `--gui` against a release without the window stops before anything else is downloaded, naming the release from its sums (#27).
+  - **webkit2gtk:** a missing webkit2gtk 4.1 is a warning before the install. The installer never installs distribution packages.
+- **Chosen vs rejected:** The owner chose detection.
+  - Rejected always installing both, with `--no-gui` as the way out: servers would get a binary they can't run, which links webkit.
+  - Rejected installing webkit2gtk through dnf, apt or pacman: an installer piped from curl shouldn't add distribution packages on its own.
+  - Rejected letting an update add the window on a desktop: an update shouldn't change what's installed.
+- **Why:** The owner asked for a single install command that installs both versions (#29). Most people who'd want the tray icon are on a desktop, and the second command was easy to miss.
+- **Where:** `install.sh` (`release_has_window`, `release_name`, `desktop_session`, the decision after the signature check), `.codevault/workflows/release.yml` (the installer round trip), `README.md`.
+- **Residual risk:**
+  - A desktop session that exports none of those variables to the shell running the installer (an unusual `sudo -i`, say) gets the terminal only, with the command to add the window.
+  - `curl … | sudo sh` drops `DISPLAY` and gets the terminal only, as a root install should.
+
+### 2026-12-03: The tray icon is `reeve-gui tray`, a StatusNotifierItem bound to reeved
+- **Decision:** Reeve's tray icon is a mode of the window's binary, `reeve-gui tray`, run by its own user unit `reeve-tray.service` (`PartOf=reeved.service`).
+  - **Starting and stopping:** the window's package adds a drop-in, `reeved.service.d/tray.conf` with `Wants=reeve-tray.service`, so every start of reeved starts the icon. Every stop or restart of reeved, an update included, takes it down or around with it. Stopping the icon never stops reeved.
+  - **Drawing:** the icon speaks StatusNotifierItem and DBusMenu over the session bus through `ksni`, in pure Rust. It waits for a tray when there isn't one yet.
+  - **What it shows:** reeved's heartbeat, the count of live findings with a drafted fix (the window's Needs you, less an approval, which only an open front end has), and which front end is open. It reads the last from the front-end lock's holder line, checked against `/proc`, without taking the lock.
+  - **What it does:** it opens the window, or the TUI through `xdg-terminal-exec`, `$TERMINAL` or a known terminal. Each starts in its own `systemd-run --user --scope`, with the session's display variables read from the user manager at click time.
+  - **One window:** a second `reeve-gui` hands an open window `show <area>` over a 0600 socket in the runtime directory and exits. The open window comes forward.
+  - **Turning it off:** `[tray] enabled`, on by default. `reeve tray off` and the icon's "Hide this icon" write it to `settings.toml`.
+- **Chosen vs rejected:**
+  - Rejected Tauri's tray (`tray-icon`): it loads libayatana-appindicator at run time, a new dependency in every package, and needs a GTK main loop in a process that only draws an icon.
+  - Rejected drawing the icon in reeved: reeved is a headless static binary that must run on servers.
+  - Rejected a separate binary: another file in every package, for code that already lives beside the window.
+  - Rejected enabling the unit per user (`systemctl --user enable`): packages can't do that for each user, so a drop-in that ships with the package is what makes the icon appear for everyone who has the window.
+  - Rejected taking the front-end lock to see who holds it: even a brief try could make a front end starting at that moment refuse to start.
+  - Rejected a socket on the window that does more than `show`: the tray must not be a new way to make Reeve act.
+- **Why:** The owner asked for an icon that's there whenever reeved runs, from which the window or the TUI opens (#23).
+- **Where:** `crates/reeve-gui/src/tray.rs`, `crates/reeve-gui/src/single.rs`, `crates/reeve-gui/src/main.rs` (`tray`, `--open`), `crates/reeve-app/src/frontlock.rs` (`holder`), `crates/reeve-core/src/config.rs` (`TrayConfig`, `run_dir`), `crates/reeve-core/src/settings.rs` (`tray`), `crates/reeve-observer/src/service.rs` (`tray_*`), `crates/reeve-cli/src/main.rs` (`reeve tray`), `packaging/systemd/reeve-tray.service`, `packaging/systemd/reeved.service.d/tray.conf`, `install.sh`, `packaging/`.
+- **Residual risk:**
+  - GNOME shows no icon without the AppIndicator extension.
+  - On Wayland, a compositor may only mark the window as wanting attention instead of raising it.
+  - The icon can't show an approval waiting, because only an open front end has one.
+  - With the TUI open, the icon can only say so: it can't raise a terminal window.
+  - A package installed while reeved runs shows the icon at reeved's next start, not at once.
+  - The parity rule (2026-12-03): the icon is desktop-only, so it ships with the window. Its two ways in are the window and the TUI, and neither front end yet has a setting for it. `reeve tray` is the switch until the Settings sections (#19) are built, in both front ends.
+
+### 2026-12-03: The terminal and the window change together
+- **Decision:** From 0.14.1 on, a change anyone can see or use lands in the TUI and the GUI in the same patch. Its logic goes in `reeve-app`; `reeve-tui` gets the drawing and keys, `reeve-gui` the page and its commands. The patch's tests cover both, and its task and release notes describe both. A change that belongs to one front end only (crossterm input, F-keys, right-click menus, the window's title bar) says why in its commit. A gap left on one side gets its own task, in the same milestone unless the owner says otherwise.
+- **Chosen vs rejected:** Rejected building a feature in one front end and catching the other up later: the two would drift, and the one left behind would always be the one nobody tested.
+- **Why:** The owner asked that the GUI and TUI be developed side by side from here on. Both are first-class (DECISIONS 2026-12-02), and the shared `reeve-app` layer makes the second front end mostly drawing.
+- **Where:** `crates/reeve-app/`, `crates/reeve-tui/`, `crates/reeve-gui/`.
+- **Residual risk:** Controls that exist only in the mockups (#19, Later) are not yet in either front end; when one is built, it's built in both.
+
 ### 2026-12-02: The window ships as reeve-gui, a glibc build beside the static reeve
 - **Decision:** Reeve's window is the `reeve-gui` package (RPM, .deb, `reeve-gui-bin` PKGBUILD, a `gui` subpackage in the Fedora spec, an Arch split package) and a `reeve-gui` tarball for `install.sh --gui`. Each needs `reeve` of the same version. It's built on Ubuntu 22.04 (glibc 2.35) against webkit2gtk 4.1, while `reeve` stays a static musl binary. `reeve update` updates the window in the same step wherever it's installed: both files fetched and checked against the signed sums or neither, then one dnf or apt transaction, one repository command, one AUR helper call, or one installer run. The desktop entry is named after the app id (`systems.zypher.reeve.desktop`).
 - **Chosen vs rejected:** Rejected one package with both binaries, because headless machines would pull in webkit2gtk (the owner chose a separate package). Rejected a static window, because webkit2gtk can't be linked statically. Rejected building on Ubuntu 24.04, because glibc 2.39 would shut out Debian 12.

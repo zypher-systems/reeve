@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.14.1
+Version:        0.15.1
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -102,6 +102,8 @@ install -Dpm 0644 packaging/systemd/reeved.service %{buildroot}%{_userunitdir}/r
 install -Dpm 0755 target/release/reeve-gui %{buildroot}%{_bindir}/reeve-gui
 install -Dpm 0644 packaging/desktop/systems.zypher.reeve.desktop %{buildroot}%{_datadir}/applications/systems.zypher.reeve.desktop
 install -Dpm 0644 packaging/desktop/systems.zypher.reeve.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/systems.zypher.reeve.png
+install -Dpm 0644 packaging/systemd/reeve-tray.service %{buildroot}%{_userunitdir}/reeve-tray.service
+install -Dpm 0644 packaging/systemd/reeved.service.d/tray.conf %{buildroot}%{_userunitdir}/reeved.service.d/tray.conf
 %endif
 
 %check
@@ -129,9 +131,19 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %{_bindir}/reeve-gui
 %{_datadir}/applications/systems.zypher.reeve.desktop
 %{_datadir}/icons/hicolor/512x512/apps/systems.zypher.reeve.png
+%{_userunitdir}/reeve-tray.service
+%dir %{_userunitdir}/reeved.service.d
+%{_userunitdir}/reeved.service.d/tray.conf
 %endif
 
 %changelog
+* Thu Dec 03 2026 Zypher Systems <zypher@zyphersystems.com> - 0.15.1-1
+- install.sh installs the window too wherever it can run (an x86_64 desktop), the terminal only elsewhere; --no-gui; --gui refuses a release without the window before downloading.
+
+* Thu Dec 03 2026 Zypher Systems <zypher@zyphersystems.com> - 0.15.0-1
+- reeve-gui: an icon in the desktop's tray while reeved runs (reeve-tray.service, part of reeved.service), opening the window or the TUI; reeve tray on|off|status.
+- A second reeve-gui brings the open window forward; reeve-gui --open <area>.
+
 * Thu Dec 03 2026 Zypher Systems <zypher@zyphersystems.com> - 0.14.1-1
 - Design polish for reeve-gui: Markdown tables in chat, a clearer approval card, decisions first on the board and in Needs you, narrow windows that keep the title bar and composer on one line, a guided first run, and charts with a scale.
 

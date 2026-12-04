@@ -411,6 +411,26 @@ Windows will need their own observer design later.
   `~/.reeve/findings/`, and `~/.reeve/observer/status.json` holds a heartbeat every 10 s. The TUI polls
   them each second and shows "observer ○ off" when the heartbeat is stale. The service runs
   `reeve daemon run`, the same binary as the TUI.
+- **The tray icon (`reeve-gui tray`, 0.15):** where the window is installed, an icon in the
+  desktop's tray shows for as long as reeved runs. Its unit, `reeve-tray.service`, is
+  `PartOf=reeved.service`, and the window's package adds a drop-in
+  (`reeved.service.d/tray.conf`, `Wants=reeve-tray.service`). So the icon starts and stops with
+  reeved, and stopping the icon never stops reeved.
+  - **How it's drawn:** it's a StatusNotifierItem over the session bus (`ksni`, pure Rust). It
+    needs no GTK or display, and waits for a tray before the desktop's is up. GNOME shows it
+    only with the AppIndicator extension.
+  - **What it reads:** the heartbeat, the live findings with a drafted fix, and the front-end
+    lock's holder line (checked against `/proc`, never locked). It reads these each 3 s and
+    turns amber while a fix waits.
+  - **What it can do:** only open the window (`reeve-gui [--open needs]`, which brings an open
+    window forward over `$XDG_RUNTIME_DIR/reeve/window-<hash>.sock`), open the TUI in a
+    terminal (`xdg-terminal-exec`, `$TERMINAL`, then a list), or hide itself. It never offers a
+    second front end.
+  - **Launching:** each one starts in its own `systemd-run --user --scope`, with the session's
+    display variables read from the user manager at the time, so stopping reeved never closes
+    a window.
+  - **Turning it off:** `[tray] enabled = false`, `reeve tray off`, or the icon's "Hide this
+    icon" (kept in `settings.toml`).
 
 ### 8.1 The state of the machine (`reeve report`, `/report`)
 
@@ -687,7 +707,7 @@ renders each screen to colored HTML (with `REEVE_SHOTS_HOME`, from a real Reeve 
   observer/update.json   # newest release seen, version installed, version replaced
   themes/*.toml
 /var/lib/reeve/undo/     # root-owned pre-images (created via sudo on first use)
-$XDG_RUNTIME_DIR/reeve/  # reeved.sock, askpass-<pid>.sock
+$XDG_RUNTIME_DIR/reeve/  # reeved.sock, askpass-<pid>.sock, window-<hash>.sock (the open window)
 ```
 
 `REEVE_HOME` overrides `~/.reeve`. There is no SQLite; JSONL is the source of truth.

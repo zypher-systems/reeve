@@ -38,6 +38,61 @@ pub fn unit_text(exe: &Path, reeve_home: Option<&Path>) -> String {
     )
 }
 
+/// `systemctl --user is-active <unit>`: it prints the state (`active`,
+/// `failed`, …) on stdout whatever it exits with.
+fn is_active(unit: &str) -> String {
+    Command::new("systemctl")
+        .args(["--user", "is-active", unit])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "inactive".into())
+}
+
+/// The drop-in that hands the tray icon the `REEVE_HOME` reeved runs with,
+/// when `reeve daemon install` was given one.
+pub fn tray_home_dropin() -> PathBuf {
+    dirs_config().join("systemd/user/reeve-tray.service.d/home.conf")
+}
+
+/// The drop-in's text.
+pub fn tray_home_text(reeve_home: &Path) -> String {
+    format!(
+        "# Written by `reeve daemon install`: the tray icon reads the same Reeve home as reeved.\n\
+         [Service]\n\
+         Environment=REEVE_HOME={}\n",
+        reeve_home.display()
+    )
+}
+
+/// Write or remove the tray's `REEVE_HOME` drop-in to match reeved's unit.
+fn sync_tray_home(reeve_home: Option<&Path>) -> Result<(), String> {
+    let p = tray_home_dropin();
+    match reeve_home {
+        Some(h) => {
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&p, tray_home_text(h)).map_err(|e| e.to_string())
+        }
+        None => {
+            remove_tray_home();
+            Ok(())
+        }
+    }
+}
+
+fn remove_tray_home() {
+    let p = tray_home_dropin();
+    if p.exists() {
+        let _ = std::fs::remove_file(&p);
+        if let Some(d) = p.parent() {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+}
+
 fn systemctl(args: &[&str]) -> Result<String, String> {
     let o = Command::new("systemctl")
         .arg("--user")
@@ -87,6 +142,7 @@ pub fn unit_exec(unit: &Path) -> Option<PathBuf> {
 /// Enable and start the service: the packaged unit when there is one,
 /// otherwise a unit written to `~/.config/systemd/user` for this binary.
 pub fn install(exe: &Path, reeve_home: Option<&Path>) -> Result<String, String> {
+    sync_tray_home(reeve_home)?;
     if let Some(unit) = packaged_unit() {
         if reeve_home.is_none() {
             systemctl(&["daemon-reload"])?;
@@ -111,6 +167,7 @@ pub fn install(exe: &Path, reeve_home: Option<&Path>) -> Result<String, String> 
 /// install` wrote it. A packaged unit stays (the package owns it).
 pub fn uninstall() -> Result<String, String> {
     let _ = systemctl(&["disable", "--now", "reeved.service"]);
+    remove_tray_home();
     let p = unit_path();
     let mut removed = false;
     if p.exists() {
@@ -125,13 +182,40 @@ pub fn uninstall() -> Result<String, String> {
     })
 }
 
+/// The tray icon's unit (`reeve-gui tray`), installed with the window. It
+/// is part of reeved's: it starts and stops with it.
+pub const TRAY_UNIT: &str = "reeve-tray.service";
+
+/// The tray icon's unit is installed (by the window's package or
+/// `install.sh`).
+pub fn tray_installed() -> bool {
+    systemctl(&["cat", TRAY_UNIT]).is_ok()
+}
+
+/// The tray icon: `active`, `inactive`, `failed`, or `not installed`.
+pub fn tray_state() -> String {
+    if !tray_installed() {
+        return "not installed".into();
+    }
+    is_active(TRAY_UNIT)
+}
+
+/// Start the tray icon now (it starts with reeved from then on).
+pub fn tray_start() -> Result<(), String> {
+    systemctl(&["start", TRAY_UNIT]).map(|_| ())
+}
+
+/// Stop the tray icon now.
+pub fn tray_stop() -> Result<(), String> {
+    systemctl(&["stop", TRAY_UNIT]).map(|_| ())
+}
+
 /// `active`, `inactive`, `failed`, or `not installed`.
 pub fn state() -> String {
     if !unit_path().exists() && packaged_unit().is_none() {
         return "not installed".into();
     }
-    systemctl(&["is-active", "reeved.service"])
-        .unwrap_or_else(|e| if e.is_empty() { "inactive".into() } else { e })
+    is_active("reeved.service")
 }
 
 #[cfg(test)]
@@ -156,6 +240,30 @@ mod tests {
                 .unwrap()
                 .contains("Reeve observer"),
             "install.sh finds units by this mark"
+        );
+    }
+
+    #[test]
+    fn the_tray_follows_reeveds_home() {
+        let t = tray_home_text(Path::new("/srv/reeve home"));
+        assert!(
+            t.contains("[Service]\nEnvironment=REEVE_HOME=/srv/reeve home\n"),
+            "{t}"
+        );
+        assert!(tray_home_dropin().ends_with("systemd/user/reeve-tray.service.d/home.conf"));
+    }
+
+    #[test]
+    fn the_tray_unit_gives_up_without_a_bus() {
+        let unit = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packaging/systemd/reeve-tray.service"
+        ));
+        assert!(unit.contains("PartOf=reeved.service"));
+        assert!(unit.contains("StartLimitBurst="));
+        assert!(
+            unit.contains("ExecStart=/usr/bin/reeve-gui tray"),
+            "install.sh rewrites this line"
         );
     }
 

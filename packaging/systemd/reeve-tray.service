@@ -1,0 +1,18 @@
+# Reeve's icon in the desktop's tray, from the reeve-gui package. It is part
+# of reeved: it starts when reeved starts (reeved.service.d/tray.conf pulls it
+# in) and stops when reeved stops. Stopping it never stops reeved.
+# Turn it off with `reeve tray off`, or "Hide this icon" in its menu.
+[Unit]
+Description=Reeve tray icon: open Reeve's window or terminal while reeved runs
+Documentation=https://codevault.sh/zypher-systems/Reeve
+PartOf=reeved.service
+After=reeved.service graphical-session.target
+# Without a session bus it can't start: give up after a few tries instead
+# of restarting forever.
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+ExecStart=/usr/bin/reeve-gui tray
+Restart=on-failure
+RestartSec=10

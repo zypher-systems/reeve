@@ -151,11 +151,15 @@ jobs:
           cargo generate-rpm -p crates/reeve-gui --target "$GUI_TARGET" -o dist/
           rpm -qpR dist/reeve-gui-*.rpm | grep -q "^reeve = $version"
           rpm -qlp dist/reeve-gui-*.rpm | grep -q /usr/share/applications/systems.zypher.reeve.desktop
+          rpm -qlp dist/reeve-gui-*.rpm | grep -q /usr/lib/systemd/user/reeve-tray.service
+          rpm -qlp dist/reeve-gui-*.rpm | grep -q /usr/lib/systemd/user/reeved.service.d/tray.conf
           cargo install cargo-deb --locked --version 3.8.0
           cargo deb -p reeve-gui --no-build --no-strip --target "$GUI_TARGET" -o dist/
           # Debian versions carry the package revision: reeve's is $version-1.
           dpkg-deb --field dist/reeve-gui_*.deb Depends | grep -q "reeve (= $version-1)"
           dpkg-deb --contents dist/reeve-gui_*.deb | grep -q usr/share/icons/hicolor/512x512/apps/systems.zypher.reeve.png
+          dpkg-deb --contents dist/reeve-gui_*.deb | grep -q usr/lib/systemd/user/reeve-tray.service
+          dpkg-deb --contents dist/reeve-gui_*.deb | grep -q usr/lib/systemd/user/reeved.service.d/tray.conf
           ls -l dist/
       - uses: actions/upload-artifact@v4
         with:
@@ -253,7 +257,10 @@ jobs:
           apt-get install -y --no-install-recommends ./dist/reeve_*.deb ./dist/reeve-gui_*.deb
           /usr/bin/reeve-gui --version
           test -f /usr/share/applications/systems.zypher.reeve.desktop
+          test -f /usr/lib/systemd/user/reeve-tray.service
+          test -f /usr/lib/systemd/user/reeved.service.d/tray.conf
           apt-get remove -y -qq reeve-gui reeve > /dev/null
+          test ! -e /usr/lib/systemd/user/reeve-tray.service
           test ! -e /usr/bin/reeve-gui && test ! -e /usr/bin/reeve
       - name: sign the checksums
         id: sign
@@ -284,8 +291,9 @@ jobs:
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: installer, from the signed release files
         # dist/ served as a release mirror: install from it as a user would,
-        # signature and checksums checked, into a scratch home. Then the same
-        # files with one checksum changed after signing must be refused.
+        # signature and checksums checked, into a scratch home. The one command
+        # puts the window in on a desktop and leaves it out elsewhere. Then the
+        # same files with one checksum changed after signing must be refused.
         if: steps.sign.outputs.signed == 'true'
         run: |
           set -eu
@@ -306,13 +314,54 @@ jobs:
           sleep 2
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME"
-          REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start --gui
+          # A desktop session, no flags: the terminal and the window.
+          DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start
           "$HOME/.local/bin/reeve" --version
           test -x "$HOME/.local/bin/reeve-gui"
           grep -q "^Exec=$HOME/.local/bin/reeve-gui$" "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
+          grep -q "^ExecStart=$HOME/.local/bin/reeve-gui tray$" "$HOME/.local/share/systemd/user/reeve-tray.service"
+          grep -q "^Wants=reeve-tray.service$" "$HOME/.local/share/systemd/user/reeved.service.d/tray.conf"
           ./install.sh --user --uninstall
           test ! -e "$HOME/.local/bin/reeve-gui"
           test ! -e "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
+          test ! -e "$HOME/.local/share/systemd/user/reeve-tray.service"
+          test ! -e "$HOME/.local/share/systemd/user/reeved.service.d/tray.conf"
+          # No desktop session (a server, SSH): the terminal only, and why.
+          env -u DISPLAY -u WAYLAND_DISPLAY XDG_SESSION_TYPE=tty REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 \
+            ./install.sh --user --no-start > "$RUNNER_TEMP/ssh.log"
+          grep -q "installing the terminal only: there's no desktop session here" "$RUNNER_TEMP/ssh.log"
+          test -x "$HOME/.local/bin/reeve" && test ! -e "$HOME/.local/bin/reeve-gui"
+          # An update of that install, now on a desktop, keeps it terminal only.
+          DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start
+          test ! -e "$HOME/.local/bin/reeve-gui"
+          ./install.sh --user --uninstall
+          # --no-gui on a desktop.
+          DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start --no-gui
+          test -x "$HOME/.local/bin/reeve" && test ! -e "$HOME/.local/bin/reeve-gui"
+          ./install.sh --user --uninstall
+          # The default system install, the way most people run it (as root
+          # here, so no sudo). A desktop gets both; no session, the terminal.
+          DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --no-start
+          test -x /usr/local/bin/reeve && test -x /usr/local/bin/reeve-gui
+          test -f /usr/local/lib/systemd/user/reeve-tray.service
+          test -f /usr/local/lib/systemd/user/reeved.service.d/tray.conf
+          ./install.sh --uninstall
+          test ! -e /usr/local/bin/reeve && test ! -e /usr/local/bin/reeve-gui
+          test ! -e /usr/local/lib/systemd/user/reeve-tray.service
+          env -u DISPLAY -u WAYLAND_DISPLAY REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --no-start
+          test -x /usr/local/bin/reeve && test ! -e /usr/local/bin/reeve-gui
+          ./install.sh --uninstall
+          test ! -e /usr/local/bin/reeve
+          # --gui and a release without the window: refused before anything
+          # is downloaded or installed, with the way forward.
+          mkdir -p "$RUNNER_TEMP/nowin"
+          cp "dist/reeve-$TARGET.tar.gz" "$RUNNER_TEMP/nowin/"
+          grep -v " \*\{0,1\}reeve-gui-" dist/SHA256SUMS > "$RUNNER_TEMP/nowin/SHA256SUMS"
+          if ./install.sh --user --no-start --gui --from "$RUNNER_TEMP/nowin/reeve-$TARGET.tar.gz" 2> "$RUNNER_TEMP/nowin.log"; then
+            echo "::error::--gui installed from a release without the window"; exit 1
+          fi
+          grep -q "has no window: it first came in Reeve 0.14.0" "$RUNNER_TEMP/nowin.log"
+          test ! -e "$HOME/.local/bin/reeve"
           if REEVE_DOWNLOAD_URL=http://127.0.0.1:8766 ./install.sh --user --no-start; then
             echo "::error::the installer took checksums changed after signing"; exit 1
           fi
