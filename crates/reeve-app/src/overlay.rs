@@ -1681,13 +1681,16 @@ mod tests {
         after[0].status = S::Dismissed;
         p.refresh(after);
         assert_eq!(p.selected().map(|f| f.id.as_str()), Some("b"));
-        // Undone under "undoable": the same for receipts.
-        r.list.kind = 2;
+        // The same for receipts: under "changes", the selected one turns
+        // out to be a read (T0) on reload, and the selection moves to the
+        // other change still shown.
+        r.list.kind = 1;
         r.sel = 0;
+        assert_eq!(r.selected().map(|x| x.seq), Some(3));
         let mut items = r.items.clone();
-        items[0].undo = None;
+        items[0].tier = Tier::T0;
         r.load(items);
-        assert!(r.selected().is_none() || r.shown().contains(&r.sel));
+        assert_eq!(r.selected().map(|x| x.seq), Some(1));
     }
 
     #[test]
