@@ -8,7 +8,7 @@ An **operator harness**: an agent that runs on your computer and manages it for 
 coding agent. It keeps the machine healthy, tidy, and configured. It gives receipts for everything
 it does, and it learns how your system behaves.
 
-> **Status: 0.9 (Fedora, Arch, and Debian; standing orders; skills; signed releases; OpenRouter, Anthropic, or any OpenAI-compatible model).** Reeve manages this machine with you:
+> **Status: 0.16 (Fedora, Arch, and Debian; in a terminal or a desktop window; standing orders; skills; signed releases; OpenRouter, Anthropic, any OpenAI-compatible model, or one on this machine).** Reeve manages this machine with you:
 > - files anywhere, including root-owned ones
 > - packages, services, logs, and processes
 > - shell, with `sudo` through its own password prompt
@@ -17,6 +17,13 @@ it does, and it learns how your system behaves.
 > watches it with rules. Standing orders are the one way it acts on its own: work you wrote down, run when
 > a finding or a schedule calls for it, inside a hard scope and budget. See [`design.md`](https://codevault.sh/zypher-systems/Reeve/blob/HEAD/design.md) and
 > [`DECISIONS.md`](https://codevault.sh/zypher-systems/Reeve/blob/HEAD/DECISIONS.md).
+
+Reeve runs in a terminal or in a desktop window. Both are the same agent, with the same approvals, receipts and
+memory, so use whichever suits the moment.
+
+![Reeve's board in a terminal: needs you, health, findings, activity, spend, changed, orders and memory, each on its own F-key](https://codevault.sh/zypher-systems/Reeve/raw/HEAD/docs/screenshots/tui-board.png)
+
+![The same board in Reeve's window, with a sidebar of areas and a composer along the bottom](https://codevault.sh/zypher-systems/Reeve/raw/HEAD/docs/screenshots/gui-board.png)
 
 ## Install
 
@@ -97,6 +104,79 @@ From source:
 
 ```sh
 cargo build --release --locked -p reeve-cli && ./target/release/reeve
+```
+
+## The TUI
+
+Home is the **board**: every tile at a glance, each on its own function key.
+
+| tile | shows |
+| --- | --- |
+| **F1 needs you** | the approval asking now, with its keys, then the fixes the drafter wrote while you were away |
+| **F2 health** | CPU over the last day, memory, swap, temperature, network, and disks |
+| **F3 findings** | what reeved noticed, worst first |
+| **F4 activity** | every receipt: what Reeve did, and which of it can be undone |
+| **F5 spend** | today by role and by hour, and the month |
+| **F6 changed** | packages, kernels, `/etc`, and services over the last day |
+| **F7 orders** | standing orders and when they run |
+| **F8 memory** | what Reeve has learned, newest first |
+
+Press a tile's key (or click it) to open it. It takes the main area: a list and, beside it, the selected
+item in detail. The other seven fold into a **strip** along the top that keeps their numbers live, so
+nothing useful is ever a screen away. `esc` goes back.
+
+The **chat** opens when you send something, or with `↑` from the board. It's the conversation and
+everything Reeve did in it, on one timeline: tool calls branch off Reeve's replies, a verified change is a
+bracket around its steps, and on a wide screen each model round shows its cost and the session's running
+total. An approval that arrives while you're in the chat asks there; on the board, it waits in F1.
+
+![An approval in the TUI: the same move, with the keys to approve, allow for the request or the session, or deny](https://codevault.sh/zypher-systems/Reeve/raw/HEAD/docs/screenshots/tui-approval.png)
+
+The composer is always at the bottom. On an open tile it knows what's selected: `?` asks Reeve about it.
+
+| key | does |
+| --- | --- |
+| `⏎` / `alt+⏎` | send / newline |
+| `F1`…`F8` | open a tile, from anywhere. Also `tab` / `shift+tab`, a click, or plain `1`…`8` on a tile |
+| `↑` | the chat, from the board (empty composer) |
+| `esc` | stop the running turn · back to where you were · the board |
+| `?` | on a tile: ask Reeve about what's selected |
+| `ctrl+k` | search everything: drafted fixes, findings, orders, memory, receipts, tiles, commands. `tab` asks Reeve instead |
+| `$` | the spend statement (from an empty composer) |
+| `/` | commands: `/providers`, `/model`, `/findings`, `/orders`, `/spend`, `/system`, `/memory`, `/report`, `/privacy`, `/observer`, `/reflect`, `/receipts`, `/new`, `/yolo`, `/help`, `/quit` |
+| `^p` / `^r` | `/providers` / activity (`u` undo, `v` verify) |
+| `^n` | a fresh session (`/new`): the chat clears and Reeve forgets the conversation; receipts, memory, findings, and the board stay. For leaving Reeve open as a dashboard between tasks |
+| `⏎` `a` `s` `n` | on an approval: approve · yes to the rest of this request (or of the verified change) · this kind of change all session · deny |
+| `^y` | YOLO: auto-approve T0–T2 actions. The safeguard floor still asks. |
+| `pgup` / `pgdn`, mouse wheel | scroll the chat |
+| `^c` | stop, clear, then quit |
+| `ctrl+l` | redraw the screen (if the terminal cleared it: Konsole's ctrl+shift+k does) |
+
+The default theme is `auto`: on Omarchy, Reeve takes Omarchy's current theme and follows
+`omarchy-theme-set` while it runs; elsewhere it's **slate** (cool near-black, filled tiles).
+`[ui] theme = "ink"` is the warm charcoal of 0.2.0, and `"brass"` the original navy and brass. A theme
+of your own goes in `~/.reeve/themes/<name>.toml` with the keys of Omarchy's `colors.toml`
+(`background`, `foreground`, `accent`, `red`, `green`, …), so any Omarchy theme's file works as it is:
+`theme = "<name>"`. With 16 colors or none, tiles get borders instead of fills.
+
+## The window
+
+`reeve-gui` is Reeve in a desktop window, beside the TUI rather than in place of it: the same agent,
+approvals and receipts, made for the mouse. The sidebar holds the chat, the board and every area (needs you,
+health, findings, activity, spend, changed, orders, memory), each with a live count. Buttons, menus and
+right-click menus do what the TUI's keys do; the keys are still there, listed behind the **?** button (Keyboard
+shortcuts). It has the standing-order form, an editor for notes, skills and order files, search across
+everything, sudo's password dialog, and Settings for connections, keys and models.
+
+![An approval in the window: Reeve asks to move an ISO to ~/ISOs, with Approve, Allow and Deny, and says the move can be undone](https://codevault.sh/zypher-systems/Reeve/raw/HEAD/docs/screenshots/gui-approval.png)
+
+Only one front end runs at a time, so a window opened while the TUI runs (or the other way round) says
+which one is open. It comes as the `reeve-gui` package beside `reeve` (or `install.sh --gui`), and
+`reeve update` updates both. From source it needs the webkit2gtk 4.1 development files (`webkit2gtk4.1-devel` on Fedora, `libwebkit2gtk-4.1-dev` on
+Debian and Ubuntu, `webkit2gtk-4.1` on Arch):
+
+```sh
+cargo run --release -p reeve-gui
 ```
 
 ## Commands
@@ -195,7 +275,8 @@ edit, or delete any of it, by hand or in `/memory`.
 - **Reflection:** at `/new` (or `/reflect`), one model call reads the session and proposes memories. After a
   restart, recent sessions that were never reflected on are caught up. `[memory] auto_reflect = false` turns
   this off.
-- **Baselines** arrive with the observer in M4.
+- **Baselines** are what normal looks like here, learned by reeved: the usual CPU, memory and temperature,
+  how fast each disk grows, and each unit's usual log rate. It rewrites these notes every hour.
 
 ## The observer (`reeved`)
 
@@ -325,73 +406,6 @@ Reeve reads your machine, so what it sends a model could include keys from dotfi
 - Local models are never masked, since nothing leaves.
 
 It's pattern matching, not a guarantee: a secret in a format Reeve doesn't recognize gets through.
-
-## The window (early)
-
-`reeve-gui` is Reeve in a desktop window, beside the TUI rather than in place of it: the same agent,
-approvals and receipts, made for the mouse. The board, the chat, approval cards, sudo's password dialog,
-every area (undo from Activity, findings, orders, memory and skills, health, spend), Settings for
-connections, keys and models, search, the standing-order form and an editor for notes, skills and
-order files are there. Only one front end runs at a time, so a
-window opened while the TUI runs (or the other way round) says which one is open. It comes as
-the `reeve-gui` package beside `reeve` (or `install.sh --gui`), and `reeve update` updates both. From source
-it needs the webkit2gtk 4.1 development files (`webkit2gtk4.1-devel` on Fedora, `libwebkit2gtk-4.1-dev` on
-Debian and Ubuntu, `webkit2gtk-4.1` on Arch):
-
-```sh
-cargo run --release -p reeve-gui
-```
-
-## The TUI
-
-Home is the **board**: every tile at a glance, each on its own function key.
-
-| tile | shows |
-| --- | --- |
-| **F1 needs you** | the approval asking now, with its keys, then the fixes the drafter wrote while you were away |
-| **F2 health** | CPU over the last day, memory, swap, temperature, network, and disks |
-| **F3 findings** | what reeved noticed, worst first |
-| **F4 activity** | every receipt: what Reeve did, and which of it can be undone |
-| **F5 spend** | today by role and by hour, and the month |
-| **F6 changed** | packages, kernels, `/etc`, and services over the last day |
-| **F7 orders** | standing orders and when they run |
-| **F8 memory** | what Reeve has learned, newest first |
-
-Press a tile's key (or click it) to open it. It takes the main area: a list and, beside it, the selected
-item in detail. The other seven fold into a **strip** along the top that keeps their numbers live, so
-nothing useful is ever a screen away. `esc` goes back.
-
-The **chat** opens when you send something, or with `↑` from the board. It's the conversation and
-everything Reeve did in it, on one timeline: tool calls branch off Reeve's replies, a verified change is a
-bracket around its steps, and on a wide screen each model round shows its cost and the session's running
-total. An approval that arrives while you're in the chat asks there; on the board, it waits in F1.
-
-The composer is always at the bottom. On an open tile it knows what's selected: `?` asks Reeve about it.
-
-| key | does |
-| --- | --- |
-| `⏎` / `alt+⏎` | send / newline |
-| `F1`…`F8` | open a tile, from anywhere. Also `tab` / `shift+tab`, a click, or plain `1`…`8` on a tile |
-| `↑` | the chat, from the board (empty composer) |
-| `esc` | stop the running turn · back to where you were · the board |
-| `?` | on a tile: ask Reeve about what's selected |
-| `ctrl+k` | search everything: drafted fixes, findings, orders, memory, receipts, tiles, commands. `tab` asks Reeve instead |
-| `$` | the spend statement (from an empty composer) |
-| `/` | commands: `/providers`, `/model`, `/findings`, `/orders`, `/spend`, `/system`, `/memory`, `/report`, `/privacy`, `/observer`, `/reflect`, `/receipts`, `/new`, `/yolo`, `/help`, `/quit` |
-| `^p` / `^r` | `/providers` / activity (`u` undo, `v` verify) |
-| `^n` | a fresh session (`/new`): the chat clears and Reeve forgets the conversation; receipts, memory, findings, and the board stay. For leaving Reeve open as a dashboard between tasks |
-| `⏎` `a` `s` `n` | on an approval: approve · yes to the rest of this request (or of the verified change) · this kind of change all session · deny |
-| `^y` | YOLO: auto-approve T0–T2 actions. The safeguard floor still asks. |
-| `pgup` / `pgdn`, mouse wheel | scroll the chat |
-| `^c` | stop, clear, then quit |
-| `ctrl+l` | redraw the screen (if the terminal cleared it: Konsole's ctrl+shift+k does) |
-
-The default theme is `auto`: on Omarchy, Reeve takes Omarchy's current theme and follows
-`omarchy-theme-set` while it runs; elsewhere it's **slate** (cool near-black, filled tiles).
-`[ui] theme = "ink"` is the warm charcoal of 0.2.0, and `"brass"` the original navy and brass. A theme
-of your own goes in `~/.reeve/themes/<name>.toml` with the keys of Omarchy's `colors.toml`
-(`background`, `foreground`, `accent`, `red`, `green`, …), so any Omarchy theme's file works as it is:
-`theme = "<name>"`. With 16 colors or none, tiles get borders instead of fills.
 
 ## Layout
 
