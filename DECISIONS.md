@@ -2,6 +2,68 @@
 
 Why, not what. Newest first. Each entry: Decision / Chosen vs rejected / Why / Where / Residual risk.
 
+### 2026-12-17: The catch-up plan from the gap analysis, and the choices it needed
+- **Decision:** Reeve's gaps against the field are scheduled as tasks on codevault, from 0.16.1 to 0.30.0. The gap analysis is at https://claude.ai/artifact/2XuWaZzmQ4fGe7Kmgc13AM (80 gaps). It compared Reeve with:
+  - AI terminal agents;
+  - assistants built into the OS;
+  - always-on personal agents;
+  - AI for server operations;
+  - classic Linux admin tools;
+  - agent safety work.
+
+  The order is:
+  1. **0.16.1–0.16.4:** fixes, and the review follow-ups #22, #36, #31 and #26, taken out of Later.
+  2. **0.17.0:** parity between the TUI and the window, with automated GUI tests (#103–#108).
+  3. **0.18.0:** settings everywhere (#34).
+  4. **0.19.0:** records and undo you can trust.
+  5. **0.20.0:** sessions that last.
+  6. **0.21.0:** the sandbox. Work on it starts alongside 0.19.0 and 0.20.0.
+  7. **0.22.0:** snapshots and rollback.
+  8. **0.23.0:** running unattended.
+  9. **0.24.0:** first run, accessibility and docs.
+  10. **0.25.0:** approvals and models.
+  11. **0.26.0:** the observer.
+  12. **0.27.0:** views of the machine.
+  13. **0.28.0:** admin tools.
+  14. **0.29.0:** distro reach.
+  15. **0.30.0:** extensibility.
+
+  Every task names its reeve-app, TUI and GUI work (2026-12-03). Milestones are titled by planned version and renamed at the tag, aiming for one feature patch per milestone.
+- **The owner's choices (2026-12-17):**
+  - **Everything parked gets scheduled.** #19 is closed, and its controls became tasks: snapshot rollback #64 and bulk undo #65 (0.22.0); snooze and bulk findings actions #89 (0.26.0); board customization #96 (0.27.0); and the Privacy, Observer and Updates settings sections (#34).
+  - **openSUSE and zypper** (#61) are scheduled in 0.29.0 without conditions.
+  - **Approval modes with a timer** (#99) are capped at T1. Rejected: a timed auto mode for T2 package installs, because T2 and T3 ask every time and session YOLO is the only exception (2026-09-27, 2026-09-29).
+  - **YOLO stays per session.** Rejected: a saved YOLO default in #34.
+  - **A reboot stays T2 but becomes owner_only** (#54), both in `sys_reboot` and for the shell's `reboot`, `shutdown -r` and `systemctl reboot`. YOLO, a session or change yes, and standing orders never cover it. Rejected: T3, because a reboot is disruptive but not destructive.
+  - **The sandbox** (#56) is an in-house wrapper on the `landlock` crate plus seccomp and no_new_privs, with bubblewrap as the fallback. Where neither is available, Reeve states the trust model honestly. Network access is on or off. An approving egress allowlist is #102 (0.25.0).
+    - Rejected nono-rs: a young third-party crate at the trust boundary.
+  - **MCP, both halves:**
+    - the client (#53) holds external tools at T2 by default, under tiers, receipts and approvals;
+    - the server (#58) is read-only.
+  - **The smart-approve classifier for T1 (G18) is ruled out.** It cuts against "only Reeve's own checks count", and saved rules (#97) and timed modes (#99) already cut down on prompts.
+  - **The 1.0 gate:** each open §14 item is a task in the `1.0` milestone (#126–#137). Each one names the version tasks that complete it. Reaching the end makes 1.0 possible; the owner decides.
+  - **Packages** (#115) go to codevault's own rpm and deb registries first, then COPR and the AUR. The AUR maintainer account is the owner's to set up.
+  - **aarch64** (#116) ships the CLI and reeved only, with no window. Correction to 2026-10-30, "The release carries every package": releases have been x86_64 only since 0.9.2 (docs/releases/v0.9.2.md).
+  - **Image input** (#101) is opt-in and off by default, with a warning that images leave the machine.
+- **Not doing,** each with its reason in the analysis:
+  - approving from a phone or remotely (the tray mustn't become a new way to make Reeve act; one front end at a time);
+  - managing several machines over SSH;
+  - native Responses, Gemini and Bedrock wires;
+  - cron syntax for orders;
+  - run0 and doas for running as root;
+  - NixOS, Alpine, Void and Gentoo layers;
+  - shipping receipts to OpenTelemetry or a SIEM;
+  - localization for now;
+  - a system-scope reeved.
+- **Why:** The analysis found that Reeve leads the field on trust: system-level undo, verified changes, the receipt chain, risk tiers keyed by what a command does, snapper pairs, spend caps and masking. It trails on three things:
+  - its own §14 promises;
+  - the basics every agent now ships (compaction and resume, MCP, saved rules, Updates and Services views, notification channels);
+  - parity between its two front ends.
+
+  The order fixes trust and parity before adding anything that widens what Reeve can do.
+- **Where:** codevault milestones 0.16.1–0.30.0 and 1.0; design.md §14 and §15 point at them.
+- **Residual risk:** later numbers are provisional, because each feature patch bumps MINOR when it merges. The plan is large, so expect milestones to be renamed and re-sequenced as work lands.
+
 ### 2026-12-03: One install command, which installs the window wherever it can run
 - **Decision:** `install.sh` with no flags installs the terminal and the window (with its tray icon) when all of these hold:
   - the machine is x86_64;

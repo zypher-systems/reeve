@@ -731,6 +731,8 @@ $XDG_RUNTIME_DIR/reeve/  # reeved.sock, askpass-<pid>.sock, window-<hash>.sock (
 
 ## 14. What 1.0 means
 
+*Open items are tracked as tasks in codevault's `1.0` milestone (#126–#137, from 2026-12-17). Each one names the version tasks that complete it.*
+
 1.0 is a gate, not a count. Reeve stays on 0.x (0.10, 0.11, and on) until every item below is
 done, and reaching the end of the list makes 1.0 possible, not automatic. A ticked box is done
 today; an open one is not, or not yet proven.
@@ -794,6 +796,8 @@ today; an open one is not, or not yet proven.
 ---
 
 ## 15. Road to the next releases
+
+*History only. From 2026-12-17, open work lives in codevault tasks and milestones (0.16.1–0.30.0, 1.0), planned from the gap analysis recorded in DECISIONS.md (2026-12-17). Items still open below, such as snapshots out of the box and long sessions, are now tasks #63 and #76.*
 
 Written 2026-10-29 against 0.7.1, from a day of field use and a 25-finding review of the code
 (referred to below as G01–G25). The review's own words: this is not a missing-feature problem; the
