@@ -25,7 +25,7 @@ use reeve_observer::Sampler;
 
 use crate::draw::draw;
 use crate::theme::{ColorMode, Theme};
-use crate::view::{Screen, Speaker, View};
+use crate::view::{Screen, View};
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
@@ -164,57 +164,18 @@ fn event_loop(
                 }
             }
         }
-        if let Some(path) = view.edit_file.take() {
-            let before = std::fs::read(&path).ok();
+        // `$EDITOR` gets the terminal, on a copy; the copy is saved only
+        // over what was opened (see `crate::edit`).
+        while crate::edit::wanted(view) {
             restore(app.cfg.ui.mouse);
-            let editor = std::env::var("VISUAL")
-                .or_else(|_| std::env::var("EDITOR"))
-                .unwrap_or_else(|_| "nano".into());
-            let status = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(format!("{editor} \"$1\""))
-                .arg("sh")
-                .arg(&path)
-                .status();
+            crate::edit::edit(
+                app,
+                view,
+                &mut crate::edit::run_editor,
+                &mut crate::edit::ask_terminal,
+            );
             enter(app.cfg.ui.mouse)?;
             term.clear()?;
-            match status {
-                Ok(_) if path.starts_with(reeve_core::skills::Skills::new(&app.home).dir()) => {
-                    app.skill_edited(view, &path, before);
-                }
-                Ok(_) => app.order_edited(view, &path, before),
-                Err(e) => view.push(Speaker::Error, format!("couldn't run {editor}: {e}")),
-            }
-        }
-        // An id that isn't one file name opens nothing (and is said so).
-        let edit =
-            view.edit_request
-                .take()
-                .and_then(|(layer, id)| match app.memory.path(layer, &id) {
-                    Ok(path) => Some((layer, id, path)),
-                    Err(e) => {
-                        app.memory_note(view, Err(e.to_string()));
-                        None
-                    }
-                });
-        if let Some((layer, id, path)) = edit {
-            let before = std::fs::read_to_string(&path).ok();
-            restore(app.cfg.ui.mouse);
-            let editor = std::env::var("VISUAL")
-                .or_else(|_| std::env::var("EDITOR"))
-                .unwrap_or_else(|_| "nano".into());
-            let status = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(format!("{editor} \"$1\""))
-                .arg("sh")
-                .arg(&path)
-                .status();
-            enter(app.cfg.ui.mouse)?;
-            term.clear()?;
-            match status {
-                Ok(_) => app.edited(view, layer, &id, before),
-                Err(e) => view.push(Speaker::Error, format!("couldn't run {editor}: {e}")),
-            }
         }
         if view.quit {
             return Ok(());

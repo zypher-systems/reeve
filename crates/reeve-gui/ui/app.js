@@ -881,15 +881,51 @@ document.addEventListener("DOMContentLoaded", () => {
   // The TUI's /help, from search or typed: the shortcuts sheet.
   tauri.event.listen("help", () => { $("keys-modal").hidden = false; });
   // A file to edit, where the TUI would open $EDITOR.
+  // It stays open, with its text, until the controller says the save
+  // went through ("edit-saved"): a file changed or deleted since it was
+  // opened, or a write that fails, leaves the draft here to save again.
+  const editIdle = (label) => {
+    $("edit-ok").disabled = false;
+    $("edit-ok").textContent = label || "Save";
+  };
   tauri.event.listen("edit", (e) => {
     $("edit-title").textContent = "Edit " + e.payload.title;
     $("edit-path").textContent = e.payload.path;
     $("edit-text").value = e.payload.text;
+    $("edit-error").hidden = true;
+    $("edit-error").textContent = "";
+    editIdle();
     $("edit-modal").hidden = false;
     $("edit-text").focus();
   });
-  $("edit-ok").addEventListener("click", () => { $("edit-modal").hidden = true; call("edit_save", { text: $("edit-text").value }); });
-  $("edit-cancel").addEventListener("click", () => { $("edit-modal").hidden = true; call("edit_save", { text: null }); });
+  tauri.event.listen("edit-saved", (e) => {
+    const r = e.payload || {};
+    if (r.ok) {
+      $("edit-modal").hidden = true;
+      editIdle();
+      return;
+    }
+    $("edit-error").textContent = r.message || "Nothing was saved.";
+    $("edit-error").hidden = false;
+    editIdle(r.conflict ? "Save over it" : "Save");
+  });
+  $("edit-ok").addEventListener("click", () => {
+    if ($("edit-ok").disabled) return;
+    // One save at a time: a second click can't write over a conflict
+    // before its message is read.
+    $("edit-ok").disabled = true;
+    $("edit-ok").textContent = "Saving…";
+    invoke("edit_save", { text: $("edit-text").value }).catch((err) => {
+      $("edit-error").textContent = "Nothing was saved: " + String(err);
+      $("edit-error").hidden = false;
+      editIdle();
+    });
+  });
+  $("edit-cancel").addEventListener("click", () => {
+    $("edit-modal").hidden = true;
+    editIdle();
+    call("edit_save", { text: null });
+  });
   // Listen first, then ask: the answer is a "state" event.
   tauri.event.listen("state", (e) => draw(e.payload)).then(() => invoke("hello"));
 });

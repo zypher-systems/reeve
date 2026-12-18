@@ -5,6 +5,7 @@
 pub mod board;
 pub mod cards;
 pub mod draw;
+pub mod edit;
 pub mod ledger;
 pub mod orderform;
 pub mod panels;

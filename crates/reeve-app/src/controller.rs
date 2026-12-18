@@ -1560,7 +1560,9 @@ impl App {
         };
         let after = std::fs::read_to_string(&path).ok();
         let msg = match (before, after) {
-            (Some(b), Some(a)) if a != b => {
+            // A note written where there was none (put back over a
+            // deletion) is an edit too, not "no changes".
+            (b, Some(a)) if b.as_deref() != Some(a.as_str()) => {
                 let mut n = reeve_core::memory::Note::parse(layer, id, &a);
                 n.source = "user".into();
                 if n.status == NoteStatus::New {
@@ -2974,5 +2976,130 @@ mod tests {
             note.contains("thrown away") && note.contains("e on it brings them back"),
             "{note}"
         );
+    }
+
+    /// The pre-image the newest receipt's undo puts back.
+    fn last_pre(home: &std::path::Path) -> Option<Vec<u8>> {
+        let r = ReceiptBook::new(home).recent(1).pop().expect("a receipt");
+        let Some(reeve_core::undo::Undo::Files { changes }) = r.undo else {
+            panic!("a file receipt");
+        };
+        changes[0].pre.as_ref().map(|b| {
+            reeve_core::undo::UndoStore::new(home)
+                .get(&b.sha256)
+                .unwrap()
+        })
+    }
+
+    #[test]
+    fn the_windows_editor_never_saves_over_a_change_made_meanwhile() {
+        use crate::editsave::{EditSaved, Editing};
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let skills = reeve_core::skills::Skills::new(dir.path());
+        std::fs::create_dir_all(skills.dir()).unwrap();
+        let path = skills.path("tidy").unwrap();
+        std::fs::write(&path, "opened").unwrap();
+        view.edit_file = Some(path.clone());
+        let mut editing = app.edit_open(&mut view).unwrap().unwrap().editing;
+        assert_eq!(
+            editing,
+            Editing::File(path.clone(), Some(b"opened".to_vec()))
+        );
+
+        // Changed elsewhere while open: nothing written, no receipt, the
+        // other change kept.
+        std::fs::write(&path, "theirs").unwrap();
+        let saved = app.edit_save(&mut view, &mut editing, "mine");
+        assert!(matches!(saved, EditSaved::Conflict(_)), "{saved:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+        assert!(ReceiptBook::new(dir.path()).recent(1).is_empty());
+
+        // Saving again writes over that version, and the receipt's undo
+        // puts back what was really replaced, not what was first opened.
+        assert_eq!(
+            app.edit_save(&mut view, &mut editing, "mine"),
+            EditSaved::Saved
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+        assert_eq!(last_pre(dir.path()).as_deref(), Some(&b"theirs"[..]));
+
+        // Deleted while open: not written back unasked.
+        view.edit_file = Some(path.clone());
+        let mut editing = app.edit_open(&mut view).unwrap().unwrap().editing;
+        std::fs::remove_file(&path).unwrap();
+        let saved = app.edit_save(&mut view, &mut editing, "back");
+        assert!(
+            matches!(&saved, EditSaved::Conflict(w) if w.contains("was deleted")),
+            "{saved:?}"
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_draft_and_its_baseline() {
+        use crate::editsave::EditSaved;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let orders = reeve_core::orders::Orders::new(dir.path());
+        std::fs::create_dir_all(orders.dir()).unwrap();
+        let path = orders.path("nightly").unwrap();
+        std::fs::write(&path, "opened").unwrap();
+        view.edit_file = Some(path.clone());
+        let mut editing = app.edit_open(&mut view).unwrap().unwrap().editing;
+        let was = editing.clone();
+        // Something that can't be read or replaced as a file (as root too).
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let saved = app.edit_save(&mut view, &mut editing, "mine");
+        assert!(matches!(saved, EditSaved::Failed(_)), "{saved:?}");
+        assert_eq!(editing, was, "a retry is checked against the same file");
+        assert!(path.is_dir());
+        assert!(ReceiptBook::new(dir.path()).recent(1).is_empty());
+        // Put right, the retry goes through and receipts the real before.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "opened").unwrap();
+        assert_eq!(
+            app.edit_save(&mut view, &mut editing, "mine"),
+            EditSaved::Saved
+        );
+        assert_eq!(last_pre(dir.path()).as_deref(), Some(&b"opened"[..]));
+    }
+
+    #[test]
+    fn a_note_changed_meanwhile_isnt_overwritten_by_the_windows_editor() {
+        use crate::editsave::EditSaved;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let mut n = reeve_core::memory::Note::new(Layer::Runbooks, "disk", "first", "survey");
+        app.memory.put(&mut n, false).unwrap();
+        let path = app.memory.path(Layer::Runbooks, &n.id).unwrap();
+        view.edit_request = Some((Layer::Runbooks, n.id.clone()));
+        let opened = app.edit_open(&mut view).unwrap().unwrap();
+        let mut editing = opened.editing;
+        let draft = opened.text.replace("first", "mine");
+        let mut other = n.clone();
+        other.body = "second".into();
+        app.memory.put(&mut other, true).unwrap();
+        let theirs = std::fs::read(&path).unwrap();
+        let saved = app.edit_save(&mut view, &mut editing, &draft);
+        assert!(matches!(saved, EditSaved::Conflict(_)), "{saved:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), theirs);
+        // Deleted, then put back by a second save: still the owner's edit.
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            app.edit_save(&mut view, &mut editing, &draft),
+            EditSaved::Conflict(_)
+        ));
+        assert_eq!(
+            app.edit_save(&mut view, &mut editing, &draft),
+            EditSaved::Saved
+        );
+        let back = app.memory.get(&n.id).unwrap();
+        assert_eq!(back.source, "user");
+        assert!(back.body.contains("mine"));
     }
 }
