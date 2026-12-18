@@ -43,6 +43,12 @@ say() { printf '%s\n' "$*"; }
 warn() { printf 'reeve install: %s\n' "$*" >&2; }
 die() { printf 'reeve install: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "needs $1"; }
+# $1 as one word for sh to read back: in single quotes, each ' as '\''.
+# The `.` keeps a trailing newline from `$( )`.
+sh_quote() {
+    _q=$(printf '%s.' "$1" | sed "s/'/'\\\\''/g")
+    printf "'%s'" "${_q%.}"
+}
 # A line of file $1 starts with the text $2. Text, not a pattern: a bindir
 # can hold . [ * and the like, which grep would read as wildcards.
 line_starts() {
@@ -65,7 +71,7 @@ uninstall=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --user) mode=user ;;
-        --prefix) prefix="${2:?--prefix needs a directory}"; prefix_flag=" --prefix $prefix"; shift ;;
+        --prefix) prefix="${2:?--prefix needs a directory}"; prefix_flag=" --prefix $(sh_quote "$prefix")"; shift ;;
         --version) version="${2:?--version needs a tag}"; shift ;;
         --no-service) service=0 ;;
         --no-start) start=0 ;;
@@ -399,6 +405,9 @@ if [ "$gui" -eq 1 ]; then
             systemctl --user daemon-reload
             if systemctl --user is-active --quiet reeved.service; then
                 # A restart picks up a new binary on an update.
+                # Starts of reeved count against the icon's start limit
+                # too: clear it, or a few quick restarts fail this one.
+                systemctl --user reset-failed reeve-tray.service >/dev/null 2>&1 || true
                 systemctl --user restart reeve-tray.service >/dev/null 2>&1 || warn "couldn't start the tray icon; check: systemctl --user status reeve-tray"
             fi
         fi

@@ -9,6 +9,8 @@ PartOf=reeved.service
 After=reeved.service graphical-session.target
 # Without a session bus it can't start: give up after a few tries instead
 # of restarting forever.
+# reeved's starts start this one too; they don't count here, because
+# reeved.service.d/tray.conf clears the count each time reeved starts.
 StartLimitIntervalSec=120
 StartLimitBurst=4
 
