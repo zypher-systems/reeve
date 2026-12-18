@@ -776,7 +776,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             Settings::path(home.path()),
-            "[ui]\ntheme = \"ink\"\n[ui.filters]\nactivity = \"failed\"\n",
+            "[ui]\ntheme = \"ink\"\nsidebar = true\n[ui.filters]\nactivity = \"failed\"\n",
         )
         .unwrap();
         let r = Remembered::with_quiet(home.path(), Duration::from_secs(60));
@@ -785,6 +785,11 @@ mod tests {
         let s = Settings::load(home.path()).unwrap();
         // Appearance's theme, beside the remembered state, stays as set.
         assert_eq!(s.ui.theme.as_deref(), Some("ink"));
+        // And a key from a newer version.
+        assert_eq!(
+            s.kept["ui"].get("sidebar").and_then(|v| v.as_bool()),
+            Some(true)
+        );
         assert_eq!(
             s.ui.filters.get("activity").map(String::as_str),
             Some("failed")

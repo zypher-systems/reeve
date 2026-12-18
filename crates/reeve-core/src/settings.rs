@@ -8,6 +8,15 @@
 //! config.toml still shows for everything not changed in the app. What
 //! is never kept here: API keys (they live in `keys/`), and a YOLO
 //! default (YOLO is for one session only, decided 2026-12-17).
+//!
+//! What this version doesn't read survives a save, in every table: keys
+//! a newer Reeve wrote (a later `[ui.window]` key, a new section, a new
+//! setting under `[observer]`), and a value written by hand that this
+//! version can't use. [`Settings::load`] keeps whatever the typed struct
+//! wouldn't write back ([`Settings::kept`]), and [`Settings::save`] puts
+//! it back beneath what the struct writes, so a save from either front
+//! end, or from the remembered window and filters, drops nothing it
+//! didn't change. The one exception is a `yolo`, which is dropped.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -80,10 +89,11 @@ pub struct Settings {
     /// window's geometry) and `[ui.filters]` (each list's filter).
     #[serde(skip_serializing_if = "UiSettings::is_empty")]
     pub ui: UiSettings,
-    /// Tables and keys this version doesn't know (written by a newer
-    /// Reeve), kept as they are so a save doesn't drop them.
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, toml::Value>,
+    /// What the file held that this version doesn't write back, in any
+    /// table: kept as read, and written back beneath what's set here.
+    /// Filled by [`Settings::load`]; see the module's notes.
+    #[serde(skip)]
+    pub kept: toml::Table,
 }
 
 fn is_default<T: Default + PartialEq>(t: &T) -> bool {
@@ -186,9 +196,6 @@ pub struct UiSettings {
     /// `findings`): a name from that screen's filters.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub filters: BTreeMap<String, String>,
-    /// Keys this version doesn't know (a newer Reeve's), kept as written.
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, toml::Value>,
 }
 
 impl UiSettings {
@@ -199,7 +206,6 @@ impl UiSettings {
             && self.animate.is_none()
             && self.window.is_none()
             && self.filters.is_empty()
-            && self.extra.is_empty()
     }
 
     /// Read from whatever `[ui]` holds, keeping what makes sense.
@@ -225,9 +231,9 @@ impl UiSettings {
                             .collect();
                     }
                 }
-                _ => {
-                    ui.extra.insert(k, v);
-                }
+                // Kept by `Settings::load`, with everything else this
+                // version doesn't read.
+                _ => {}
             }
         }
         ui
@@ -262,9 +268,6 @@ pub struct WindowState {
     /// the page's CSS pixels.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub panes: BTreeMap<String, u32>,
-    /// Keys this version doesn't know, kept as written.
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, toml::Value>,
 }
 
 impl WindowState {
@@ -292,9 +295,7 @@ impl WindowState {
                             .collect();
                     }
                 }
-                _ => {
-                    w.extra.insert(k, v);
-                }
+                _ => {}
             }
         }
         Some(w)
@@ -312,11 +313,40 @@ impl Settings {
         let path = Self::path(home);
         match fs::read_to_string(&path) {
             Ok(text) => {
-                toml::from_str(&text).map_err(|e| Error::Config(format!("{}: {e}", path.display())))
+                Self::parse(&text).map_err(|e| Error::Config(format!("{}: {e}", path.display())))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// The file's text, with what the struct doesn't read kept aside.
+    fn parse(text: &str) -> std::result::Result<Self, String> {
+        let raw: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut s: Self = toml::Value::Table(raw.clone())
+            .try_into()
+            .map_err(|e: toml::de::Error| e.to_string())?;
+        let written = match toml::Value::try_from(&s).map_err(|e| e.to_string())? {
+            toml::Value::Table(t) => t,
+            _ => toml::Table::new(),
+        };
+        let mut kept = unwritten(&raw, &written);
+        // Never kept: a YOLO default (by hand, at the top or under
+        // [approvals]), and a key in a connection (keys live in `keys/`).
+        kept.remove("yolo");
+        if let Some(toml::Value::Table(a)) = kept.get_mut("approvals") {
+            a.remove("yolo");
+        }
+        if let Some(toml::Value::Table(conns)) = kept.get_mut("connections") {
+            for (_, c) in conns.iter_mut() {
+                if let toml::Value::Table(c) = c {
+                    c.remove("api_key");
+                }
+            }
+        }
+        kept.retain(|_, v| !matches!(v, toml::Value::Table(t) if t.is_empty()));
+        s.kept = kept;
+        Ok(s)
     }
 
     /// Read, change and write under a lock, so two TUIs never drop each
@@ -354,7 +384,19 @@ impl Settings {
         for c in clean.connections.values_mut() {
             c.api_key = None;
         }
-        let text = toml::to_string_pretty(&clean).map_err(|e| Error::Config(e.to_string()))?;
+        let text = if self.kept.is_empty() {
+            toml::to_string_pretty(&clean)
+        } else {
+            // What this version doesn't read goes back beneath what it set.
+            let mut all = match toml::Value::try_from(&clean) {
+                Ok(toml::Value::Table(t)) => t,
+                Ok(_) => toml::Table::new(),
+                Err(e) => return Err(Error::Config(e.to_string())),
+            };
+            put_back(&mut all, &self.kept);
+            toml::to_string_pretty(&all)
+        }
+        .map_err(|e| Error::Config(e.to_string()))?;
         crate::undo::write_atomic(
             &Self::path(home),
             format!(
@@ -476,6 +518,40 @@ impl Settings {
         // global `model =` from config.toml, or the pick would do nothing.
         if self.models.contains_key(&cfg.default_connection) {
             cfg.model = None;
+        }
+    }
+}
+
+/// What `raw` holds that `written` doesn't, table by table.
+fn unwritten(raw: &toml::Table, written: &toml::Table) -> toml::Table {
+    let mut out = toml::Table::new();
+    for (k, v) in raw {
+        match (v, written.get(k)) {
+            (_, None) => {
+                out.insert(k.clone(), v.clone());
+            }
+            (toml::Value::Table(r), Some(toml::Value::Table(w))) => {
+                let inner = unwritten(r, w);
+                if !inner.is_empty() {
+                    out.insert(k.clone(), toml::Value::Table(inner));
+                }
+            }
+            // Read and written: what's set now is what goes in.
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Put `kept` back into `all` wherever `all` doesn't say otherwise.
+fn put_back(all: &mut toml::Table, kept: &toml::Table) {
+    for (k, v) in kept {
+        match (all.get_mut(k), v) {
+            (None, _) => {
+                all.insert(k.clone(), v.clone());
+            }
+            (Some(toml::Value::Table(a)), toml::Value::Table(kv)) => put_back(a, kv),
+            _ => {}
         }
     }
 }
@@ -811,17 +887,18 @@ output_per_million = 4.0
             (ui.theme.as_deref(), ui.animate),
             (Some("ink"), Some(false))
         );
-        assert_eq!(ui.extra["future_key"], toml::Value::Integer(1));
+        assert_eq!(s.kept["ui"]["future_key"], toml::Value::Integer(1));
         assert_eq!(ui.window.and_then(|w| w.width), Some(900));
         assert_eq!(s.tray, Some(false));
-        assert_eq!(s.extra["future_top"], toml::Value::String("x".into()));
+        assert_eq!(s.kept["future_top"], toml::Value::String("x".into()));
         assert_eq!(
-            s.extra["later"].get("thing"),
+            s.kept["later"].get("thing"),
             Some(&toml::Value::Boolean(true))
         );
-        // And what this version knows isn't read twice into `extra`.
-        assert!(!s.extra.contains_key("ui") && !s.extra.contains_key("tray"));
-        assert!(!ui.extra.contains_key("theme"));
+        // And what this version knows isn't kept twice.
+        assert!(!s.kept.contains_key("tray"));
+        let kept_ui = s.kept["ui"].as_table().unwrap();
+        assert!(!kept_ui.contains_key("theme") && !kept_ui.contains_key("window"));
     }
 
     #[test]
@@ -839,7 +916,6 @@ output_per_million = 4.0
                 y: Some(40),
                 maximized: true,
                 panes: [("findings".to_string(), 420)].into(),
-                ..WindowState::default()
             });
         })
         .unwrap();
@@ -922,16 +998,15 @@ output_per_million = 4.0
         .unwrap();
         let back = Settings::load(home.path()).unwrap();
         assert_eq!(
-            back.extra.get("future").and_then(|v| v.as_str()),
+            back.kept.get("future").and_then(|v| v.as_str()),
             Some("yes")
         );
-        let later = back.extra.get("later").and_then(|v| v.as_table()).unwrap();
+        let later = back.kept.get("later").and_then(|v| v.as_table()).unwrap();
         assert!(later.get("when").unwrap().is_datetime());
         assert_eq!(later.get("list").unwrap().as_array().unwrap().len(), 2);
         assert_eq!(back.ui.theme.as_deref(), Some("ink"));
         assert_eq!(
-            back.ui
-                .extra
+            back.kept["ui"]
                 .get("sidebar")
                 .and_then(|v| v.get("open"))
                 .and_then(|v| v.as_bool()),
@@ -941,9 +1016,52 @@ output_per_million = 4.0
         let w = back.ui.window.unwrap();
         assert_eq!((w.width, w.height), (Some(1200), Some(800)));
         assert_eq!(
-            w.extra.get("monitor").and_then(|v| v.as_str()),
+            back.kept["ui"]["window"]
+                .get("monitor")
+                .and_then(|v| v.as_str()),
             Some("DP-1")
         );
+    }
+
+    /// One way to keep what this version doesn't read, in every table:
+    /// /settings's sections as well as [ui]; a yolo is still dropped, and
+    /// a value cleared here isn't brought back from what was read.
+    #[test]
+    fn unknown_keys_survive_in_every_section_but_yolo_does_not() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            Settings::path(home.path()),
+            "yolo = true\n[spend]\ndaily_usd = 5.0\nyearly_usd = 900.0\n\
+             [approvals]\nyolo = true\nundoable = true\n\
+             [observer]\nnotify = false\nquiet_hours = \"22-7\"\n\
+             [privacy]\nlevel = \"strict\"\nfuture_mode = 2\n\
+             [pricing.\"my/model\"]\ninput_per_million = 1.0\noutput_per_million = 2.0\ncached = 0.1\n",
+        )
+        .unwrap();
+        Settings::modify(home.path(), |s| {
+            s.spend.daily_usd = None;
+            s.updates.check = Some(false);
+        })
+        .unwrap();
+        let text = fs::read_to_string(Settings::path(home.path())).unwrap();
+        let back = Settings::load(home.path()).unwrap();
+        assert_eq!(back.spend.daily_usd, None, "cleared stays cleared: {text}");
+        assert_eq!(back.updates.check, Some(false));
+        assert_eq!(back.approvals.undoable, Some(true));
+        assert_eq!(back.observer.notify, Some(false));
+        for (table, key) in [
+            ("spend", "yearly_usd"),
+            ("observer", "quiet_hours"),
+            ("privacy", "future_mode"),
+        ] {
+            assert!(back.kept[table].get(key).is_some(), "{table}.{key}: {text}");
+        }
+        assert!(
+            back.kept["pricing"]["my/model"].get("cached").is_some(),
+            "{text}"
+        );
+        assert!(!text.contains("yolo"), "{text}");
+        assert!(!back.kept.contains_key("approvals"), "{text}");
     }
 
     #[test]
