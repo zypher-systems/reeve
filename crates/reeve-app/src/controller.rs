@@ -834,6 +834,11 @@ impl App {
                 if matches!(view.overlays.last(), Some(Overlay::Everything(_))) {
                     view.overlays.pop();
                 }
+                // Help already open goes, so it reopens over the same area
+                // rather than counting as a panel on top of it.
+                if matches!(view.overlays.last(), Some(Overlay::Help(_))) {
+                    view.overlays.pop();
+                }
                 // Anything else on top (a form keeps its draft) goes too.
                 if view.overlays.iter().any(|o| o.tile().is_none()) {
                     self.clear_overlays(view);
@@ -2810,7 +2815,24 @@ mod tests {
             app.perform(&mut view, Action::Command("/help"));
             assert_eq!(section(&view), Some(t.id()), "{t:?} from search");
             assert_eq!(view.overlays.len(), 2, "the area, then help");
-            view.overlays.pop();
+            // And again from search with help already up: still over the
+            // area, one help, and esc goes back to the area.
+            app.on_key(
+                &mut view,
+                KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL),
+            );
+            assert!(matches!(view.overlays.last(), Some(Overlay::Everything(_))));
+            app.perform(&mut view, Action::Command("/help"));
+            assert_eq!(section(&view), Some(t.id()), "{t:?} search over help");
+            assert_eq!(view.overlays.len(), 2, "{t:?}: the area, then one help");
+            app.on_key(&mut view, KeyEvent::from(KeyCode::Esc));
+            assert_eq!(section(&view), None);
+            assert_eq!(
+                view.screen(),
+                Screen::Tile(t),
+                "{t:?}: esc back to the area"
+            );
+            app.on_key(&mut view, KeyEvent::from(KeyCode::Esc));
         }
     }
 
