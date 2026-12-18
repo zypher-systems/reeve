@@ -140,11 +140,12 @@ The composer is always at the bottom. On an open tile it knows what's selected: 
 | `ctrl+k` | search everything: drafted fixes, findings, orders, memory, receipts, tiles, commands. `tab` asks Reeve instead |
 | `$` | the spend statement (from an empty composer) |
 | `/` | commands: `/providers`, `/model`, `/findings`, `/orders`, `/spend`, `/system`, `/memory`, `/report`, `/privacy`, `/observer`, `/reflect`, `/receipts`, `/new`, `/yolo`, `/help`, `/quit` |
-| `^p` / `^r` | `/providers` / activity (`u` undo, `v` verify) |
+| `^p` / `^r` | `/providers` / activity (`u` undo, `c` copy the target, `v` verify) |
 | `^n` | a fresh session (`/new`): the chat clears and Reeve forgets the conversation; receipts, memory, findings, and the board stay. For leaving Reeve open as a dashboard between tasks |
 | `⏎` `a` `s` `n` | on an approval: approve · yes to the rest of this request (or of the verified change) · this kind of change all session · deny |
 | `^y` | YOLO: auto-approve T0–T2 actions. The safeguard floor still asks. |
 | `pgup` / `pgdn`, mouse wheel | scroll the chat |
+| the mouse | a click opens a tile, picks a row or a tab, and presses any key shown as a key (` u  undo`); the wheel scrolls the chat, a list or a detail pane. `[ui] mouse = false` turns it off |
 | `^c` | stop, clear, then quit |
 | `ctrl+l` | redraw the screen (if the terminal cleared it: Konsole's ctrl+shift+k does) |
 

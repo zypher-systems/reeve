@@ -1,0 +1,24 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h    grok-4.7   tiered   reeved ●   hh:mm
+  F1  needs you   F2  health   F3  findings   F4  activity   F5  spend
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   hh:mm  ● you  which units failed this week?
+          │
+   hh:mm  ◆ reeve
+          │ Three units failed; one keeps failing.
+          │
+          │ unit              │ fails │ last │ why
+          │ ──────────────────┼───────┼──────┼───────────────────────────────
+          │ mailsync.service  │    14 │ Tue  │ exits 1: imap | timeout after
+          │                   │       │      │ the network comes up late on
+          │                   │       │      │ resume
+          │ cups.service      │     1 │ Mon  │ socket in use
+          │ bluetooth.service │     2 │ Sun  │ firmware not loaded
+          │
+          │ mailsync is the one to fix.
+
+
+
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   › ask Reeve anything · / commands
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

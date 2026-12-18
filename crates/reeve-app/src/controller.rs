@@ -77,6 +77,17 @@ pub struct App {
     pub front: String,
 }
 
+/// What the wheel turned over (see [`App::wheel`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wheel {
+    /// The conversation.
+    Chat,
+    /// A list.
+    List,
+    /// A detail pane beside a list.
+    Detail,
+}
+
 impl App {
     /// Start Reeve for a front end: read the machine, start the worker
     /// that owns the agent, and connect. `front` names the front end
@@ -828,6 +839,7 @@ impl App {
                 self.clear_overlays(view);
                 self.command(view, name);
             }
+            Action::Copy(text) => view.copy = Some(text),
             Action::ShowReceipt(seq) => {
                 self.open_tile(view, Tile::Activity);
                 if let Some(Overlay::Receipts(p)) = view.overlays.last_mut() {
@@ -1908,6 +1920,56 @@ impl App {
 
     /// Open a tile. Its screen is rebuilt from disk each time; spend keeps
     /// its range, and health and what changed their window.
+    /// A click on row `i` of the list on top (see [`Overlay::select`]).
+    pub fn click_row(&mut self, view: &mut View, i: usize) {
+        if let Some(top) = view.overlays.last_mut() {
+            top.select(i);
+        }
+    }
+
+    /// A click on tab `i` of the screen on top (see [`Overlay::pick_tab`]).
+    pub fn click_tab(&mut self, view: &mut View, i: usize) {
+        if let Some(top) = view.overlays.last_mut() {
+            top.pick_tab(i);
+        }
+    }
+
+    /// The wheel over the chat, a list, or a detail pane: the chat scrolls
+    /// three lines; a list moves its pick a row, as the arrow keys do; a
+    /// detail scrolls three lines where it scrolls, and otherwise moves the
+    /// list beside it. Over a panel whose arrows don't move a pick (help,
+    /// a form, a key or password entry) it does nothing
+    /// ([`Overlay::wheel_moves_pick`]).
+    pub fn wheel(&mut self, view: &mut View, over: Wheel, down: bool) {
+        match over {
+            Wheel::Chat => {
+                view.scroll = if down {
+                    view.scroll.saturating_sub(3)
+                } else {
+                    view.scroll + 3
+                };
+            }
+            Wheel::List | Wheel::Detail => {
+                if over == Wheel::Detail
+                    && view
+                        .overlays
+                        .last_mut()
+                        .is_some_and(|o| o.scroll_detail(down, 3))
+                {
+                    return;
+                }
+                // Only where the arrows move a pick: not while a filter or
+                // a secret is typed, not on a form, and not on help, which
+                // any key closes.
+                if !view.overlays.last().is_some_and(Overlay::wheel_moves_pick) {
+                    return;
+                }
+                let code = if down { KeyCode::Down } else { KeyCode::Up };
+                self.on_key(view, KeyEvent::new(code, KeyModifiers::NONE));
+            }
+        }
+    }
+
     pub fn open_tile(&mut self, view: &mut View, tile: Tile) {
         let keep_range = match view.overlays.first() {
             Some(Overlay::Spend(p)) => Some((p.range, p.sel)),
@@ -2614,6 +2676,88 @@ mod tests {
             front: "tui".into(),
         };
         (app, rx)
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_chat_and_moves_a_list_as_the_arrows_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.wheel(&mut view, Wheel::Chat, false);
+        app.wheel(&mut view, Wheel::Chat, false);
+        app.wheel(&mut view, Wheel::Chat, true);
+        assert_eq!(view.scroll, 3);
+        // Nothing open: the wheel over a list does nothing.
+        app.wheel(&mut view, Wheel::List, true);
+        assert!(view.overlays.is_empty());
+
+        let finding = |id: &str| {
+            serde_json::from_value::<reeve_core::findings::Finding>(serde_json::json!({
+                "id": id, "severity": "warning", "title": id, "detail": "",
+                "count": 1, "status": "open",
+                "first_seen": "2026-12-01T00:00:00Z", "last_seen": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        view.overlays
+            .push(Overlay::Findings(crate::overlay::FindingsPanel {
+                items: vec![finding("a"), finding("b")],
+                ..Default::default()
+            }));
+        app.wheel(&mut view, Wheel::List, true);
+        app.wheel(&mut view, Wheel::Detail, true);
+        let Some(Overlay::Findings(p)) = view.overlays.last() else {
+            panic!()
+        };
+        assert_eq!(
+            (p.sel, p.scroll),
+            (1, 3),
+            "the list moved, the detail scrolled"
+        );
+        // A filter being typed keeps the arrows' meaning to itself.
+        if let Some(Overlay::Findings(p)) = view.overlays.last_mut() {
+            p.list.typing = true;
+        }
+        app.wheel(&mut view, Wheel::List, false);
+        let Some(Overlay::Findings(p)) = view.overlays.last() else {
+            panic!()
+        };
+        assert!(p.list.typing && p.sel == 1);
+
+        app.click_row(&mut view, 0);
+        let Some(Overlay::Findings(p)) = view.overlays.last() else {
+            panic!()
+        };
+        assert_eq!((p.sel, p.scroll), (0, 0));
+    }
+
+    #[test]
+    fn the_wheel_leaves_help_and_the_forms_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let panels = [
+            Overlay::Help,
+            Overlay::Key(crate::overlay::KeyEntry::new("openrouter", false)),
+            Overlay::Add(crate::overlay::AddForm::new()),
+        ];
+        for o in panels {
+            view.overlays = vec![o.clone()];
+            for down in [true, false] {
+                app.wheel(&mut view, Wheel::List, down);
+                app.wheel(&mut view, Wheel::Detail, down);
+            }
+            assert_eq!(view.overlays, vec![o], "the wheel changed nothing");
+        }
+    }
+
+    #[test]
+    fn copying_leaves_the_text_for_the_front_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.perform(&mut view, Action::Copy("/etc/hosts".into()));
+        assert_eq!(view.copy.as_deref(), Some("/etc/hosts"));
     }
 
     fn asking(tier: Tier) -> Pending {

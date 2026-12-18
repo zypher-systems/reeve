@@ -347,6 +347,7 @@ button, input, textarea { font: inherit; color: inherit; }
 .md-table tr:last-child td { border-bottom: 0; }
 .md-table code { white-space: nowrap; }
 .md-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.md-table .mid { text-align: center; }
 
 .tool { background: var(--panel); border-radius: 10px; overflow: hidden; }
 .tool summary {

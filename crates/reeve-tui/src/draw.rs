@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, BorderType, Borders};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::board;
+use crate::mouse::{self, Hit, Pane};
 use crate::theme::Theme;
 use crate::view::{Screen, Tile, View};
 
@@ -18,16 +19,26 @@ pub(crate) const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴"
 /// Draw one frame.
 pub fn draw(f: &mut Frame, v: &View, t: &Theme) {
     let area = f.area();
+    mouse::clear();
     f.render_widget(Block::default().style(Style::default().bg(t.bg)), area);
     let a = board::areas(area, v);
     board::top_bar(f, a.top, v, t);
     if a.strip.height > 0 {
         board::strip(f, a.strip, v, t);
+        for (tile, r) in board::strip_rects(a.strip) {
+            mouse::add(r, Hit::Tile(tile));
+        }
     }
     let screen = v.screen();
     match screen {
-        Screen::Board => board::board(f, a.main, v, t),
+        Screen::Board => {
+            board::board(f, a.main, v, t);
+            for (tile, r) in board::tile_rects(a.main) {
+                mouse::add(r, Hit::Tile(tile));
+            }
+        }
         Screen::Chat => {
+            mouse::add(a.main, Hit::Pane(Pane::Chat));
             let inner = board::surface(f, a.main, t.panel, t.bg, t);
             crate::ledger::draw(f, inner, v, t);
         }
@@ -44,6 +55,8 @@ pub fn draw(f: &mut Frame, v: &View, t: &Theme) {
         }
     }
     crate::panels::draw_overlay(f, v, t);
+    // Every key drawn as a key is a button (see `crate::mouse`).
+    mouse::find_keys(f.buffer_mut(), t.key());
 }
 
 /// The tile a click at (`column`, `row`) lands on: a board tile, or a mini
@@ -256,12 +269,24 @@ pub(crate) fn braille(
 // ── text ────────────────────────────────────────────────────────────────────
 
 /// Markdown, the parts a chat reply uses: headings, bullets, quotes, rules,
-/// fenced code, `inline code`, and **bold**.
+/// fenced code, pipe tables, `inline code`, and **bold**.
 pub(crate) fn markdown(text: &str, width: usize, t: &Theme) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let mut in_code = false;
-    for raw in text.lines() {
+    let all: Vec<&str> = text.lines().collect();
+    let mut at = 0;
+    while at < all.len() {
+        let raw = all[at];
+        at += 1;
         let line = raw.trim_end();
+        // The window parses tables with the same rules (one set of fixtures).
+        if !in_code {
+            if let Some((tbl, next)) = reeve_app::markdown::table(&all, at - 1) {
+                out.extend(table(&tbl, width, t));
+                at = next;
+                continue;
+            }
+        }
         if line.trim_start().starts_with("```") {
             in_code = !in_code;
             if in_code {
@@ -336,6 +361,163 @@ pub(crate) fn markdown(text: &str, width: usize, t: &Theme) -> Vec<Line<'static>
         }
     }
     out
+}
+
+/// A pipe table fitted to `width`: columns as wide as their widest cell
+/// while they fit; past that the widest give way and their cells wrap. A
+/// table with more columns than fit even narrowed is clipped at the edge.
+pub(crate) fn table(
+    tbl: &reeve_app::markdown::Table,
+    width: usize,
+    t: &Theme,
+) -> Vec<Line<'static>> {
+    use reeve_app::markdown::Align;
+    const GAP: &str = " │ ";
+    const MIN: usize = 4;
+    let n = tbl.head.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let span_w = |spans: &[Span]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+    let head: Vec<Vec<Span<'static>>> = tbl
+        .head
+        .iter()
+        .map(|h| {
+            inline(h, t)
+                .into_iter()
+                .map(|s| {
+                    let st = s.style.fg(t.brass).add_modifier(Modifier::BOLD);
+                    s.style(st)
+                })
+                .collect()
+        })
+        .collect();
+    let rows: Vec<Vec<Vec<Span<'static>>>> = tbl
+        .rows
+        .iter()
+        .map(|r| r.iter().map(|c| inline(c, t)).collect())
+        .collect();
+    let mut natural: Vec<usize> = (0..n)
+        .map(|c| {
+            rows.iter()
+                .map(|r| span_w(&r[c]))
+                .chain([span_w(&head[c])])
+                .max()
+                .unwrap_or(0)
+                .max(1)
+        })
+        .collect();
+    // Share the room: narrow columns keep their width, the rest split
+    // what's left evenly.
+    let room = width.saturating_sub(GAP.width() * (n - 1));
+    if natural.iter().sum::<usize>() > room {
+        let mut left = room;
+        let mut open: Vec<usize> = (0..n).collect();
+        open.sort_by_key(|&c| natural[c]);
+        let mut fixed = vec![false; n];
+        loop {
+            let share = left / open.len().max(1);
+            let narrow: Vec<usize> = open
+                .iter()
+                .copied()
+                .filter(|&c| natural[c] <= share)
+                .collect();
+            if narrow.is_empty() {
+                break;
+            }
+            for c in narrow {
+                left = left.saturating_sub(natural[c]);
+                fixed[c] = true;
+            }
+            open.retain(|&c| !fixed[c]);
+            if open.is_empty() {
+                break;
+            }
+        }
+        let k = open.len().max(1);
+        for (i, &c) in open.iter().enumerate() {
+            let extra = usize::from(i < left % k);
+            natural[c] = (left / k + extra).max(MIN);
+        }
+    }
+    let widths = natural;
+    let sep = Style::default().fg(t.faint);
+    let place = |spans: Vec<Span<'static>>, w: usize, align: Align| -> Vec<Span<'static>> {
+        let used = span_w(&spans);
+        let gap = w.saturating_sub(used);
+        let (l, r) = match align {
+            Align::Right => (gap, 0),
+            Align::Center => (gap / 2, gap - gap / 2),
+            _ => (0, gap),
+        };
+        let mut out = vec![Span::raw(" ".repeat(l))];
+        out.extend(spans);
+        out.push(Span::raw(" ".repeat(r)));
+        out
+    };
+    let mut out = Vec::new();
+    let row = |cells: &[Vec<Span<'static>>], out: &mut Vec<Line<'static>>| {
+        let wrapped: Vec<Vec<Vec<Span<'static>>>> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, &w)| {
+                wrap_spans(c.clone(), w, "", "")
+                    .into_iter()
+                    .map(|l| {
+                        l.spans
+                            .into_iter()
+                            .filter(|s| !s.content.is_empty())
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+        for k in 0..height {
+            let mut spans = Vec::new();
+            for (c, lines) in wrapped.iter().enumerate() {
+                if c > 0 {
+                    spans.push(Span::styled(GAP, sep));
+                }
+                let piece = lines.get(k).cloned().unwrap_or_default();
+                spans.extend(place(piece, widths[c], tbl.shown_align(c)));
+            }
+            out.push(clip(spans, width));
+        }
+    };
+    row(&head, &mut out);
+    let rule: Vec<String> = widths.iter().map(|&w| "─".repeat(w)).collect();
+    out.push(clip(vec![Span::styled(rule.join("─┼─"), sep)], width));
+    for r in &rows {
+        row(r, &mut out);
+    }
+    out
+}
+
+/// Spans cut to `width` cells.
+fn clip(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    let mut used = 0;
+    let mut out = Vec::new();
+    for s in spans {
+        let w = s.content.width();
+        if used + w <= width {
+            used += w;
+            out.push(s);
+            continue;
+        }
+        let mut piece = String::new();
+        for ch in s.content.chars() {
+            let cw = ch.width().unwrap_or(0);
+            if used + cw > width {
+                break;
+            }
+            piece.push(ch);
+            used += cw;
+        }
+        out.push(Span::styled(piece, s.style));
+        break;
+    }
+    Line::from(out)
 }
 
 fn numbered(s: &str) -> Option<(&str, &str)> {
@@ -575,6 +757,305 @@ mod tests {
             s.push('\n');
         }
         s
+    }
+
+    /// Draw `v`, then the cell where `needle` starts, on the first row
+    /// holding it at or below `from_row`.
+    fn find(v: &View, w: u16, h: u16, needle: &str, from_row: u16) -> (u16, u16) {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, v, &Theme::brass())).unwrap();
+        let buf = term.backend().buffer().clone();
+        for y in from_row..h {
+            let mut line = String::new();
+            let mut xs = Vec::new();
+            for x in 0..w {
+                xs.push((line.len(), x));
+                line.push_str(buf[(x, y)].symbol());
+            }
+            if let Some(at) = line.find(needle) {
+                let x = xs.iter().rev().find(|(b, _)| *b <= at).unwrap().1;
+                return (x, y);
+            }
+        }
+        panic!("{needle:?} isn't drawn:\n{}", render(v, w, h));
+    }
+
+    fn found(id: &str, title: &str) -> reeve_core::findings::Finding {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "severity": "warning", "title": title, "detail": "line one\nline two",
+            "count": 1, "status": "open",
+            "first_seen": "2026-12-01T00:00:00Z", "last_seen": "2026-12-01T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_mouse_picks_rows_presses_keys_and_turns_the_wheel() {
+        use crate::mouse::{Mouse, on_mouse};
+        use crate::overlay::{FindingsPanel, Overlay};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut v, _rx) = reeve_app::App::start(
+            reeve_core::config::Config::default(),
+            dir.path().to_path_buf(),
+            "tui",
+        )
+        .unwrap();
+        v.overlays.push(Overlay::Findings(FindingsPanel {
+            items: vec![
+                found("a", "Disk nearly full"),
+                found("b", "Bluetooth keeps failing"),
+            ],
+            ..Default::default()
+        }));
+        let findings = |v: &View| match v.overlays.last() {
+            Some(Overlay::Findings(p)) => p.clone(),
+            _ => panic!("findings closed"),
+        };
+        // A click on a row picks it.
+        let (x, y) = find(&v, 140, 30, "Bluetooth keeps", 0);
+        on_mouse(&mut app, &mut v, Mouse::Click, x, y);
+        assert_eq!(findings(&v).sel, 1);
+        // The wheel over the list moves the pick; over the detail, scrolls.
+        on_mouse(&mut app, &mut v, Mouse::WheelUp, x, y);
+        assert_eq!(findings(&v).sel, 0);
+        let (dx, dy) = find(&v, 140, 30, "line one", 0);
+        on_mouse(&mut app, &mut v, Mouse::WheelDown, dx, dy);
+        assert_eq!(findings(&v).scroll, 3);
+        // A key drawn as a key is a button: ` f  filter` changes the filter,
+        // a click on its label too.
+        let (fx, fy) = find(&v, 140, 30, " f  filter", 5);
+        on_mouse(&mut app, &mut v, Mouse::Click, fx + 1, fy);
+        assert_eq!(findings(&v).list.kind, 1);
+        let (fx, fy) = find(&v, 140, 30, " f  filter", 5);
+        on_mouse(&mut app, &mut v, Mouse::Click, fx + 6, fy);
+        assert_eq!(findings(&v).list.kind, 2);
+        // Blank space does nothing.
+        on_mouse(&mut app, &mut v, Mouse::Click, 139, 29);
+        assert_eq!(findings(&v).list.kind, 2);
+        // A mini tile in the strip opens its tile.
+        let (sx, sy) = find(&v, 140, 30, "health", 0);
+        on_mouse(&mut app, &mut v, Mouse::Click, sx, sy);
+        assert!(matches!(v.overlays.last(), Some(Overlay::System(_))));
+    }
+
+    #[test]
+    fn a_floating_panel_takes_every_click() {
+        use crate::mouse::{Hit, Mouse, on_mouse};
+        use crate::overlay::Overlay;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut v, _rx) = reeve_app::App::start(
+            reeve_core::config::Config::default(),
+            dir.path().to_path_buf(),
+            "tui",
+        )
+        .unwrap();
+        let area = Rect::new(0, 0, 160, 44);
+        let a = board::areas(area, &v);
+        let (tile, r) = board::tile_rects(a.main)[0];
+        render(&v, 160, 44);
+        // The tile is one button, its F-key included.
+        assert_eq!(crate::mouse::at(r.x + 3, r.y + 1), Some(Hit::Tile(tile)));
+        v.overlays.push(Overlay::Help);
+        render(&v, 160, 44);
+        on_mouse(&mut app, &mut v, Mouse::Click, r.x + 3, r.y + 1);
+        assert_eq!(
+            v.overlays,
+            vec![Overlay::Help],
+            "the tile under it stays shut"
+        );
+        // No key under the backdrop is a button.
+        assert!(
+            crate::mouse::all()
+                .iter()
+                .all(|(r, h)| !matches!(h, Hit::Key(_)) || r.y > 3 && r.y < 40),
+            "{:?}",
+            crate::mouse::all()
+        );
+    }
+
+    #[test]
+    fn the_providers_rows_and_the_add_row_take_clicks() {
+        use crate::mouse::{Mouse, on_mouse};
+        use crate::overlay::{Overlay, ProviderRow, Providers};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut v, _rx) = reeve_app::App::start(
+            reeve_core::config::Config::default(),
+            dir.path().to_path_buf(),
+            "tui",
+        )
+        .unwrap();
+        v.overlays.push(Overlay::Providers(Providers {
+            rows: vec![ProviderRow {
+                name: "openrouter".into(),
+                kind: "openrouter".into(),
+                base_url: "https://openrouter.ai/api/v1".into(),
+                key: None,
+                active: true,
+                model: None,
+                status: None,
+            }],
+            sel: 0,
+        }));
+        let (x, y) = find(&v, 140, 40, "+ add a connection", 0);
+        on_mouse(&mut app, &mut v, Mouse::Click, x, y);
+        assert!(matches!(v.overlays.last(), Some(Overlay::Providers(p)) if p.sel == 1));
+    }
+
+    #[test]
+    fn copying_a_target_shows_it_whole_for_selecting_by_hand() {
+        use crate::overlay::{Overlay, ReceiptsPanel};
+        use reeve_core::receipts::Receipt;
+        let long =
+            "/etc/systemd/system/a-rather-long-unit-name-that-will-not-fit.service.d/override.conf";
+        let r = Receipt::draft(
+            "s",
+            "file_write",
+            serde_json::json!({ "path": long }),
+            reeve_core::policy::Tier::T2,
+        );
+        let mut p = ReceiptsPanel::new(vec![r]);
+        let mut v = View::new(HostInfo::default());
+        v.overlays.push(Overlay::Receipts(p.clone()));
+        let before = render(&v, 140, 36);
+        assert!(before.contains("copy the target"), "{before}");
+        assert!(!before.contains("OSC 52"), "{before}");
+        p.copied = Some(long.into());
+        v.overlays = vec![Overlay::Receipts(p)];
+        let s = render(&v, 140, 36);
+        assert!(s.contains("OSC 52"), "{s}");
+        // The whole target, wrapped, its end included; it stands in for
+        // the "tool target" lines, so the count stays.
+        let ends = |s: &str| s.matches("override.conf").count();
+        assert_eq!(ends(&s), ends(&before), "{s}");
+    }
+
+    #[test]
+    fn a_copied_target_is_whole_and_every_key_is_there_at_80x24() {
+        use crate::mouse::{Mouse, on_mouse};
+        use crate::overlay::{Overlay, ReceiptsPanel};
+        use reeve_core::receipts::Receipt;
+        let long =
+            "/etc/systemd/system/a-rather-long-unit-name-that-will-not-fit.service.d/override.conf";
+        let r = Receipt::draft(
+            "s",
+            "file_write",
+            serde_json::json!({ "path": long }),
+            reeve_core::policy::Tier::T2,
+        );
+        let mut p = ReceiptsPanel::new(vec![r]);
+        p.copied = Some(long.into());
+        let mut v = View::new(HostInfo::default());
+        v.overlays.push(Overlay::Receipts(p));
+        // The detail pane's rows from the note to the tool's name, joined:
+        // the copied target, all of it in view.
+        let shown = |v: &View, t: &Theme| {
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| draw(f, v, t)).unwrap();
+            let buf = term.backend().buffer().clone();
+            let (dx, _) = find(v, 80, 24, "receipt #", 0);
+            let rows: Vec<String> = (0..24)
+                .map(|y| (dx..80).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            let from = rows.iter().position(|r| r.contains("select it here:"));
+            let from = from.expect("the note is drawn") + 1;
+            let mut got = String::new();
+            for r in &rows[from..] {
+                let r: String = r
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || "/._-".contains(*c))
+                    .collect();
+                if r == "file_write" {
+                    return got;
+                }
+                got.push_str(&r);
+            }
+            panic!("the pane ends inside the target: {got:?}");
+        };
+        for t in [Theme::slate(), Theme::brass()] {
+            assert_eq!(shown(&v, &t), long, "the whole target is in view");
+        }
+        let s = render(&v, 80, 24);
+        for k in [" c  copy ", " s  search ", " ?  ask"] {
+            assert!(s.contains(k), "{k:?} fell off the footer:\n{s}");
+        }
+        // The wheel over the detail scrolls it, so a longer one is reached.
+        let (mut app, _dir, _rx) = app_for_wheel();
+        let (dx, dy) = find(&v, 80, 24, "receipt #", 0);
+        on_mouse(&mut app, &mut v, Mouse::WheelDown, dx, dy);
+        assert!(matches!(v.overlays.last(), Some(Overlay::Receipts(p)) if p.scroll == 3));
+        // Wide enough, the long words.
+        let wide = render(&v, 160, 40);
+        assert!(wide.contains("copy the target") && wide.contains("ask about it"));
+    }
+
+    type Started = (
+        reeve_app::App,
+        tempfile::TempDir,
+        std::sync::mpsc::Receiver<reeve_app::UiMsg>,
+    );
+
+    fn app_for_wheel() -> Started {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _v, rx) = reeve_app::App::start(
+            reeve_core::config::Config::default(),
+            dir.path().to_path_buf(),
+            "tui",
+        )
+        .unwrap();
+        (app, dir, rx)
+    }
+
+    #[test]
+    fn the_wheel_over_help_leaves_it_open() {
+        use crate::mouse::{Mouse, on_mouse};
+        use crate::overlay::Overlay;
+        let (mut app, _dir, _rx) = app_for_wheel();
+        let mut v = View::new(HostInfo::default());
+        v.overlays.push(Overlay::Help);
+        render(&v, 160, 44);
+        assert!(matches!(
+            crate::mouse::pane_at(80, 22),
+            Some(crate::mouse::Hit::Pane(_))
+        ));
+        on_mouse(&mut app, &mut v, Mouse::WheelDown, 80, 22);
+        on_mouse(&mut app, &mut v, Mouse::WheelUp, 80, 22);
+        assert_eq!(v.overlays, vec![Overlay::Help]);
+    }
+
+    #[test]
+    fn osc52_carries_the_text_in_base64() {
+        let mut out = Vec::new();
+        crate::mouse::osc52(&mut out, "/etc/hosts").unwrap();
+        assert_eq!(out, b"\x1b]52;c;L2V0Yy9ob3N0cw==\x07");
+    }
+
+    #[test]
+    fn tables_fit_their_width_and_line_up() {
+        let t = Theme::brass();
+        let md = "| unit | state | restarts |\n|:-|:-:|-|\n| sshd.service | running | 0 |\n| `a|b` | failed | 12 |";
+        let text = |w: usize| -> Vec<String> {
+            markdown(md, w, &t)
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+                .collect()
+        };
+        let wide = text(200);
+        assert_eq!(wide.len(), 4, "{wide:#?}");
+        assert_eq!(wide[0], "unit         │  state  │ restarts");
+        assert_eq!(wide[1], "─────────────┼─────────┼─────────");
+        assert_eq!(wide[2], "sshd.service │ running │        0");
+        assert_eq!(wide[3], "a|b          │ failed  │       12");
+        // Narrow: the widest column gives way and wraps; nothing passes the
+        // edge.
+        for w in [24, 12, 6] {
+            for l in text(w) {
+                assert!(l.width() <= w, "{w}: {l:?}");
+            }
+        }
+        assert!(text(24).len() > 4);
+        // Not a table: the rule has the wrong width.
+        let plain = markdown("| a | b |\n|-|", 80, &t);
+        assert_eq!(plain.len(), 2);
     }
 
     #[test]

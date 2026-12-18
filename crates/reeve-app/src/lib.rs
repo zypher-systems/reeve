@@ -11,6 +11,7 @@ pub mod editsave;
 pub mod frontlock;
 pub mod key;
 pub mod ledger;
+pub mod markdown;
 pub mod orderform;
 pub mod overlay;
 pub mod safety;

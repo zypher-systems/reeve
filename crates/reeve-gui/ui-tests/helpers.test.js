@@ -112,20 +112,46 @@ test("crumbs name areas by the sidebar's labels, and Settings", () => {
   assert.equal(label(s, "elsewhere"), "elsewhere");
 });
 
-test("markdown tables: the rule, the cells, numbers to the right", () => {
+// The Markdown table fixtures reeve-app's parser passes too
+// (crates/reeve-app/tests/md_tables.rs): the two parsers can't drift.
+const TABLES = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "reeve-app", "tests", "fixtures", "md_tables.json"), "utf8"));
+const plain = (x) => JSON.parse(JSON.stringify(x));
+
+test("markdown table rows split as the shared fixtures say", () => {
+  const cells = page().get("tableCells");
+  assert.ok(TABLES.cells.length >= 10);
+  for (const c of TABLES.cells) assert.deepEqual(plain(cells(c.line)), c.cells, c.line);
+});
+
+test("markdown tables parse as the shared fixtures say", () => {
+  const parse = page().get("parseTable");
+  for (const c of TABLES.tables) {
+    const got = parse(c.markdown.split("\n"), 0);
+    if (c.table === null) { assert.equal(got, null, c.name); continue; }
+    assert.ok(got, c.name + ": no table");
+    const { head, align, rows, numeric, next } = plain(got);
+    assert.deepEqual({ head, align, rows, numeric }, c.table, c.name);
+    assert.equal(next, c.next, c.name);
+  }
+});
+
+test("markdown tables: short delimiters, alignment, numbers to the right", () => {
   const { get } = page();
-  const rule = get("TABLE_RULE"), cells = get("tableCells");
-  assert.ok(rule.test("|---|:---:|---:|"));
-  assert.ok(rule.test("--- | ---"));
-  assert.ok(!rule.test("| a | b |"));
-  assert.deepEqual([...cells("| a | b  |c|")], ["a", "b", "c"], "an array from the page's realm, copied");
-  const md = get("markdown")("| disk | used |\n|---|---|\n| / | 23% |\n| /home | 1.8 TB |");
-  const table = md.children[0];
-  assert.equal(table.className, "md-table");
+  const rule = get("tableRule");
+  assert.deepEqual(plain(rule("|-|:-:|-:|")), [null, "center", "right"]);
+  assert.equal(rule("| a | b |"), null);
   const tds = (row) => row.children.map((c) => [c.textContent, c.className]);
-  const [thead, tbody] = table.children[0].children;
+  let md = get("markdown")("| disk | used |\n|--|--|\n| / | 23% |\n| /home | 1.8 TB |");
+  let table = md.children[0];
+  assert.equal(table.className, "md-table");
+  let [thead, tbody] = table.children[0].children;
   assert.deepEqual(tds(thead.children[0]), [["disk", ""], ["used", "num"]]);
   assert.deepEqual(tbody.children.map(tds), [[["/", ""], ["23%", "num"]], [["/home", ""], ["1.8 TB", "num"]]]);
+  // The delimiter's colons win over the guess; a code span keeps its pipe.
+  md = get("markdown")("| n | cmd | mid |\n|:-|-:|:-:|\n| 12 | `a | b` | x |\nafter");
+  [thead, tbody] = md.children[0].children[0].children;
+  assert.deepEqual(tds(tbody.children[0]), [["12", ""], ["a | b", "num"], ["x", "mid"]]);
+  assert.equal(md.children[1].textContent, "after");
 });
 
 test("markdown: headings, lists, code, and inline marks, all as text", () => {

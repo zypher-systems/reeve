@@ -3120,6 +3120,7 @@ dependencies = [
  "chrono",
  "reeve-core",
  "reeve-observer",
+ "regex",
  "rustix 1.1.5",
  "serde_json",
  "tempfile",
@@ -3213,6 +3214,7 @@ name = "reeve-tui"
 version = "0.16.4"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "crossterm",
  "ratatui",

@@ -127,18 +127,98 @@ function inline(text) {
   return out;
 }
 
-// A GitHub-style table: a `|` header row, a `|---|` rule, then `|` rows.
-// Cells that read as numbers or sizes are right-aligned.
-const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+// A GitHub-style table: a `|` header row, a delimiter row as wide (`|--|`,
+// `|:-|-:|`: one dash is enough, colons align), then `|` rows. Parsed as
+// reeve-app's markdown::table parses it for the terminal; one set of
+// fixtures (crates/reeve-app/tests/fixtures/md_tables.json) holds both.
+// Cells split on pipes that aren't escaped (`\|`) or inside a code span.
 function tableCells(line) {
-  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const ch = [...line.trim()];
+  const cells = [];
+  let cur = "", first = -1, last = -1;
+  const closing = (from, n) => {
+    for (let i = from; i < ch.length;) {
+      if (ch[i] !== "`") { i++; continue; }
+      let run = 0;
+      while (ch[i + run] === "`") run++;
+      if (run === n) return i;
+      i += run;
+    }
+    return -1;
+  };
+  for (let i = 0; i < ch.length;) {
+    const c = ch[i];
+    if (c === "\\" && ch[i + 1] === "|") { cur += "|"; i += 2; continue; }
+    if (c === "`") {
+      let run = 0;
+      while (ch[i + run] === "`") run++;
+      const end = closing(i + run, run);
+      if (end >= 0) {
+        for (let j = i; j < end + run;) {
+          if (ch[j] === "\\" && ch[j + 1] === "|" && j + 1 < end) { cur += "|"; j += 2; } else { cur += ch[j]; j++; }
+        }
+        i = end + run;
+      } else {
+        cur += ch.slice(i, i + run).join("");
+        i += run;
+      }
+      continue;
+    }
+    if (c === "|") {
+      if (first < 0) first = i;
+      last = i;
+      cells.push(cur);
+      cur = "";
+    } else cur += c;
+    i++;
+  }
+  cells.push(cur);
+  if (ch.length && last === ch.length - 1 && cells.length > 1) cells.pop();
+  if (first === 0 && cells.length > 1) cells.shift();
+  return cells.map((x) => x.trim());
 }
-function mdTable(head, body) {
-  const numeric = head.map((_, c) => body.length > 0 && body.every((r) => /^[\s$~≈<>+−-]*[\d.,]+\s*[%A-Za-z/]{0,4}$/.test(r[c] || "")));
-  const cell = (tag, text, c) => el(tag, { class: numeric[c] ? "num" : null }, inline(text || ""));
+// A delimiter row's alignments ("left", "right", "center" or null), or
+// null when the line isn't one.
+function tableRule(line) {
+  const l = line.trim();
+  if (!l || l.includes("\\") || l.includes("`")) return null;
+  const out = [];
+  for (const c of tableCells(l)) {
+    const left = c.startsWith(":"), right = c.length > 1 && c.endsWith(":");
+    const dashes = c.replace(/^:+/, "").replace(/:+$/, "");
+    if (!/^-+$/.test(dashes)) return null;
+    out.push(left && right ? "center" : left ? "left" : right ? "right" : null);
+  }
+  return out;
+}
+const TABLE_NUM = /^[\s$~≈<>+−-]*[0-9.,]+\s*[%A-Za-z/]{0,4}$/;
+// The table starting at lines[at]: {head, align, rows, numeric, next}, or
+// null. Rows are padded or cut to the header's width.
+function parseTable(lines, at) {
+  const headLine = lines[at];
+  if (headLine === undefined || !headLine.trimStart().startsWith("|") || lines[at + 1] === undefined) return null;
+  const head = tableCells(headLine);
+  const align = tableRule(lines[at + 1]);
+  if (!align || align.length !== head.length) return null;
+  const rows = [];
+  let i = at + 2;
+  for (; i < lines.length && lines[i].trimStart().startsWith("|"); i++) {
+    const r = tableCells(lines[i]).slice(0, head.length);
+    while (r.length < head.length) r.push("");
+    rows.push(r);
+  }
+  const numeric = head.map((_, c) => rows.length > 0 && rows.every((r) => TABLE_NUM.test(r[c])));
+  return { head, align, rows, numeric, next: i };
+}
+// Cells line up as the delimiter says; where it says nothing, numbers and
+// sizes go right.
+function mdTable(t) {
+  const side = t.head.map((_, c) => t.align[c] || (t.numeric[c] ? "right" : null));
+  const cls = { right: "num", center: "mid", left: null };
+  const cell = (tag, text, c) => el(tag, { class: side[c] ? cls[side[c]] : null }, inline(text || ""));
   return el("div", { class: "md-table" }, el("table", {},
-    el("thead", {}, el("tr", {}, head.map((h, c) => cell("th", h, c)))),
-    el("tbody", {}, body.map((r) => el("tr", {}, head.map((_, c) => cell("td", r[c], c)))))));
+    el("thead", {}, el("tr", {}, t.head.map((h, c) => cell("th", h, c)))),
+    el("tbody", {}, t.rows.map((r) => el("tr", {}, r.map((x, c) => cell("td", x, c)))))));
 }
 
 function markdown(src) {
@@ -152,13 +232,11 @@ function markdown(src) {
   const flushList = () => { if (list) root.append(list); list = null; };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.trim().startsWith("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1])) {
+    const table = parseTable(lines, i);
+    if (table) {
       flushPara(); flushList();
-      const head = tableCells(line);
-      const body = [];
-      for (i += 2; i < lines.length && lines[i].trim().startsWith("|"); i++) body.push(tableCells(lines[i]));
-      i--;
-      root.append(mdTable(head, body));
+      root.append(mdTable(table));
+      i = table.next - 1;
       continue;
     }
     if (line.startsWith("```")) {

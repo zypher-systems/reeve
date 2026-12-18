@@ -251,6 +251,8 @@ pub enum Action {
     SkillNew,
     /// Open the receipts panel on this receipt.
     ShowReceipt(u64),
+    /// Put this on the clipboard (the terminal: "copy the target").
+    Copy(String),
     /// Open memory on this note: its layer's tab, the note with this id
     /// there. Ids are unique only within a layer, so the layer says which.
     ShowNote(reeve_core::memory::Layer, String),
@@ -357,6 +359,33 @@ impl Overlay {
         }
     }
 
+    /// The arrow keys move this panel's pick (or scroll it), so the wheel
+    /// over it may press them. Not where the arrows mean something else:
+    /// help closes on any key, the forms and the observer move between
+    /// fields, the key and password entries take text, and health and
+    /// what changed don't use them.
+    pub fn wheel_moves_pick(&self) -> bool {
+        match self {
+            Self::Providers(_)
+            | Self::Models(_)
+            | Self::Receipts(_)
+            | Self::Memory(_)
+            | Self::Findings(_)
+            | Self::Orders(_)
+            | Self::Spend(_)
+            | Self::Everything(_)
+            | Self::Needs(_)
+            | Self::Privacy(_) => !self.typing(),
+            Self::Key(_)
+            | Self::Add(_)
+            | Self::Password(_)
+            | Self::Observer(_)
+            | Self::System(_)
+            | Self::OrderForm(_)
+            | Self::Help => false,
+        }
+    }
+
     /// The tile this panel is, when it's one of the board's screens.
     pub fn tile(&self) -> Option<crate::view::Tile> {
         use crate::view::Tile;
@@ -402,9 +431,90 @@ impl Overlay {
             Self::Receipts(r) if r.list.typing => {
                 paste_line(&mut r.list.query, s, FILTER_MAX);
                 r.sel = settle(&r.shown(), r.sel);
+                r.scroll = 0;
             }
             _ => {}
         }
+    }
+}
+
+impl Overlay {
+    /// Pick row `i` of the panel's list, as a click does: the index the
+    /// panel's own selection uses (an item for most lists, a row of
+    /// [`NeedsPanel::rows`], a filtered model or hit, and for providers the
+    /// "add" row after the last connection). Moving the pick does what the
+    /// arrow keys do to it: the detail goes back to its top and a pending
+    /// "press D again" is forgotten. `false` if there's no such row.
+    pub fn select(&mut self, i: usize) -> bool {
+        match self {
+            Self::Providers(p) if i <= p.rows.len() => p.sel = i,
+            Self::Receipts(r) if r.items.get(i).is_some_and(|x| r.shows(x)) => {
+                r.sel = i;
+                r.scroll = 0;
+            }
+            Self::Findings(f) if f.items.get(i).is_some_and(|x| f.shows(x)) => {
+                f.sel = i;
+                f.scroll = 0;
+            }
+            Self::Orders(o) if i < o.items.len() => {
+                o.sel = i;
+                o.confirm_delete = None;
+            }
+            Self::Memory(m) => {
+                let n = if m.on_skills() {
+                    m.skills.len()
+                } else {
+                    m.current().len()
+                };
+                if i >= n {
+                    return false;
+                }
+                m.sel = i;
+                m.confirm_delete = None;
+            }
+            Self::Spend(s) if i < s.lines().len() => s.sel = i,
+            Self::Needs(n) if i < n.rows().len() => {
+                n.sel = i;
+                n.scroll = 0;
+            }
+            Self::Models(m) if i < m.filtered().len() => m.sel = i,
+            Self::Everything(e) if i < e.matches().len() => e.sel = i,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Show tab `i` (memory's layers, then skills), as a click on it does.
+    pub fn pick_tab(&mut self, i: usize) -> bool {
+        match self {
+            Self::Memory(m) if i <= MemoryPanel::SKILLS_TAB => {
+                if m.tab != i {
+                    m.tab = i;
+                    m.sel = 0;
+                }
+                m.confirm_delete = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Scroll the detail beside the list by `lines`, down or up, for the
+    /// wheel. `false` where the detail doesn't scroll.
+    pub fn scroll_detail(&mut self, down: bool, lines: usize) -> bool {
+        let scroll = match self {
+            Self::Findings(f) => &mut f.scroll,
+            Self::Needs(n) => &mut n.scroll,
+            Self::Privacy(p) => &mut p.scroll,
+            Self::Receipts(r) => &mut r.scroll,
+            _ => return false,
+        };
+        *scroll = if down {
+            scroll.saturating_add(lines)
+        } else {
+            scroll.saturating_sub(lines)
+        };
+        true
     }
 }
 
@@ -605,7 +715,18 @@ pub struct ReceiptsPanel {
     pub note: Option<Result<String, String>>,
     /// What's shown: [`RECEIPT_FILTERS`] and words.
     pub list: ListFilter,
+    /// The target last copied, shown in full under the receipt so it can
+    /// be selected by hand where the terminal blocks OSC 52.
+    pub copied: Option<String>,
+    /// Detail scroll (the wheel over the detail pane), back to the top
+    /// whenever the pick moves.
+    pub scroll: usize,
 }
+
+/// What the terminal says under a receipt whose target it copied. Some
+/// terminals block OSC 52 (the clipboard escape), so the text is there to
+/// select as well.
+pub const COPIED_NOTE: &str = "copied the target; if it didn't reach the clipboard (some terminals block OSC 52), select it here:";
 
 /// The activity screen's filters, as both front ends name them.
 pub const RECEIPT_FILTERS: &[&str] = &["all", "changes", "undoable", "failed"];
@@ -670,6 +791,15 @@ impl ReceiptsPanel {
     }
 
     pub fn on_key(&mut self, k: KeyEvent) -> Action {
+        let before = self.sel;
+        let act = self.key(k);
+        if self.sel != before {
+            self.scroll = 0;
+        }
+        act
+    }
+
+    fn key(&mut self, k: KeyEvent) -> Action {
         if self.list.typing {
             if self.list.type_key(k) {
                 self.sel = settle(&self.shown(), self.sel);
@@ -702,6 +832,19 @@ impl ReceiptsPanel {
                 }
             }
             KeyCode::Char('v') => return Action::VerifyReceipts,
+            KeyCode::Char('c') => {
+                if let Some(target) = self.selected().map(reeve_core::receipts::Receipt::target) {
+                    if target.is_empty() {
+                        self.note = Some(Err(format!(
+                            "#{} has no target to copy",
+                            self.items[self.sel].seq
+                        )));
+                        return Action::None;
+                    }
+                    self.copied = Some(target.clone());
+                    return Action::Copy(target);
+                }
+            }
             _ => {}
         }
         Action::None
@@ -1816,6 +1959,154 @@ mod tests {
         q.set_models(p.models.clone());
         assert!(ids(&q).contains(&"openai/gpt-5-image".to_string()));
         assert_eq!(q.filtered()[q.sel].id, "openai/gpt-5-image");
+    }
+
+    #[test]
+    fn a_click_picks_only_rows_the_list_shows() {
+        use reeve_core::policy::Tier;
+        use reeve_core::receipts::Receipt;
+        let mut f = FindingsPanel {
+            items: vec![finding("a", false), finding("b", true)],
+            scroll: 7,
+            ..Default::default()
+        };
+        f.items[0].status = reeve_core::findings::FindingStatus::Dismissed;
+        f.list.kind = 1; // live: "a" is hidden
+        let mut o = Overlay::Findings(f);
+        assert!(!o.select(0), "a hidden finding isn't a row");
+        assert!(o.select(1));
+        let Overlay::Findings(f) = &o else {
+            unreachable!()
+        };
+        assert_eq!((f.sel, f.scroll), (1, 0), "the detail starts at its top");
+        assert!(!o.select(2));
+
+        let mut o = Overlay::Providers(Providers {
+            rows: vec![row("a", None)],
+            sel: 0,
+        });
+        assert!(o.select(1), "the add row");
+        assert!(!o.select(2));
+        let mut o = Overlay::Receipts(ReceiptsPanel::new(vec![Receipt::draft(
+            "s",
+            "file_write",
+            serde_json::json!({"path": "/etc/x"}),
+            Tier::T2,
+        )]));
+        assert!(o.select(0));
+        assert!(!o.select(1));
+        assert!(!Overlay::Help.select(0));
+    }
+
+    #[test]
+    fn a_click_on_a_tab_shows_it_and_forgets_a_pending_delete() {
+        let mut m = MemoryPanel {
+            sel: 3,
+            confirm_delete: Some("x".into()),
+            ..Default::default()
+        };
+        m.notes = vec![Vec::new(); MemoryPanel::SKILLS_TAB];
+        let mut o = Overlay::Memory(m);
+        assert!(o.pick_tab(MemoryPanel::SKILLS_TAB));
+        let Overlay::Memory(m) = &o else {
+            unreachable!()
+        };
+        assert!(m.on_skills());
+        assert_eq!((m.sel, m.confirm_delete.as_deref()), (0, None));
+        assert!(!o.pick_tab(MemoryPanel::SKILLS_TAB + 1));
+        assert!(!Overlay::Help.pick_tab(0));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_details_that_scroll() {
+        let mut o = Overlay::Findings(FindingsPanel {
+            items: vec![finding("a", true)],
+            ..Default::default()
+        });
+        assert!(o.scroll_detail(true, 3));
+        assert!(o.scroll_detail(true, 3));
+        assert!(o.scroll_detail(false, 3));
+        let Overlay::Findings(f) = &o else {
+            unreachable!()
+        };
+        assert_eq!(f.scroll, 3);
+        assert!(o.scroll_detail(false, 30));
+        let Overlay::Findings(f) = &o else {
+            unreachable!()
+        };
+        assert_eq!(f.scroll, 0, "never above the top");
+        assert!(!Overlay::Help.scroll_detail(true, 3));
+    }
+
+    #[test]
+    fn the_receipts_detail_scrolls_and_goes_back_up_when_the_pick_moves() {
+        use reeve_core::policy::Tier;
+        use reeve_core::receipts::Receipt;
+        let r = |seq| {
+            let mut r = Receipt::draft("s", "survey", serde_json::json!({}), Tier::T0);
+            r.seq = seq;
+            r
+        };
+        let mut o = Overlay::Receipts(ReceiptsPanel::new(vec![r(2), r(1)]));
+        assert!(o.scroll_detail(true, 3));
+        assert!(o.scroll_detail(true, 3));
+        let Overlay::Receipts(p) = &o else {
+            unreachable!()
+        };
+        assert_eq!(p.scroll, 6);
+        // A key that doesn't move the pick keeps the place.
+        o.on_key(key(KeyCode::Char('v')));
+        let Overlay::Receipts(p) = &o else {
+            unreachable!()
+        };
+        assert_eq!(p.scroll, 6);
+        o.on_key(key(KeyCode::Down));
+        let Overlay::Receipts(p) = &o else {
+            unreachable!()
+        };
+        assert_eq!((p.sel, p.scroll), (1, 0));
+        o.scroll_detail(true, 3);
+        assert!(o.select(0));
+        let Overlay::Receipts(p) = &o else {
+            unreachable!()
+        };
+        assert_eq!((p.sel, p.scroll), (0, 0));
+    }
+
+    #[test]
+    fn the_wheel_presses_arrows_only_where_they_move_a_pick() {
+        assert!(Overlay::Receipts(ReceiptsPanel::default()).wheel_moves_pick());
+        assert!(Overlay::Findings(FindingsPanel::default()).wheel_moves_pick());
+        let mut typing = FindingsPanel::default();
+        typing.list.typing = true;
+        assert!(!Overlay::Findings(typing).wheel_moves_pick());
+        assert!(!Overlay::Help.wheel_moves_pick(), "any key closes help");
+        assert!(!Overlay::Key(KeyEntry::new("openrouter", false)).wheel_moves_pick());
+        assert!(!Overlay::Add(AddForm::new()).wheel_moves_pick());
+    }
+
+    #[test]
+    fn c_copies_the_receipts_target() {
+        use reeve_core::policy::Tier;
+        use reeve_core::receipts::Receipt;
+        let mut with = Receipt::draft(
+            "s",
+            "file_write",
+            serde_json::json!({"path": "/etc/ssh/sshd_config"}),
+            Tier::T2,
+        );
+        with.seq = 2;
+        let mut without = Receipt::draft("s", "survey", serde_json::json!({}), Tier::T0);
+        without.seq = 1;
+        let mut p = ReceiptsPanel::new(vec![with, without]);
+        assert_eq!(
+            p.on_key(key(KeyCode::Char('c'))),
+            Action::Copy("/etc/ssh/sshd_config".into())
+        );
+        assert_eq!(p.copied.as_deref(), Some("/etc/ssh/sshd_config"));
+        p.sel = 1;
+        assert_eq!(p.on_key(key(KeyCode::Char('c'))), Action::None);
+        assert_eq!(p.note, Some(Err("#1 has no target to copy".into())));
     }
 
     fn key(code: KeyCode) -> KeyEvent {
