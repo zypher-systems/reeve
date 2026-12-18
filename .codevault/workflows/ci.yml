@@ -214,6 +214,37 @@ jobs:
       - name: smoke run
         run: crates/reeve-gui/ui-tests/smoke.sh target/debug/reeve-gui
 
+  # Security fix runs (codevault's Security): a fix's checks run with no
+  # network, so the toolchain comes in the image, pinned by digest, and the
+  # crates from Cargo.lock, fetched before the run. Ordinary pushes and pull
+  # requests skip it; `test` covers them. A fix job can't `needs:` another.
+  fix-test:
+    if: github.event_name == 'security_fix'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      # runner-images 0.5.0, ubuntu-24.04-rust: Rust 1.88.0 with rustfmt and clippy.
+      image: codevault.sh/zypher-systems/runner-images@sha256:cb5ba7c4fb163d85fd907e50737228b2dcc3946892b956c859ce2d314676df6d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As in `test`: an ordinary account with sudo. The workspace goes back
+      # to the runner's user at the end, so the runner can clean it up.
+      - name: Account
+        run: |
+          set -eu
+          stat -c %u:%g "$GITHUB_WORKSPACE" > /tmp/workspace-owner
+          useradd --create-home --shell /bin/bash ci
+          echo 'ci ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ci
+          chmod 0440 /etc/sudoers.d/ci
+          chown -R ci: "$GITHUB_WORKSPACE"
+      - name: test
+        run: runuser -u ci -- env HOME=/home/ci cargo test --workspace --exclude reeve-gui
+      - name: Give the workspace back
+        if: always()
+        run: chown -R "$(cat /tmp/workspace-owner)" "$GITHUB_WORKSPACE"
+
   skipped:
     needs: decide
     if: needs.decide.outputs.skip == 'true'

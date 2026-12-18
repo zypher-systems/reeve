@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.18.0
+Version:        0.18.1
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.1-1
+- CI: an offline test job for codevault Security fix runs; nothing in Reeve changes.
+
 * Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.0-1
 - Settings everywhere: every config.toml setting is editable in /settings and the window's Settings, layered in settings.toml; raising a cap asks; no YOLO default.
 - Appearance: one theme list in both front ends, with new Light and High contrast themes and custom themes; animation and mouse capture toggles.
