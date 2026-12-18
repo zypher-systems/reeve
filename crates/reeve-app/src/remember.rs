@@ -757,6 +757,47 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_type_by_hand_loses_only_that_value() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            Settings::path(home.path()),
+            "[ui.window]\nwidth = -5\nheight = 800\n[ui.filters]\nactivity = 3\nfindings = \"live\"\n",
+        )
+        .unwrap();
+        let r = Remembered::open(home.path());
+        assert_eq!(r.filter("activity"), None);
+        assert!(r.filter("findings").is_some());
+        // A start still reads the rest of the file.
+        assert!(reeve_core::config::load_at(home.path()).is_ok());
+    }
+
+    #[test]
+    fn a_save_keeps_keys_from_a_newer_version() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            Settings::path(home.path()),
+            "[ui]\ntheme = \"ink\"\n[ui.filters]\nactivity = \"failed\"\n",
+        )
+        .unwrap();
+        let r = Remembered::with_quiet(home.path(), Duration::from_secs(60));
+        r.set_filter("findings", "live").unwrap();
+        r.flush();
+        let s = Settings::load(home.path()).unwrap();
+        assert_eq!(
+            s.ui.extra.get("theme").and_then(|v| v.as_str()),
+            Some("ink")
+        );
+        assert_eq!(
+            s.ui.filters.get("activity").map(String::as_str),
+            Some("failed")
+        );
+        assert_eq!(
+            s.ui.filters.get("findings").map(String::as_str),
+            Some("live")
+        );
+    }
+
+    #[test]
     fn dropping_the_last_handle_writes_what_waits() {
         let home = tempfile::tempdir().unwrap();
         let r = Remembered::with_quiet(home.path(), Duration::from_millis(50));
