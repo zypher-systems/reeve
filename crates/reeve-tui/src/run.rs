@@ -186,8 +186,18 @@ fn event_loop(
                 Err(e) => view.push(Speaker::Error, format!("couldn't run {editor}: {e}")),
             }
         }
-        if let Some((layer, id)) = view.edit_request.take() {
-            let path = app.memory.path(layer, &id);
+        // An id that isn't one file name opens nothing (and is said so).
+        let edit =
+            view.edit_request
+                .take()
+                .and_then(|(layer, id)| match app.memory.path(layer, &id) {
+                    Ok(path) => Some((layer, id, path)),
+                    Err(e) => {
+                        app.memory_note(view, Err(e.to_string()));
+                        None
+                    }
+                });
+        if let Some((layer, id, path)) = edit {
             let before = std::fs::read_to_string(&path).ok();
             restore(app.cfg.ui.mouse);
             let editor = std::env::var("VISUAL")

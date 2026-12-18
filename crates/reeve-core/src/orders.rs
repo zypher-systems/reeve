@@ -547,10 +547,9 @@ impl Orders {
         &self.dir
     }
 
-    /// An order's file.
-    pub fn path(&self, id: &str) -> PathBuf {
-        self.dir
-            .join(format!("{}.toml", crate::names::component(id)))
+    /// An order's file. An id that isn't one file name is refused.
+    pub fn path(&self, id: &str) -> Result<PathBuf> {
+        crate::names::file(&self.dir, id, "toml")
     }
 
     /// Every order, with any that don't parse reported separately.
@@ -571,6 +570,15 @@ impl Orders {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // A file whose name isn't an id can't be read back by it.
+            if let Err(why) = crate::names::check(&id) {
+                bad.push((id, why));
+                continue;
+            }
+            if p.file_stem().and_then(|s| s.to_str()).is_none() {
+                bad.push((id, "the file name isn't UTF-8".into()));
+                continue;
+            }
             match fs::read_to_string(&p)
                 .map_err(|e| e.to_string())
                 .and_then(|t| parse(&id, &t))
@@ -584,15 +592,15 @@ impl Orders {
 
     /// One order.
     pub fn get(&self, id: &str) -> Result<Order> {
-        let text =
-            fs::read_to_string(self.path(id)).map_err(|e| Error::Io(format!("order {id}: {e}")))?;
+        let text = fs::read_to_string(self.path(id)?)
+            .map_err(|e| Error::Io(format!("order {id}: {e}")))?;
         parse(id, &text).map_err(Error::Config)
     }
 
     /// Turn an order on or off, keeping the rest of its file as written.
     /// Receipted, so it can be undone.
     pub fn set_enabled(&self, id: &str, on: bool, session: &str) -> Result<Receipt> {
-        let text = fs::read_to_string(self.path(id))?;
+        let text = fs::read_to_string(self.path(id)?)?;
         let base = parse(id, &text).map_err(Error::Config)?;
         let new = Order {
             enabled: on,
@@ -623,7 +631,7 @@ impl Orders {
         over: bool,
         session: &str,
     ) -> Result<Saved> {
-        let path = self.path(id);
+        let path = self.path(id)?;
         let current = match fs::read_to_string(&path) {
             Ok(t) => Some(t),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -673,7 +681,7 @@ impl Orders {
 
     /// Delete an order. Receipted, with a copy, so it can be put back.
     pub fn delete(&self, id: &str, session: &str) -> Result<Receipt> {
-        let text = fs::read(self.path(id))?;
+        let text = fs::read(self.path(id)?)?;
         let name = parse(id, &String::from_utf8_lossy(&text)).map_or(id.to_string(), |o| o.name);
         self.commit(
             id,
@@ -698,7 +706,7 @@ impl Orders {
         summary: &str,
         session: &str,
     ) -> Result<Receipt> {
-        let path = self.path(id);
+        let path = self.path(id)?;
         self.check(id, expect)?;
         let pre = UndoStore::new(&self.home).snapshot(&path)?;
         fs::create_dir_all(&self.dir)?;
@@ -718,7 +726,7 @@ impl Orders {
         bytes: Option<&[u8]>,
         expect: &Expect,
     ) -> Result<FileChange> {
-        let path = self.path(id);
+        let path = self.path(id)?;
         self.check(id, expect)?;
         let store = UndoStore::new(&self.home);
         let pre = store.snapshot(&path)?;
@@ -740,7 +748,7 @@ impl Orders {
         let base = slug(name);
         let mut id = base.clone();
         let mut n = 2;
-        while self.path(&id).exists() {
+        while self.path(&id).is_ok_and(|p| p.exists()) {
             id = format!("{base}-{n}");
             n += 1;
         }
@@ -749,7 +757,7 @@ impl Orders {
 
     /// Refuse, changing nothing, unless the file holds what `expect` says.
     fn check(&self, id: &str, expect: &Expect) -> Result<()> {
-        let now = UndoStore::current(&self.path(id))?;
+        let now = UndoStore::current(&self.path(id)?)?;
         match (expect, &now) {
             (Expect::Absent, Some(_)) => Err(Error::Io(format!(
                 "{id}.toml already exists; not writing over it"
@@ -793,7 +801,7 @@ impl Orders {
         summary: &str,
         session: &str,
     ) -> Result<Receipt> {
-        let path = self.path(id);
+        let path = self.path(id)?;
         let post = UndoStore::new(&self.home).snapshot(&path)?;
         let shown = path.display().to_string();
         let mut r = Receipt::draft(
@@ -868,7 +876,7 @@ impl Orders {
     pub fn request_run(&self, id: &str) -> Result<()> {
         let d = self.dir.join(".run-now");
         fs::create_dir_all(&d)?;
-        fs::write(d.join(crate::names::component(id)), b"")?;
+        fs::write(crate::names::file(&d, id, "")?, b"")?;
         Ok(())
     }
 
@@ -880,8 +888,15 @@ impl Orders {
         let Ok(rd) = fs::read_dir(&d) else {
             return Vec::new();
         };
+        // Only names an id can take back: anything else there (hidden, or
+        // with a separator) would never be taken, so isn't asked for.
         let mut found: Vec<(std::time::SystemTime, String)> = rd
             .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(crate::names::is_component)
+            })
             .map(|e| {
                 let at = e
                     .metadata()
@@ -896,7 +911,8 @@ impl Orders {
 
     /// A request was taken up (or is for an order that's gone): drop it.
     pub fn take_request(&self, id: &str) -> bool {
-        fs::remove_file(self.dir.join(".run-now").join(crate::names::component(id))).is_ok()
+        crate::names::file(&self.dir.join(".run-now"), id, "")
+            .is_ok_and(|p| fs::remove_file(p).is_ok())
     }
 
     /// Write the example orders (disabled) if there are no orders yet.
@@ -922,7 +938,7 @@ impl Orders {
             return Ok(0);
         }
         for (id, text) in EXAMPLES {
-            write_atomic(&self.path(id), text.as_bytes(), Some(0o600))?;
+            write_atomic(&self.path(id)?, text.as_bytes(), Some(0o600))?;
         }
         Ok(EXAMPLES.len())
     }
@@ -1598,6 +1614,54 @@ cooldown_hours = 24
 mod tests {
     use super::*;
 
+    /// A file named `a\b.toml` once loaded as order `a\b`, whose reads and
+    /// writes all went to `a_b.toml`. Now it's reported, and an id that
+    /// isn't one file name is refused everywhere, touching nothing.
+    #[test]
+    fn an_id_that_isnt_one_file_name_is_refused_not_mapped_onto_another() {
+        let d = tempfile::tempdir().unwrap();
+        let os = Orders::new(d.path());
+        fs::create_dir_all(os.dir()).unwrap();
+        let real = os.dir().join("a_b.toml");
+        let odd = os.dir().join("a\\b.toml");
+        fs::write(&real, EXAMPLES[1].1).unwrap();
+        fs::write(&odd, EXAMPLES[0].1).unwrap();
+        let (ok, bad) = os.load();
+        assert_eq!(
+            ok.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ["a_b"]
+        );
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert_eq!(bad[0].0, "a\\b");
+        assert!(bad[0].1.contains("can't be an id"), "{bad:?}");
+        let base = os.get("a_b").unwrap();
+        let flipped = Order {
+            enabled: !base.enabled,
+            ..base.clone()
+        };
+        for id in ["a\\b", "a/b", ".a_b", ""] {
+            assert!(matches!(os.get(id), Err(Error::BadId(_))), "{id:?}");
+            assert!(matches!(os.path(id), Err(Error::BadId(_))), "{id:?}");
+            assert!(
+                os.save(id, Some(&base), &flipped, true, "t").is_err(),
+                "{id:?}"
+            );
+            assert!(os.save(id, None, &flipped, false, "t").is_err(), "{id:?}");
+            assert!(os.set_enabled(id, true, "t").is_err(), "{id:?}");
+            assert!(os.delete(id, "t").is_err(), "{id:?}");
+            assert!(os.request_run(id).is_err(), "{id:?}");
+            assert!(!os.take_request(id), "{id:?}");
+        }
+        assert_eq!(fs::read_to_string(&real).unwrap(), EXAMPLES[1].1);
+        assert_eq!(fs::read_to_string(&odd).unwrap(), EXAMPLES[0].1);
+        assert!(os.pending_requests().is_empty());
+        assert!(!os.dir().join("_.a_b.toml").exists());
+        // A request file no id can name isn't a pending request.
+        fs::write(os.dir().join(".run-now").join("a\\b"), b"").unwrap();
+        os.request_run("a_b").unwrap();
+        assert_eq!(os.pending_requests(), ["a_b"]);
+    }
+
     #[test]
     fn state_edits_are_serialized_and_a_broken_state_is_left_alone() {
         let home = tempfile::tempdir().unwrap();
@@ -2002,9 +2066,9 @@ paths = ["~/.cache/**"]
         let d = tempfile::tempdir().unwrap();
         let os = Orders::new(d.path());
         os.seed_examples().unwrap();
-        let before = fs::read_to_string(os.path("keep-journal-small")).unwrap();
+        let before = fs::read_to_string(os.path("keep-journal-small").unwrap()).unwrap();
         os.set_enabled("keep-journal-small", true, "t").unwrap();
-        let text = fs::read_to_string(os.path("keep-journal-small")).unwrap();
+        let text = fs::read_to_string(os.path("keep-journal-small").unwrap()).unwrap();
         assert_eq!(text, before.replace("enabled = false", "enabled = true"));
         assert!(os.get("keep-journal-small").unwrap().enabled);
         assert_eq!(os.seed_examples().unwrap(), 0, "never overwrites");
@@ -2074,11 +2138,11 @@ paths = ["~/.cache/**"]   # only here
         let d = tempfile::tempdir().unwrap();
         let os = Orders::new(d.path());
         fs::create_dir_all(os.dir()).unwrap();
-        fs::write(os.path("tidy"), &meanwhile).unwrap();
+        fs::write(os.path("tidy").unwrap(), &meanwhile).unwrap();
         let saved = os.save("tidy", Some(&base), &new, false, "t").unwrap();
         assert_eq!(saved, Saved::Clash(vec!["schedule"]));
         assert_eq!(
-            fs::read_to_string(os.path("tidy")).unwrap(),
+            fs::read_to_string(os.path("tidy").unwrap()).unwrap(),
             meanwhile,
             "untouched"
         );
@@ -2096,21 +2160,21 @@ paths = ["~/.cache/**"]   # only here
         let d = tempfile::tempdir().unwrap();
         let os = Orders::new(d.path());
         os.seed_examples().unwrap();
-        let before = fs::read_to_string(os.path("tidy-user-cache")).unwrap();
+        let before = fs::read_to_string(os.path("tidy-user-cache").unwrap()).unwrap();
         let o = parse("tidy-user-cache", EXAMPLES[2].1).unwrap();
         assert!(os.save("tidy-user-cache", None, &o, true, "t").is_err());
         assert_eq!(
-            fs::read_to_string(os.path("tidy-user-cache")).unwrap(),
+            fs::read_to_string(os.path("tidy-user-cache").unwrap()).unwrap(),
             before
         );
         // Deleted while the form was open: asks before writing it back.
-        fs::remove_file(os.path("tidy-user-cache")).unwrap();
+        fs::remove_file(os.path("tidy-user-cache").unwrap()).unwrap();
         assert_eq!(
             os.save("tidy-user-cache", Some(&o), &o, false, "t")
                 .unwrap(),
             Saved::Gone
         );
-        assert!(!os.path("tidy-user-cache").exists());
+        assert!(!os.path("tidy-user-cache").unwrap().exists());
     }
 
     #[test]
@@ -2119,19 +2183,19 @@ paths = ["~/.cache/**"]   # only here
         let os = Orders::new(d.path());
         os.seed_examples().unwrap();
         let id = "keep-journal-small";
-        let original = fs::read_to_string(os.path(id)).unwrap();
+        let original = fs::read_to_string(os.path(id).unwrap()).unwrap();
         let book = ReceiptBook::new(d.path());
         let store = UndoStore::new(d.path());
 
         let r = os.set_enabled(id, true, "t").unwrap();
         assert_eq!(r.tool, "order_toggle");
         book.undo(&store, r.seq, "t").unwrap();
-        assert_eq!(fs::read_to_string(os.path(id)).unwrap(), original);
+        assert_eq!(fs::read_to_string(os.path(id).unwrap()).unwrap(), original);
 
         let r = os.delete(id, "t").unwrap();
-        assert!(!os.path(id).exists());
+        assert!(!os.path(id).unwrap().exists());
         book.undo(&store, r.seq, "t").unwrap();
-        assert_eq!(fs::read_to_string(os.path(id)).unwrap(), original);
+        assert_eq!(fs::read_to_string(os.path(id).unwrap()).unwrap(), original);
 
         let mut new = parse(id, EXAMPLES[1].1).unwrap();
         new.name = "Mine".into();
@@ -2140,7 +2204,7 @@ paths = ["~/.cache/**"]   # only here
             panic!("not written");
         };
         book.undo(&store, r.seq, "t").unwrap();
-        assert!(!os.path("mine").exists());
+        assert!(!os.path("mine").unwrap().exists());
     }
 
     #[test]

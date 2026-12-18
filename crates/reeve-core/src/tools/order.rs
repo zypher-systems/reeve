@@ -87,7 +87,10 @@ pub(super) fn prepare_save(ctx: &ToolCtx, a: &SaveArgs) -> Result<Planned, Strin
     let orders = Orders::new(&ctx.paths.reeve_home);
     let current = match &a.id {
         Some(id) => {
-            let text = std::fs::read_to_string(orders.path(id))
+            // An id that isn't one file name is refused, not mapped onto
+            // another order's file.
+            let path = orders.path(id).map_err(|e| e.to_string())?;
+            let text = std::fs::read_to_string(path)
                 .map_err(|_| format!("there's no order {id}; leave id out to make a new one"))?;
             Some((id.clone(), text))
         }
@@ -135,8 +138,8 @@ pub(super) fn prepare_save(ctx: &ToolCtx, a: &SaveArgs) -> Result<Planned, Strin
 /// Work out `order_delete`.
 pub(super) fn prepare_delete(ctx: &ToolCtx, a: &DeleteArgs) -> Result<Planned, String> {
     let orders = Orders::new(&ctx.paths.reeve_home);
-    let before = std::fs::read_to_string(orders.path(&a.id))
-        .map_err(|_| format!("there's no order {}", a.id))?;
+    let path = orders.path(&a.id).map_err(|e| e.to_string())?;
+    let before = std::fs::read_to_string(path).map_err(|_| format!("there's no order {}", a.id))?;
     Ok(Planned {
         id: a.id.clone(),
         order: parse(&a.id, &before).ok(),
@@ -458,5 +461,32 @@ mod tests {
         .unwrap();
         assert!(o.pace_warning().is_none());
         assert_eq!(o.trigger.findings, base.trigger.findings);
+    }
+
+    /// `a/b` and `a\b` once named `a_b.toml`: the model's change or delete
+    /// of one landed on the other. Now they're refused, saying why.
+    #[test]
+    fn an_id_with_a_separator_is_refused_not_mapped_onto_another_order() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new(d.path().to_path_buf(), vec![]);
+        let orders = Orders::new(&ctx.paths.reeve_home);
+        std::fs::create_dir_all(orders.dir()).unwrap();
+        let file = orders.dir().join("a_b.toml");
+        std::fs::write(&file, crate::orders::EXAMPLES[1].1).unwrap();
+        for id in ["a/b", "a\\b", ".a_b"] {
+            let e = prepare_save(&ctx, &args(serde_json::json!({"id": id, "enabled": true})))
+                .err()
+                .unwrap_or_else(|| panic!("{id:?} was taken as an order"));
+            assert!(e.contains("can't be an id"), "{id:?}: {e}");
+            let e = prepare_delete(&ctx, &DeleteArgs { id: id.into() })
+                .err()
+                .unwrap_or_else(|| panic!("{id:?} was deleted"));
+            assert!(e.contains("can't be an id"), "{id:?}: {e}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            crate::orders::EXAMPLES[1].1
+        );
+        assert!(prepare_delete(&ctx, &DeleteArgs { id: "a_b".into() }).is_ok());
     }
 }

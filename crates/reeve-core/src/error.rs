@@ -20,6 +20,9 @@ pub enum Error {
     /// A spending cap was reached. The work stopped.
     #[error("budget: {0}")]
     Budget(String),
+    /// An id that isn't one file name: refused, nothing read or written.
+    #[error("{0}")]
+    BadId(String),
 }
 
 impl From<std::io::Error> for Error {
