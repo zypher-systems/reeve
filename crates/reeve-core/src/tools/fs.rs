@@ -117,6 +117,7 @@ fn ok(output: String, summary: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 
@@ -131,6 +132,7 @@ fn fail(msg: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 
@@ -608,10 +610,14 @@ fn search_blocking(ctx: &ToolCtx, a: &SearchArgs) -> Executed {
     if let Some(why) = stopped {
         out.push_str(&format!("\n… [stopped: {why}; narrow the path or pattern]"));
     }
-    ok(
+    let mut e = ok(
         cap(&out, MAX_OUTPUT),
         format!("{} hits in {files} files", hits.len()),
-    )
+    );
+    if out.len() > MAX_OUTPUT {
+        e.full = Some(out);
+    }
+    e
 }
 
 /// `*` and `?` over a file name.
@@ -1111,6 +1117,25 @@ mod tests {
             "{}",
             e.output
         );
+    }
+
+    /// 500 long hits pass the model's 48 KiB: it gets a cut copy, the
+    /// pager every hit.
+    #[tokio::test]
+    async fn a_cut_search_keeps_every_hit_for_the_pager() {
+        let (_d, c) = ctx();
+        let line = format!("needle {}\n", "x".repeat(200));
+        fs::write(c.paths.home.join("big.txt"), line.repeat(500)).unwrap();
+        let e = run(
+            &c,
+            "fs_search",
+            serde_json::json!({"path": "~", "pattern": "needle", "max_results": 500}),
+        )
+        .await;
+        assert!(e.output.contains("lines omitted"), "cut for the model");
+        let full = e.full.expect("kept whole");
+        assert_eq!(full.lines().filter(|l| l.contains("needle")).count(), 500);
+        assert!(full.contains("big.txt:250:"));
     }
 
     #[tokio::test]

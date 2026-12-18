@@ -1148,6 +1148,31 @@ fn the_pager_fits_80x24() {
         &text(&frame(&v, &t, w, h)),
         &mut failed,
     );
+
+    // A one-line command of 600 characters: the card wraps six lines and
+    // says v; the pager wraps all of it, so its end can be read.
+    let mut v = ledger();
+    v.chat = true;
+    let long = format!(
+        "find ~/.config/Mailspring -type f -name '*.json' {} -print",
+        (0..44)
+            .map(|i| format!("-not -path '*/c{i:02}/*'"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let long = long[..600.min(long.len())].to_string() + " -print";
+    let mut card = asking();
+    card.req.tool = "shell".into();
+    card.req.summary = long.clone();
+    card.req.command = Some(long);
+    card.req.txn = None;
+    card.req.why = None;
+    v.approval = Some(card);
+    check("card-long-80x24", &text(&frame(&v, &t, w, h)), &mut failed);
+    v.pager = Some(Box::new(reeve_app::pager::Pager::for_approval(
+        v.approval.as_ref().unwrap(),
+    )));
+    check("pager-wrap-80x24", &text(&frame(&v, &t, w, h)), &mut failed);
     finish(failed);
 }
 

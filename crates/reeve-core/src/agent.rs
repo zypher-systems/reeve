@@ -854,13 +854,15 @@ impl Agent {
                     }
                     draft.outcome = ex.outcome;
                     draft.undo = ex.undo;
+                    // Uncut when the model's copy was cut short.
+                    let whole = ex.full.as_deref().unwrap_or(&ex.output);
                     kept = self
                         .tools
                         .paths
                         .scratch
                         .as_deref()
-                        .filter(|_| !ex.output.trim().is_empty())
-                        .and_then(|s| crate::paged::keep_text(s, &ex.output).ok());
+                        .filter(|_| !whole.trim().is_empty())
+                        .and_then(|s| crate::paged::keep_text(s, whole).ok());
                     (ex.output, ex.diff)
                 }
             }
@@ -2152,7 +2154,8 @@ mod tests {
     /// way in scratch; a step that didn't run keeps nothing.
     #[tokio::test]
     async fn a_steps_whole_output_is_kept_for_the_pager() {
-        let cmd = "seq 1 3000";
+        // About 590 KB: far past what the model is shown (32 KiB).
+        let cmd = "seq 1 100000";
         let (_home, mut a) = agent(
             vec![
                 call("shell", serde_json::json!({"command": cmd})),
@@ -2174,8 +2177,8 @@ mod tests {
             "beside scratch, out of the model's: {kept:?}"
         );
         let n = crate::paged::count(&kept).unwrap();
-        assert!(n >= 3000, "every line: {n}");
-        for want in ["1", "3000"] {
+        assert!(n >= 100_000, "every line: {n}");
+        for want in ["1", "50000", "100000"] {
             assert!(
                 crate::paged::find(&kept, 0, false, |l| l == want)
                     .unwrap()
@@ -2183,6 +2186,12 @@ mod tests {
                 "{want} is there"
             );
         }
+        assert!(
+            crate::paged::find(&kept, 0, false, |l| l.contains("lines omitted"))
+                .unwrap()
+                .is_none(),
+            "nothing cut"
+        );
         // Declined: nothing ran, nothing kept.
         let (_home, mut d) = agent(
             vec![

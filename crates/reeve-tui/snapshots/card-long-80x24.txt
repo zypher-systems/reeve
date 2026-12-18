@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+  F1  needs you   F2  health   F3  findings   F4  activity   F5  spend
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+          ┃ checks  app-com.getmailspring.service (user) is active · app-com…
+          ┃ ✓  T1  stop app-com.getmailspring… (user)          stopped  #85 ↶
+          ┃ ⠋  T1  move ~/.config/Mailspring/cache → cache.bak
+          ┃     waiting for you…
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ◐ approve?   T1   user change
+   shell
+      find ~/.config/Mailspring -type f -name '*.json' -not -path '*/c00/*'
+      -not -path '*/c01/*' -not -path '*/c02/*' -not -path '*/c03/*' -not -p
+      ath '*/c04/*' -not -path '*/c05/*' -not -path '*/c06/*' -not -path '*/
+      c07/*' -not -path '*/c08/*' -not -path '*/c09/*' -not -path '*/c10/*'
+      -not -path '*/c11/*' -not -path '*/c12/*' -not -path '*/c13/*' -not -p
+      ath '*/c14/*' -not -path '*/c15/*' -not -path '*/c16/*' -not -path '*/
+      … v to see all
+   risk changes your files
+   ↶ a copy is kept: you can undo this from its receipt
+   s allows for the rest of this session: writes in ~/.config/Mailspring
+
+    ⏎  approve    a  yes to the rest of this request    s  this session    n
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

@@ -35,6 +35,7 @@ fn done(output: String, summary: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 

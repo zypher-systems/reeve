@@ -173,6 +173,7 @@ fn fail(e: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 
@@ -192,6 +193,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
             },
             undo: None,
             diff: None,
+            full: None,
         },
         Planned::Write {
             id,
@@ -238,6 +240,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
                     changes: vec![change],
                 }),
                 diff: Some(diff),
+                full: None,
             }
         }
     }

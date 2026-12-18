@@ -46,7 +46,14 @@ fn status_icon(status: Option<Status>, frame: u64, t: &Theme) -> Span<'static> {
 
 /// A tool call in the conversation: icon, tier, what, receipt; then what
 /// happened, and the diff for file changes.
-pub fn tool_lines(tv: &ToolView, width: usize, frame: u64, t: &Theme) -> Vec<Line<'static>> {
+/// `back`: see [`reeve_app::pager::steps_back`].
+pub fn tool_lines(
+    tv: &ToolView,
+    back: Option<usize>,
+    width: usize,
+    frame: u64,
+    t: &Theme,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let receipt = match (tv.seq, tv.undoable) {
         (Some(n), true) => format!(" #{n} ↶"),
@@ -99,15 +106,20 @@ pub fn tool_lines(tv: &ToolView, width: usize, frame: u64, t: &Theme) -> Vec<Lin
         ]));
     }
     if let Some(d) = &tv.diff {
-        out.extend(diff_lines(
-            d,
-            width,
-            CHAT_DIFF_ROWS,
-            Some("ctrl+o to see all"),
-            t,
-        ));
+        let see = see_from_chat(back.unwrap_or(0));
+        out.extend(diff_lines(d, width, CHAT_DIFF_ROWS, Some(&see), t));
     }
     out
+}
+
+/// How a cut diff in the chat is read whole: ⌃O opens the newest step
+/// with more to show, and each `[` there the one before.
+pub fn see_from_chat(back: usize) -> String {
+    match back {
+        0 => "ctrl+o to see all".into(),
+        1 => "ctrl+o then [ to see all".into(),
+        n => format!("ctrl+o then [ ×{n} to see all"),
+    }
 }
 
 /// Numbered, tinted diff rows.
@@ -168,6 +180,11 @@ pub fn diff_lines(
 
 /// The card's rows (so its height is known before drawing).
 pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'static>> {
+    card_lines_with(p, width, CARD_DIFF_ROWS, t)
+}
+
+/// The card's rows with at most `diff_rows` of its diff, counted as such.
+fn card_lines_with(p: &Pending, width: usize, diff_rows: usize, t: &Theme) -> Vec<Line<'static>> {
     let r = &p.req;
     let mut out = Vec::new();
     let code = Style::default().fg(t.code).bg(t.code_bg);
@@ -242,7 +259,7 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
     if let (Some(d), true) = (&r.preview, r.details.is_empty()) {
         // How much shows, on the line that stays when the card is cut.
         let total = reeve_app::pager::diff_total(d);
-        let shown = d.lines.len().min(CARD_DIFF_ROWS);
+        let shown = d.lines.len().min(diff_rows);
         let mut head = vec![Span::styled(
             format!("change  +{} −{}", d.added, d.removed),
             t.ghost(),
@@ -255,7 +272,7 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
             head.push(Span::styled("v to see all", t.muted()));
         }
         out.push(Line::from(head));
-        out.extend(diff_lines(d, width, CARD_DIFF_ROWS, None, t));
+        out.extend(diff_lines(d, width, diff_rows, None, t));
     }
     if let Some(txn) = &r.txn {
         out.push(Line::from(vec![
@@ -422,9 +439,17 @@ pub fn draw_approval(f: &mut Frame, area: Rect, v: &View, p: &Pending, t: &Theme
         height: inner.height.saturating_sub(1),
         ..inner
     };
-    let lines = card_lines(p, body.width as usize, t);
-    // Keep the keys visible if the card is taller than the room.
-    let skip = lines.len().saturating_sub(body.height as usize);
+    let room = body.height as usize;
+    let mut lines = card_lines(p, body.width as usize, t);
+    // Too tall: give up diff rows first, so the card's count of them is
+    // the number on screen.
+    if let (true, Some(d), true) = (lines.len() > room, &p.req.preview, p.req.details.is_empty()) {
+        let over = lines.len() - room;
+        let fit = d.lines.len().min(CARD_DIFF_ROWS).saturating_sub(over);
+        lines = card_lines_with(p, body.width as usize, fit, t);
+    }
+    // Keep the keys visible if the card is still taller than the room.
+    let skip = lines.len().saturating_sub(room);
     let lines: Vec<Line> = if skip > 0 {
         let keys = lines.len() - 1;
         lines[..keys.saturating_sub(skip)]
@@ -577,6 +602,50 @@ mod tests {
             command: None,
             paths: vec!["/home/u/.bashrc".into()],
             details: Vec::new(),
+        }
+    }
+
+    /// However short the card is cut, its count is the rows it shows.
+    #[test]
+    fn a_cut_cards_count_is_what_it_shows() {
+        let home = tempfile::tempdir().unwrap();
+        let new: String = (0..2000).map(|i| format!("row {i}\n")).collect();
+        let mut r = req(Tier::T1);
+        r.preview = Some(reeve_core::diff::diff_kept(
+            "",
+            &new,
+            400,
+            Some(&home.path().join("s")),
+        ));
+        let p = Pending {
+            req: r,
+            typed: String::new(),
+            reason: None,
+            id: 1,
+        };
+        for h in [8u16, 10, 12, 14, 16, 18, 22] {
+            let mut term = Terminal::new(TestBackend::new(80, h)).unwrap();
+            let v = View::new(HostInfo::default());
+            term.draw(|f| draw_approval(f, f.area(), &v, &p, &Theme::brass()))
+                .unwrap();
+            let buf = term.backend().buffer().clone();
+            let s: String = (0..h)
+                .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+                .collect();
+            let drawn = s.lines().filter(|l| l.contains(" + row ")).count();
+            // Too short for even the change line: no rows either.
+            let said: usize = match s.split_once(" of 2,000 rows") {
+                Some((a, _)) => a
+                    .rsplit("· ")
+                    .next()
+                    .and_then(|n| n.trim().parse().ok())
+                    .expect("a number"),
+                None => 0,
+            };
+            assert_eq!(said, drawn, "height {h}:\n{s}");
+            if h >= 14 {
+                assert!(drawn > 0, "height {h}:\n{s}");
+            }
         }
     }
 

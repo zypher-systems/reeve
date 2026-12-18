@@ -111,6 +111,28 @@ const tests = {
     eq($("pager-modal").hidden, true);
   },
 
+  // The TUI wraps long rows in its pager; the window does too, and
+  // nothing past the edge is lost. Clicks and the wheel land on the pager,
+  // not the page under it.
+  async the_pager_wraps_long_rows_and_covers_the_page() {
+    __calls.length = 0;
+    let json = "{";
+    for (let i = 0; i < 240; i++) json += `"k${String(i).padStart(3, "0")}":"v${String(i).padStart(3, "0")}",`;
+    json += '"NEEDLE":true}';
+    const rows = [{ at: 0, kind: "text", line: null, text: "before" }, { at: 1, kind: "text", line: null, text: json }, { at: 2, kind: "text", line: null, text: "after" }];
+    draw(chatState({ pager: { title: "cat config.json · output", about: "tool", back: "Close", total: 3, top: 0, rows, position: "rows 1–3 of 3", query: "needle", hit: 1, note: null } }));
+    const list = $("pager-rows");
+    eq(list.scrollWidth <= list.clientWidth + 1, true, "no row runs past the edge");
+    const long = list.querySelectorAll(".diff-row")[1].querySelector(".diff-text");
+    ok(long.getBoundingClientRect().height > 3 * (parseFloat(getComputedStyle(long).lineHeight) || 16), "the long row wraps over many lines");
+    eq(long.textContent.endsWith('"NEEDLE":true}'), true, "to its last character");
+    // A point over the page under the modal hits the modal.
+    const box = $("pager-modal").getBoundingClientRect();
+    const under = document.elementFromPoint(box.left + 5, box.top + 5);
+    ok($("pager-modal").contains(under), "the pager takes clicks: " + (under && under.className));
+    draw(chatState());
+  },
+
   async fifty_approval_cards_add_no_document_click_listeners() {
     draw(chatState());
     const before = window.__docClicks;

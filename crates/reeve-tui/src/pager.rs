@@ -7,13 +7,30 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
-use reeve_app::pager::{About, Pager, Row, RowKind};
+use reeve_app::pager::{About, GUTTER_DIFF, GUTTER_TEXT, Pager, Row, RowKind};
 
 use crate::draw::{pad, panel, truncate};
 use crate::theme::Theme;
 
-/// One row, tinted as the card's diff is; the search's hit stands out.
-pub fn row_line(r: &Row, width: usize, hit: bool, t: &Theme) -> Line<'static> {
+/// One screen line of a row: a piece of its wrapped text.
+pub struct Piece<'a> {
+    pub text: &'a str,
+    /// The row's first line: it carries the line number and sign.
+    pub first: bool,
+    /// The row is the search's hit: tinted.
+    pub hit: bool,
+    /// The hit's top line on screen: ▶.
+    pub marked: bool,
+}
+
+/// A line of a row, tinted as the card's diff is.
+pub fn row_line(r: &Row, piece: Piece, width: usize, t: &Theme) -> Line<'static> {
+    let Piece {
+        text: piece,
+        first,
+        hit,
+        marked,
+    } = piece;
     let (mark, fg, bg) = match r.kind {
         RowKind::Add => ("+", t.good, t.add_bg),
         RowKind::Remove => ("−", t.bad, t.del_bg),
@@ -22,18 +39,23 @@ pub fn row_line(r: &Row, width: usize, hit: bool, t: &Theme) -> Line<'static> {
         RowKind::Gap => return Line::from(Span::styled("    ┊", t.ghost())),
     };
     let bg = if hit { t.mix(bg, t.brass, 0.35) } else { bg };
-    let text = r.text.replace('\t', "    ");
+    // The pieces already fit; `truncate` only guards a terminal narrower
+    // than the gutter.
     if r.kind == RowKind::Text {
-        let lead = if hit { "▶ " } else { "  " };
-        let w = width.saturating_sub(2);
+        let lead = if marked { "▶ " } else { "  " };
+        let w = width.saturating_sub(GUTTER_TEXT);
         return Line::from(vec![
             Span::styled(lead, Style::default().fg(t.brass).bg(bg)),
-            Span::styled(pad(&truncate(&text, w), w), Style::default().fg(fg).bg(bg)),
+            Span::styled(pad(&truncate(piece, w), w), Style::default().fg(fg).bg(bg)),
         ]);
     }
-    let text_w = width.saturating_sub(9);
-    let num = r.line.map_or(String::new(), |n| n.to_string());
-    let lead = if hit { "▶" } else { " " };
+    let text_w = width.saturating_sub(GUTTER_DIFF);
+    let (num, mark) = if first {
+        (r.line.map_or(String::new(), |n| n.to_string()), mark)
+    } else {
+        (String::new(), " ")
+    };
+    let lead = if marked { "▶" } else { " " };
     Line::from(vec![
         Span::styled(lead, Style::default().fg(t.brass).bg(bg)),
         Span::styled(format!("{num:>5} "), t.ghost().bg(bg)),
@@ -42,7 +64,7 @@ pub fn row_line(r: &Row, width: usize, hit: bool, t: &Theme) -> Line<'static> {
             Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            pad(&truncate(&text, text_w), text_w),
+            pad(&truncate(piece, text_w), text_w),
             Style::default()
                 .fg(if r.kind == RowKind::Context {
                     t.dim
@@ -88,7 +110,38 @@ pub fn draw(f: &mut Frame, p: &Pager, t: &Theme) {
         height: inner.height.saturating_sub(1 + foot_h),
         ..inner
     };
-    p.shown.set(usize::from(body.height).max(1));
+    // Rows wrap at this width; a page is this many lines.
+    p.wrap.set(w);
+    p.lines.set(usize::from(body.height).max(1));
+    let room = usize::from(body.height);
+    let mut lines: Vec<Line> = Vec::with_capacity(room);
+    let mut rows = 0;
+    for (k, r) in p.page.iter().enumerate() {
+        if lines.len() >= room {
+            break;
+        }
+        rows += 1;
+        let pieces = p.pieces(r);
+        let from = if k == 0 {
+            p.skip.min(pieces.len() - 1)
+        } else {
+            0
+        };
+        let hit = p.hit == Some(r.at);
+        for (j, piece) in pieces.iter().enumerate().skip(from) {
+            if lines.len() >= room {
+                break;
+            }
+            let piece = Piece {
+                text: piece,
+                first: j == 0,
+                hit,
+                marked: hit && j == from,
+            };
+            lines.push(row_line(r, piece, w, t));
+        }
+    }
+    p.shown.set(rows.max(1));
     let pos = p.position();
     let head = crate::board::split(
         vec![Span::styled(
@@ -99,12 +152,6 @@ pub fn draw(f: &mut Frame, p: &Pager, t: &Theme) {
         w,
     );
     f.render_widget(Paragraph::new(head), Rect { height: 1, ..inner });
-    let lines: Vec<Line> = p
-        .page
-        .iter()
-        .take(body.height as usize)
-        .map(|r| row_line(r, w, p.hit == Some(r.at), t))
-        .collect();
     f.render_widget(
         Paragraph::new(lines).style(Style::default().bg(t.panel)),
         body,
@@ -249,6 +296,57 @@ mod tests {
             2000,
             "the last row is the last shown"
         );
+    }
+
+    /// A row wider than the screen wraps: nothing past the edge is lost,
+    /// and a search hit deep in a long line is on screen, marked.
+    #[test]
+    fn long_rows_wrap_and_a_hit_inside_one_shows() {
+        let home = tempfile::tempdir().unwrap();
+        // A minified JSON line of 4,000 characters, the key near its end.
+        let mut json = String::from("{");
+        for i in 0..240 {
+            json.push_str(&format!("\"k{i:03}\":\"v{i:03}\","));
+        }
+        json.push_str("\"NEEDLE\":true}");
+        let out = format!("before\n{json}\nafter\n");
+        let f = reeve_core::paged::keep_text(&home.path().join("s"), &out).unwrap();
+        let tv = reeve_app::view::ToolView {
+            id: "c".into(),
+            tool: "shell".into(),
+            tier: Tier::T0,
+            summary: "cat config.json".into(),
+            status: Some(reeve_core::receipts::Status::Ok),
+            result: "exit 0".into(),
+            diff: None,
+            output: Some(f),
+            seq: None,
+            undoable: false,
+            approved_by: None,
+        };
+        let mut v = View::new(reeve_observer::HostInfo::default());
+        v.chat = true;
+        v.pager = Pager::for_tool(&tv).map(Box::new);
+        let first = screen(&v, 80, 24);
+        assert!(first.contains("k000") && first.contains("k050"), "{first}");
+        assert!(!first.contains('…'), "no row is cut short:\n{first}");
+        // End: the line's last characters, then the row after it.
+        v.pager.as_mut().unwrap().end();
+        let last = screen(&v, 80, 24);
+        assert!(last.contains("\"NEEDLE\":true}"), "{last}");
+        assert!(last.contains("after"), "{last}");
+        // From the top, a search for the key shows the line it's on.
+        v.pager.as_mut().unwrap().go(0);
+        v.pager.as_mut().unwrap().find("needle", false);
+        let hit = screen(&v, 80, 24);
+        assert!(hit.contains("NEEDLE"), "{hit}");
+        assert!(hit.contains('▶'), "marked: {hit}");
+        // Up a line at a time reaches the start of the long row again.
+        for _ in 0..80 {
+            v.pager.as_mut().unwrap().scroll(-1);
+        }
+        let top = screen(&v, 80, 24);
+        assert!(top.contains("before"), "{top}");
     }
 
     #[test]

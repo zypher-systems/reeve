@@ -327,6 +327,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     };
     let change = match orders.write_file(&p.id, p.text.as_deref().map(str::as_bytes), &p.expect) {
         Ok(c) => c,
@@ -385,6 +386,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
             changes: vec![change],
         }),
         diff: Some(diff),
+        full: None,
     }
 }
 

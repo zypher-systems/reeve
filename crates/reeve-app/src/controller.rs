@@ -2472,12 +2472,12 @@ impl App {
         } else {
             Some(at + 1)
         };
-        let shown = view.pager.as_ref().map_or(0, |p| p.shown.get());
-        if let Some(p) = next
-            .and_then(|i| tools.get(i))
-            .and_then(|t| Pager::for_tool(t))
-        {
-            p.shown.set(shown);
+        if let (Some(p), Some(old)) = (
+            next.and_then(|i| tools.get(i))
+                .and_then(|t| Pager::for_tool(t)),
+            view.pager.as_ref(),
+        ) {
+            p.sized_as(old);
             view.pager = Some(Box::new(p));
         }
     }
@@ -3064,6 +3064,64 @@ mod tests {
         let (tx, _rx) = tokio::sync::oneshot::channel();
         app.password_asked(&mut view, "Password:".into(), tx);
         assert!(view.pager.is_none());
+    }
+
+    /// What a chat diff says to press is what reaches it: ⌃O, then `[`
+    /// as many times as `steps_back` counts.
+    #[test]
+    fn the_keys_each_step_names_reach_that_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.chat = true;
+        view.push(crate::view::Speaker::User, "go");
+        let big: String = (0..2000).map(|i| format!("row {i}\n")).collect();
+        for (id, kind) in [("w", "diff"), ("x", "none"), ("s", "out"), ("t", "out")] {
+            view.apply(AgentEvent::ToolStarted {
+                id: id.into(),
+                tool: "shell".into(),
+                tier: Tier::T0,
+                summary: format!("cmd {id}"),
+            });
+            view.apply(AgentEvent::ToolFinished {
+                id: id.into(),
+                status: reeve_core::receipts::Status::Ok,
+                summary: "done".into(),
+                diff: (kind == "diff").then(|| {
+                    reeve_core::diff::diff_kept("", &big, 400, Some(&dir.path().join("s")))
+                }),
+                output: (kind == "out").then(|| {
+                    reeve_core::paged::keep_text(&dir.path().join("s"), "said\n").unwrap()
+                }),
+                receipt: None,
+            });
+        }
+        let back = crate::pager::steps_back(&view.entries);
+        let named: Vec<(String, usize)> = view
+            .entries
+            .iter()
+            .zip(&back)
+            .filter_map(|(e, b)| Some((e.tool.as_ref()?.id.clone(), (*b)?)))
+            .collect();
+        assert_eq!(
+            named,
+            vec![("w".into(), 2), ("s".into(), 1), ("t".into(), 0)],
+            "x has nothing more to show"
+        );
+        for (id, n) in named {
+            app.on_key(
+                &mut view,
+                KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            );
+            for _ in 0..n {
+                app.on_key(&mut view, KeyEvent::from(KeyCode::Char('[')));
+            }
+            assert_eq!(
+                view.pager.as_ref().unwrap().about,
+                crate::pager::About::Tool(id)
+            );
+            app.on_key(&mut view, KeyEvent::from(KeyCode::Esc));
+        }
     }
 
     #[test]

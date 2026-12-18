@@ -136,6 +136,9 @@ pub struct Executed {
     pub undo: Option<Undo>,
     /// What changed, for the chat.
     pub diff: Option<FileDiff>,
+    /// Everything it said, uncut, when `output` was cut short for the
+    /// model (see [`cap`]): the pager shows this rather than `output`.
+    pub full: Option<String>,
 }
 
 #[derive(Debug, Clone)]

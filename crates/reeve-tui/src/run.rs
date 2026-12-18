@@ -141,23 +141,11 @@ fn event_loop(
                     Event::Key(k) if k.kind != KeyEventKind::Release => app.on_key(view, key(k)),
                     // Where the keys go: see `App::on_paste`.
                     Event::Paste(s) => app.on_paste(view, &s),
-                    Event::Mouse(m) if view.overlays.iter().all(|o| o.tile().is_some()) => {
-                        let chat = view.screen() == Screen::Chat;
-                        match m.kind {
-                            MouseEventKind::Down(event::MouseButton::Left) => {
-                                let size = term.size()?;
-                                let area =
-                                    ratatui::layout::Rect::new(0, 0, size.width, size.height);
-                                if let Some(tile) = crate::draw::click(area, view, m.column, m.row)
-                                {
-                                    app.open_tile(view, tile);
-                                }
-                            }
-                            MouseEventKind::ScrollUp if chat => view.scroll += 3,
-                            MouseEventKind::ScrollDown if chat => {
-                                view.scroll = view.scroll.saturating_sub(3);
-                            }
-                            _ => {}
+                    Event::Mouse(m) => {
+                        let size = term.size()?;
+                        let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                        if let Some(tile) = mouse(view, area, m.kind, m.column, m.row) {
+                            app.open_tile(view, tile);
                         }
                     }
                     _ => {}
@@ -184,6 +172,41 @@ fn event_loop(
             return Ok(());
         }
     }
+}
+
+/// What the mouse does: the wheel scrolls, a click may land on a tile
+/// (returned, for the controller to open). The pager is over everything:
+/// its wheel scrolls it, and clicks under it do nothing.
+fn mouse(
+    view: &mut View,
+    area: ratatui::layout::Rect,
+    kind: MouseEventKind,
+    column: u16,
+    row: u16,
+) -> Option<crate::view::Tile> {
+    if let Some(p) = view.pager.as_mut() {
+        match kind {
+            MouseEventKind::ScrollUp => p.scroll(-3),
+            MouseEventKind::ScrollDown => p.scroll(3),
+            _ => {}
+        }
+        return None;
+    }
+    if !view.overlays.iter().all(|o| o.tile().is_some()) {
+        return None;
+    }
+    let chat = view.screen() == Screen::Chat;
+    match kind {
+        MouseEventKind::Down(event::MouseButton::Left) => {
+            return crate::draw::click(area, view, column, row);
+        }
+        MouseEventKind::ScrollUp if chat => view.scroll += 3,
+        MouseEventKind::ScrollDown if chat => {
+            view.scroll = view.scroll.saturating_sub(3);
+        }
+        _ => {}
+    }
+    None
 }
 
 /// A crossterm key as the shared controller takes it.
@@ -243,5 +266,68 @@ mod tests {
         assert_eq!(key(C::F(3).into()).code, KeyCode::F(3));
         assert_eq!(key(C::BackTab.into()).code, KeyCode::BackTab);
         assert_eq!(key(C::CapsLock.into()).code, KeyCode::Null);
+    }
+
+    /// With the pager up, the wheel scrolls it, not the chat under it,
+    /// and a click on a tile behind it opens nothing.
+    #[test]
+    fn the_mouse_reaches_the_pager_not_the_screen_under_it() {
+        let area = ratatui::layout::Rect::new(0, 0, 100, 40);
+        let mut v = View::new(reeve_observer::HostInfo::default());
+        // Somewhere a click opens a tile, with no pager up.
+        let spot = (0..40)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .find(|&(x, y)| crate::draw::click(area, &v, x, y).is_some())
+            .expect("a tile to click");
+        assert!(
+            mouse(
+                &mut v,
+                area,
+                MouseEventKind::Down(event::MouseButton::Left),
+                spot.0,
+                spot.1
+            )
+            .is_some()
+        );
+        v.chat = true;
+        let pend = reeve_app::pager::Pager::for_approval(&crate::view::Pending {
+            req: reeve_core::agent::ApprovalRequest {
+                tool: "shell".into(),
+                summary: "seq".into(),
+                tier: reeve_core::policy::Tier::T1,
+                reasons: vec![],
+                sudo: false,
+                why: None,
+                preview: None,
+                undoable: false,
+                can_allow_session: false,
+                session_scope: None,
+                can_allow_turn: false,
+                command: Some((0..100).map(|i| format!("{i}\n")).collect()),
+                paths: vec![],
+                txn: None,
+                details: vec![],
+            },
+            typed: String::new(),
+            reason: None,
+            id: 1,
+        });
+        pend.shown.set(10);
+        v.pager = Some(Box::new(pend));
+        v.scroll = 5;
+        mouse(&mut v, area, MouseEventKind::ScrollDown, 1, 1);
+        assert_eq!(v.pager.as_ref().unwrap().top, 3, "the pager moved");
+        assert_eq!(v.scroll, 5, "the chat didn't");
+        mouse(&mut v, area, MouseEventKind::ScrollUp, 1, 1);
+        assert_eq!((v.pager.as_ref().unwrap().top, v.scroll), (0, 5));
+        v.chat = false;
+        let clicked = mouse(
+            &mut v,
+            area,
+            MouseEventKind::Down(event::MouseButton::Left),
+            spot.0,
+            spot.1,
+        );
+        assert!(clicked.is_none(), "nothing under the pager opens");
     }
 }

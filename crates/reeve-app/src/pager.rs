@@ -19,6 +19,11 @@ pub const CHUNK: usize = 500;
 const PAGE: usize = 20;
 /// Longest search.
 const QUERY_MAX: usize = 200;
+/// Columns the TUI draws before an output row's text: the hit's mark.
+pub const GUTTER_TEXT: usize = 2;
+/// Columns the TUI draws before a diff row's text: the hit's mark, the
+/// line number and the sign.
+pub const GUTTER_DIFF: usize = 9;
 
 /// What a row is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -108,8 +113,17 @@ pub struct Pager {
     pub top: usize,
     /// Rows from `top` on, at most [`CHUNK`].
     pub page: Vec<Row>,
-    /// Rows the TUI showed last frame: how far a page moves.
+    /// Rows the TUI showed last frame (some maybe in part); the window
+    /// sets it to [`CHUNK`].
     pub shown: Cell<usize>,
+    /// Columns the TUI wraps rows at, gutter included: its body's width.
+    /// 0, the window's: no wrapping here (the page wraps rows itself).
+    pub wrap: Cell<usize>,
+    /// Screen lines the TUI's body holds: how far a page moves.
+    pub lines: Cell<usize>,
+    /// Wrapped lines of row `top` scrolled past: a row taller than the
+    /// screen is read a line at a time like the rest.
+    pub skip: usize,
     /// The search, as typed.
     pub query: String,
     /// The search is being typed.
@@ -170,6 +184,25 @@ pub fn has_more(t: &ToolView) -> bool {
     t.output.is_some() || t.diff.as_ref().is_some_and(|d| !d.lines.is_empty())
 }
 
+/// For each chat entry, how many steps back from the newest the pager's
+/// "open the newest" (the TUI's ⌃O) and then "older" (`[`) take to reach
+/// it: 0 is the one it opens. `None`: no tool call with more to show.
+pub fn steps_back(entries: &[crate::view::Entry]) -> Vec<Option<usize>> {
+    let mut left = entries
+        .iter()
+        .filter(|e| e.tool.as_ref().is_some_and(has_more))
+        .count();
+    entries
+        .iter()
+        .map(|e| {
+            e.tool.as_ref().filter(|t| has_more(t)).map(|_| {
+                left -= 1;
+                left
+            })
+        })
+        .collect()
+}
+
 impl Pager {
     fn new(title: String, about: About, source: Source) -> Pager {
         let mut p = Pager {
@@ -180,6 +213,9 @@ impl Pager {
             top: 0,
             page: Vec::new(),
             shown: Cell::new(PAGE),
+            wrap: Cell::new(0),
+            lines: Cell::new(PAGE),
+            skip: 0,
             query: String::new(),
             typing: false,
             hit: None,
@@ -320,23 +356,165 @@ impl Pager {
         };
     }
 
-    /// The first row of the last page.
-    fn last_top(&self) -> usize {
-        self.total.saturating_sub(self.shown.get().max(1))
+    /// Row `i`, from the page when it's there.
+    fn row_at(&self, i: usize) -> Option<Row> {
+        if let Some(r) = i.checked_sub(self.top).and_then(|k| self.page.get(k)) {
+            return Some(r.clone());
+        }
+        self.read(i, 1).into_iter().next()
     }
 
-    /// Show from row `top` (kept on the last page).
-    pub fn go(&mut self, top: usize) {
-        let top = top.min(self.last_top());
+    /// `n` rows from row `from`, without moving the page.
+    fn read(&self, from: usize, n: usize) -> Vec<Row> {
+        match &self.source {
+            Source::Diff { file: Some(f), .. } => reeve_core::paged::rows(f, from, n)
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .map(|(i, r)| Row::diff(from + i, DiffLine::decode(r)))
+                .collect(),
+            Source::Diff { rows, file: None } => rows
+                .iter()
+                .enumerate()
+                .skip(from)
+                .take(n)
+                .map(|(i, l)| Row::diff(i, l.clone()))
+                .collect(),
+            Source::File(f) => reeve_core::paged::rows(f, from, n)
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| Row::text(from + i, r))
+                .collect(),
+            Source::Lines(l) => l
+                .iter()
+                .enumerate()
+                .skip(from)
+                .take(n)
+                .map(|(i, t)| Row::text(i, t.clone()))
+                .collect(),
+        }
+    }
+
+    /// A row's text as the TUI draws it: tabs as four spaces, wrapped to
+    /// the columns it has beside its gutter. One piece when not wrapping.
+    pub fn pieces(&self, r: &Row) -> Vec<String> {
+        let w = self.wrap.get();
+        if r.kind == RowKind::Gap {
+            return vec![String::new()];
+        }
+        let text = r.text.replace('\t', "    ");
+        if w == 0 {
+            return vec![text];
+        }
+        let gutter = if r.kind == RowKind::Text {
+            GUTTER_TEXT
+        } else {
+            GUTTER_DIFF
+        };
+        wrap_cols(&text, w.saturating_sub(gutter).max(1))
+    }
+
+    /// Screen lines a row takes.
+    fn height(&self, r: &Row) -> usize {
+        if self.wrap.get() == 0 {
+            1
+        } else {
+            self.pieces(r).len()
+        }
+    }
+
+    /// Screen lines a page holds.
+    fn room(&self) -> usize {
+        if self.wrap.get() == 0 {
+            self.shown.get().max(1)
+        } else {
+            self.lines.get().max(1)
+        }
+    }
+
+    /// The furthest the screen can start (row, lines of it skipped): the
+    /// last screenful ends on the last row's last line.
+    fn last_pos(&self) -> (usize, usize) {
+        let room = self.room();
+        if self.wrap.get() == 0 {
+            return (self.total.saturating_sub(room), 0);
+        }
+        // Every row is a line at least: the last `room` rows are enough.
+        let from = self.total.saturating_sub(room);
+        let mut need = room;
+        for r in self.read(from, self.total - from).iter().rev() {
+            let h = self.height(r);
+            if h >= need {
+                return (r.at, h - need);
+            }
+            need -= h;
+        }
+        (0, 0)
+    }
+
+    /// Show from line `skip` of row `top`, no further than the last page.
+    fn set(&mut self, top: usize, skip: usize) {
+        let (top, skip) = (top, skip).min(self.last_pos());
+        self.skip = skip;
         if top != self.top || self.page.is_empty() {
             self.top = top;
             self.load();
         }
     }
 
+    /// Show from row `top` (kept on the last page).
+    pub fn go(&mut self, top: usize) {
+        self.set(top, 0);
+    }
+
     /// The last page.
     pub fn end(&mut self) {
-        self.go(usize::MAX);
+        let (top, skip) = self.last_pos();
+        self.set(top, skip);
+    }
+
+    /// Move `by` screen lines, down or (negative) up: a row at a time
+    /// when they don't wrap.
+    pub fn scroll(&mut self, by: isize) {
+        let (mut top, mut skip) = (self.top, self.skip);
+        if by >= 0 {
+            let last = self.last_pos();
+            for _ in 0..by {
+                if (top, skip) >= last {
+                    break;
+                }
+                let h = self.row_at(top).map_or(1, |r| self.height(&r));
+                if skip + 1 < h {
+                    skip += 1;
+                } else {
+                    top += 1;
+                    skip = 0;
+                }
+            }
+        } else {
+            for _ in 0..by.unsigned_abs() {
+                if skip > 0 {
+                    skip -= 1;
+                } else if top > 0 {
+                    top -= 1;
+                    skip = self
+                        .row_at(top)
+                        .map_or(1, |r| self.height(&r))
+                        .saturating_sub(1);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.set(top, skip);
+    }
+
+    /// Take the TUI's size from the pager this one replaces.
+    pub fn sized_as(&self, other: &Pager) {
+        self.shown.set(other.shown.get());
+        self.wrap.set(other.wrap.get());
+        self.lines.set(other.lines.get());
     }
 
     /// Rows shown: `rows 1–20 of 2,000`.
@@ -393,11 +571,35 @@ impl Pager {
                 if i < self.top || i >= self.top + self.shown.get() {
                     self.go(i.saturating_sub(lead));
                 }
+                self.bring_into_view(i, &q);
             }
             None => {
                 self.hit = None;
                 self.note = Some(format!("no row has “{}”", query.trim()));
             }
+        }
+    }
+
+    /// Wrapped, a long row's match can sit below the screen: move so the
+    /// line it's on shows, a third of the way down when it can.
+    fn bring_into_view(&mut self, i: usize, q: &str) {
+        if self.wrap.get() == 0 {
+            return;
+        }
+        let Some(r) = self.row_at(i) else {
+            return;
+        };
+        let pieces = self.pieces(&r);
+        let piece = match_piece(&pieces, q).unwrap_or(0);
+        // Screen lines from the top of the screen to the match.
+        let mut down = 0usize;
+        for k in self.top..i {
+            down += self.row_at(k).map_or(1, |r| self.height(&r));
+        }
+        let at = (down + piece).checked_sub(self.skip);
+        let room = self.room();
+        if at.is_none_or(|a| a >= room) {
+            self.set(i, piece.saturating_sub(room / 3));
         }
     }
 
@@ -425,14 +627,14 @@ impl Pager {
             }
             return Step::Stay;
         }
-        let page = self.shown.get().max(1);
+        let page = self.room() as isize;
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return Step::Close,
             KeyCode::Char('c') if ctrl => return Step::Close,
-            KeyCode::Up | KeyCode::Char('k') => self.go(self.top.saturating_sub(1)),
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter => self.go(self.top + 1),
-            KeyCode::PageUp | KeyCode::Char('b') => self.go(self.top.saturating_sub(page)),
-            KeyCode::PageDown | KeyCode::Char(' ') => self.go(self.top + page),
+            KeyCode::Up | KeyCode::Char('k') => self.scroll(-1),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Enter => self.scroll(1),
+            KeyCode::PageUp | KeyCode::Char('b') => self.scroll(-page),
+            KeyCode::PageDown | KeyCode::Char(' ') => self.scroll(page),
             KeyCode::Home | KeyCode::Char('g') => self.go(0),
             KeyCode::End | KeyCode::Char('G') => self.end(),
             KeyCode::Char('/') => {
@@ -462,6 +664,43 @@ impl Pager {
             crate::overlay::paste_line(&mut self.query, s, QUERY_MAX);
         }
     }
+}
+
+/// `text` cut into pieces of at most `cols` display columns (a wide
+/// character never split). Empty text is one empty piece.
+pub fn wrap_cols(text: &str, cols: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut w = 0;
+    for c in text.chars() {
+        let cw = c.width().unwrap_or(0);
+        if w + cw > cols && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+            w = 0;
+        }
+        cur.push(c);
+        w += cw;
+    }
+    out.push(cur);
+    out
+}
+
+/// The piece the (lowercased) query starts in, case aside.
+fn match_piece(pieces: &[String], q: &str) -> Option<usize> {
+    // Lowercase char by char, remembering which piece each byte is from.
+    let mut low = String::new();
+    let mut from = Vec::new();
+    for (k, p) in pieces.iter().enumerate() {
+        for c in p.chars() {
+            for l in c.to_lowercase() {
+                let at = low.len();
+                low.push(l);
+                from.extend(std::iter::repeat_n(k, low.len() - at));
+            }
+        }
+    }
+    low.find(q).map(|b| from[b])
 }
 
 /// [`reeve_core::paged::find_in`], where `from` may be "before the first
@@ -643,6 +882,88 @@ mod tests {
         assert!(p.note.is_some());
         p.end();
         assert_eq!(p.page.last().unwrap().text, "row 399");
+    }
+
+    /// The TUI wraps rows: a 600-column command reads to its last
+    /// character, a line at a time, and End lands on its last line.
+    #[test]
+    fn a_long_row_wraps_and_scrolls_a_line_at_a_time() {
+        let mut pend = pending(None);
+        let long: String = (0..60).map(|i| format!("word{i:05} ")).collect();
+        assert_eq!(long.chars().count(), 600);
+        pend.req.command = Some(format!("{long}\nafter"));
+        let mut p = Pager::for_approval(&pend);
+        p.wrap.set(72);
+        p.lines.set(4);
+        let pieces = p.pieces(&p.page[0]);
+        assert_eq!(
+            pieces.len(),
+            600usize.div_ceil(70),
+            "70 columns beside the gutter"
+        );
+        assert_eq!(pieces.concat(), long, "nothing lost");
+        assert!(pieces.iter().all(|x| x.chars().count() <= 70));
+        // Down moves within the row first.
+        p.on_key(key(KeyCode::Down));
+        assert_eq!((p.top, p.skip), (0, 1));
+        p.on_key(key(KeyCode::PageDown));
+        assert_eq!((p.top, p.skip), (0, 5));
+        // The last page ends on the row after it: 9 + 1 lines, 4 shown.
+        p.on_key(key(KeyCode::End));
+        assert_eq!((p.top, p.skip), (0, 6));
+        p.on_key(key(KeyCode::Down));
+        assert_eq!((p.top, p.skip), (0, 6), "no further");
+        p.on_key(key(KeyCode::Up));
+        assert_eq!((p.top, p.skip), (0, 5));
+        p.on_key(key(KeyCode::Home));
+        assert_eq!((p.top, p.skip), (0, 0));
+        // Up from the top of a row lands on the last line of the one before.
+        let mut many = pending(None);
+        many.req.command = Some(format!("short\n{long}\nshort"));
+        let mut p = Pager::for_approval(&many);
+        p.wrap.set(72);
+        p.lines.set(4);
+        p.go(2);
+        assert_eq!((p.top, p.skip), (1, 6), "kept on the last page");
+        p.scroll(-10);
+        assert_eq!((p.top, p.skip), (0, 0));
+        p.scroll(3);
+        assert_eq!((p.top, p.skip), (1, 2));
+        p.scroll(-3);
+        assert_eq!((p.top, p.skip), (0, 0));
+    }
+
+    /// A search hit far along a wrapped row: the line it's on shows.
+    #[test]
+    fn a_search_brings_the_matching_line_of_a_long_row_into_view() {
+        let mut pend = pending(None);
+        let long: String = (0..60).map(|i| format!("word{i:05} ")).collect();
+        pend.req.command = Some(format!("top\n{long}"));
+        let mut p = Pager::for_approval(&pend);
+        p.wrap.set(72);
+        p.lines.set(3);
+        p.shown.set(2);
+        p.find("WORD00055", false);
+        assert_eq!(p.hit, Some(1));
+        let pieces = p.pieces(&p.page[1 - p.top]);
+        let line = pieces.iter().position(|x| x.contains("word00055")).unwrap();
+        assert_eq!(line, 7);
+        assert_eq!(p.top, 1);
+        assert!(
+            p.skip <= line && line < p.skip + 3,
+            "line {line} from {}",
+            p.skip
+        );
+    }
+
+    #[test]
+    fn wrapping_counts_columns_not_bytes() {
+        assert_eq!(wrap_cols("", 5), vec![String::new()]);
+        assert_eq!(wrap_cols("abcdefg", 3), vec!["abc", "def", "g"]);
+        // Wide characters take two columns and are never split.
+        assert_eq!(wrap_cols("日本語です", 4), vec!["日本", "語で", "す"]);
+        assert_eq!(match_piece(&["ab".into(), "CD".into()], "cd"), Some(1));
+        assert_eq!(match_piece(&["ab".into()], "x"), None);
     }
 
     #[test]
