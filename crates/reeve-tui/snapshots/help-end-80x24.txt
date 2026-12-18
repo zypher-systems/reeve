@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+ ▗╭ help ────────────────────────────────────────────────────────────────────╮▖
+  │                                                                          │
+  │  /system            vitals over time, disks, what changed                │
+  │  /report            the state of the machine as a page: charts, drift,   │
+  │                     findings                                             │
+  │  /update            is a newer Reeve out, and how to get it              │
+  │  /privacy           what the model sees; OpenRouter routing              │
+ ▝│  /settings          spend caps, approvals, notifications, thresholds,    │▘
+ ▗│                     appearance, updates                                  │▖
+  │  /appearance        /settings on Appearance: theme (previewed as you     │
+  │                     pick), mouse, animation                              │
+  │  /memory            what Reeve knows: facts, runbooks, preferences       │
+  │  /reflect           learn from this session now                          │
+  │  /receipts          everything Reeve did; undo and verify                │
+  │  /new               start a fresh session: clear the chat, keep          │
+  │                     everything else (ctrl+n)                             │
+  │  /yolo              toggle auto-approve (the floor still asks)           │
+  │  /help              keys and commands                                    │
+ ▝│  /quit              leave Reeve                                          │▘
+ ▗│                                                                          │▖
+  │   ↑↓ pgup pgdn  scroll   tab  next section   esc ?  close  the end       │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

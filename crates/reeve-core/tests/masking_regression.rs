@@ -406,6 +406,70 @@ fn short_single_case_and_long_known_secrets_stay_masked() {
     );
 }
 
+/// A long, unpatterned secret of `n` letters and digits.
+fn long_secret(n: usize) -> String {
+    const ABC: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ABC[(x % ABC.len() as u64) as usize] as char
+        })
+        .collect()
+}
+
+/// Fail if any run of six characters of `secret` is in `sent`.
+fn no_part_of(what: &str, secret: &str, sent: &str) {
+    for i in 0..=secret.len() - 6 {
+        check(what, &secret[i..i + 6], sent);
+    }
+}
+
+/// A secret over 256 bytes, read back cut short: a capped read keeps the
+/// head and the tail of long output with a marker between, and a search
+/// shows a start or end of it. None of it is sent.
+#[test]
+fn a_long_known_secret_cut_short_stays_masked() {
+    for n in [300, 1000] {
+        let v = long_secret(n);
+        let mut m = masker();
+        check(
+            "the credential itself",
+            &v[..6],
+            &m.mask(&format!("DB_PASSWORD={v}")),
+        );
+        let cut = "\n… [40 lines omitted] …\n";
+        for (what, text) in [
+            (
+                "its head",
+                format!("{}{cut}tail of the output\n", &v[..100]),
+            ),
+            (
+                "its tail",
+                format!("head of the output{cut}{}", &v[n - 100..]),
+            ),
+            (
+                "its head and tail",
+                format!("{}{cut}{}\n", &v[..100], &v[n - 100..]),
+            ),
+        ] {
+            let out = m.mask(&text);
+            no_part_of(&format!("{n} bytes, {what}"), &v, &out);
+            if m.unmask(&out, true) != text {
+                panic!("MASKING-REGRESSION: `{text}` doesn't restore whole from `{out}`");
+            }
+        }
+        for k in [10, 40] {
+            for (what, piece) in [("start", &v[..k]), ("end", &v[n - k..])] {
+                let out = m.mask(&format!("match: {piece}\n"));
+                no_part_of(&format!("a {what} of {k} of {n} bytes"), &v, &out);
+            }
+        }
+    }
+}
+
 /// A secret first seen escaped is masked when it turns up as it reads,
 /// and one first seen plain when it turns up escaped twice.
 #[test]
@@ -857,7 +921,7 @@ fn a_long_bare_word_of_quotes_and_redirects_is_masked_promptly() {
     }
     let took = t.elapsed();
     assert!(
-        took < std::time::Duration::from_secs(10),
+        took < std::time::Duration::from_secs(30),
         "MASKING-REGRESSION: long bare words took {took:?}"
     );
 }
@@ -1102,7 +1166,7 @@ fn overlapping_known_secrets_are_both_masked() {
     }
     let took = t.elapsed();
     assert!(
-        took < std::time::Duration::from_secs(20),
+        took < std::time::Duration::from_secs(30),
         "MASKING-REGRESSION: overlapping secrets took {took:?}"
     );
 }
@@ -1128,7 +1192,7 @@ fn too_many_nested_secrets_fail_closed() {
     }
     let took = t.elapsed();
     assert!(
-        took < std::time::Duration::from_secs(20),
+        took < std::time::Duration::from_secs(30),
         "MASKING-REGRESSION: nested secrets took {took:?}"
     );
 }
@@ -1152,7 +1216,7 @@ fn many_known_secrets_in_a_large_read_are_masked_promptly() {
     let took = t.elapsed();
     check("one of many known secrets", "xYw", &out);
     assert!(
-        took < std::time::Duration::from_secs(20),
+        took < std::time::Duration::from_secs(30),
         "MASKING-REGRESSION: a large read took {took:?}"
     );
 }
@@ -1409,5 +1473,89 @@ fn placeholders_past_ten_thousand_restore_and_are_refused() {
     };
     if m.restore_call(&shell).is_ok() {
         panic!("MASKING-REGRESSION: `{last}` in a command was not refused");
+    }
+}
+
+/// A `.pgpass` password may start with spaces or a tab: it's masked
+/// there, and later on its own.
+#[test]
+fn a_pgpass_password_with_leading_whitespace_is_masked() {
+    for (line, pw) in [
+        (
+            "db.example.org:5432:app:me: correct horse battery",
+            "correct horse battery",
+        ),
+        (
+            "db.example.org:5432:app:me:\tKq7wZ2mXb9TrLp\r",
+            "Kq7wZ2mXb9TrLp",
+        ),
+        (
+            "db.example.org:5432:app:me:   Ab3dE6gH9jK2mN",
+            "Ab3dE6gH9jK2mN",
+        ),
+    ] {
+        let mut m = masker();
+        let out = m.mask(line);
+        let later = m.mask(&format!("     1\t{pw}\n"));
+        if out.contains(pw)
+            || later.contains(pw)
+            || out.contains("horse")
+            || later.contains("horse")
+        {
+            panic!(
+                "MASKING-REGRESSION: a .pgpass password after leading whitespace reaches the provider in: …{out}… then …{later}…"
+            );
+        }
+    }
+}
+
+/// A short `.pgpass` password after a leading space or tab stays known
+/// on its own: at a line's start, and beside punctuation.
+#[test]
+fn a_short_pgpass_password_after_leading_whitespace_stays_known() {
+    for (line, pw) in [
+        ("db.example.org:5432:app:me: abc", "abc"),
+        ("db.example.org:5432:app:me:\tpw42", "pw42"),
+    ] {
+        let mut m = masker();
+        let first = m.mask(line);
+        for later in [
+            pw.to_string(),
+            format!("({pw})"),
+            format!("\"{pw}\","),
+            format!("{pw}\n"),
+        ] {
+            let out = m.mask(&later);
+            if first.contains(pw) || out.contains(pw) {
+                panic!(
+                    "MASKING-REGRESSION: a short .pgpass password reaches the provider in: …{first}… then …{out}…"
+                );
+            }
+        }
+    }
+}
+
+/// A short `.pgpass` password with an escaped `:` or `\` after a leading
+/// space stays known in its unescaped spelling too.
+#[test]
+fn a_short_escaped_pgpass_password_after_leading_whitespace_stays_known() {
+    for (line, plain) in [
+        (r"db.example.org:5432:app:me: a\:b", "a:b"),
+        (r"db.example.org:5432:app:me:	x\\y", r"x\y"),
+    ] {
+        let mut m = masker();
+        let first = m.mask(line);
+        for later in [
+            plain.to_string(),
+            format!("({plain})"),
+            format!("{plain}\n"),
+        ] {
+            let out = m.mask(&later);
+            if out.contains(plain) {
+                panic!(
+                    "MASKING-REGRESSION: an escaped .pgpass password reaches the provider unescaped in: …{first}… then …{out}…"
+                );
+            }
+        }
     }
 }

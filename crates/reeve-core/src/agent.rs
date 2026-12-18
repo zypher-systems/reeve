@@ -160,6 +160,10 @@ pub enum AgentEvent {
         summary: String,
         /// What changed.
         diff: Option<FileDiff>,
+        /// Everything the tool said, kept for the pager (see
+        /// [`crate::paged`]): `None` when it didn't run or there's no
+        /// scratch folder.
+        output: Option<std::path::PathBuf>,
         /// Its receipt.
         receipt: Option<Box<Receipt>>,
     },
@@ -650,6 +654,8 @@ impl Agent {
                         Ok(m) => (m.restore_call(&c), m.restore_shown(&c)),
                         Err(_) => (Ok(c.arguments.clone()), c.arguments.clone()),
                     };
+                    // What the model sees again next turn: never the real
+                    // value, or the next request would carry it unmasked.
                     kept_calls.push(AssistantToolCall {
                         arguments: shown,
                         ..c.clone()
@@ -768,7 +774,11 @@ impl Agent {
         draft.reasons = a.reasons.clone();
         draft.why = plan.why.clone();
         let mut executed = false;
+        // snapper covers `/` but took no snapshot before this action.
+        let mut snap_note: Option<String> = None;
 
+        // Everything the tool said, for the pager.
+        let mut kept: Option<std::path::PathBuf> = None;
         let (output, diff) = if let Some(why) = a.deny.clone() {
             draft.outcome = outcome(Status::Refused, format!("refused: {why}"));
             (
@@ -798,13 +808,9 @@ impl Agent {
                     if a.tier >= Tier::T1 || plan.undoable {
                         draft.txn = self.txn.as_ref().map(|t| t.id.clone());
                     }
-                    // Root changes get a snapper pair when snapper covers `/`.
-                    // pacman (and the AUR helpers, which sudo on their own) counts
-                    // as root; with snap-pac it takes the pair itself.
                     let pacman = matches!(self.tools.distro, crate::distro::Distro::Arch { .. })
                         && plan.assessment.pacman;
-                    let snap = if (plan.assessment.sudo || pacman)
-                        && a.tier >= Tier::T2
+                    let snap = if takes_root_pair(&plan.assessment, pacman)
                         && self.cfg.snapshots.enabled
                     {
                         match crate::snapshots::root_config(&self.tools).await {
@@ -819,10 +825,19 @@ impl Agent {
                                     None
                                 };
                                 match mark {
-                                    Some(mark) => Some(Snap::SnapPac(c, mark)),
-                                    None => crate::snapshots::pre(&self.tools, &c, &plan.summary)
-                                        .await
-                                        .map(|n| Snap::Own(c, n)),
+                                    Some(mark) => Some(RootSnap::SnapPac(c, mark)),
+                                    None => {
+                                        match crate::snapshots::pre(&self.tools, &c, &plan.summary)
+                                            .await
+                                        {
+                                            crate::snapshots::Pre::Taken(n) => {
+                                                Some(RootSnap::Own(c, n))
+                                            }
+                                            crate::snapshots::Pre::Failed(why) => {
+                                                Some(RootSnap::Failed(why))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             None => None,
@@ -832,20 +847,32 @@ impl Agent {
                     };
                     let ex = tools::execute(&self.tools, &plan).await;
                     match snap {
-                        Some(Snap::Own(config, pre)) => {
+                        Some(RootSnap::Own(config, pre)) => {
                             let post =
                                 crate::snapshots::post(&self.tools, &config, pre, &plan.summary)
                                     .await;
                             draft.snapshot = Some(crate::snapshots::SnapPair { config, pre, post });
                         }
-                        Some(Snap::SnapPac(config, mark)) => {
+                        Some(RootSnap::SnapPac(config, mark)) => {
                             draft.snapshot =
                                 crate::snapshots::snap_pac_pair(&self.tools, &config, mark).await;
+                        }
+                        Some(RootSnap::Failed(why)) => {
+                            snap_note = Some(snapshot_failed(&mut draft, why))
                         }
                         None => {}
                     }
                     draft.outcome = ex.outcome;
                     draft.undo = ex.undo;
+                    // Uncut when the model's copy was cut short.
+                    let whole = ex.full.as_deref().unwrap_or(&ex.output);
+                    kept = self
+                        .tools
+                        .paths
+                        .scratch
+                        .as_deref()
+                        .filter(|_| !whole.trim().is_empty())
+                        .and_then(|s| crate::paged::keep_text(s, whole).ok());
                     (ex.output, ex.diff)
                 }
             }
@@ -870,11 +897,16 @@ impl Agent {
             (None, true) => format!("\n(receipt #{}, can be undone)", sealed.seq),
             (None, false) => format!("\n(receipt #{})", sealed.seq),
         };
+        let tag = match snap_note {
+            Some(note) => format!("{tag}\n{note}"),
+            None => tag,
+        };
         emit(AgentEvent::ToolFinished {
             id: call.id.clone(),
             status: sealed.outcome.status,
             summary: sealed.outcome.summary.clone(),
             diff,
+            output: kept,
             receipt: Some(Box::new(sealed)),
         });
         Ok(format!("{output}{tag}"))
@@ -1034,6 +1066,7 @@ impl Agent {
                     status: Status::Error,
                     summary: msg.clone(),
                     diff: None,
+                    output: None,
                     receipt: None,
                 });
                 return Ok(format!("error: {msg}"));
@@ -1067,6 +1100,7 @@ impl Agent {
             status: Status::Ok,
             summary: sealed.outcome.summary.clone(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(sealed)),
         });
         self.txn = Some(t);
@@ -1100,6 +1134,7 @@ impl Agent {
                 status: Status::Error,
                 summary: msg.clone(),
                 diff: None,
+                output: None,
                 receipt: None,
             });
             return Ok(format!("error: {msg}"));
@@ -1125,6 +1160,7 @@ impl Agent {
                 status: Status::Error,
                 summary: msg.clone(),
                 diff: None,
+                output: None,
                 receipt: None,
             });
             return Err(Error::Io(msg));
@@ -1252,6 +1288,7 @@ impl Agent {
             status: sealed.outcome.status,
             summary: sealed.outcome.summary.clone(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(sealed)),
         });
         Ok(text)
@@ -1336,6 +1373,7 @@ fn call_error(
         status: Status::Error,
         summary: msg.to_string(),
         diff: None,
+        output: None,
         receipt: None,
     });
     format!("error: {msg}")
@@ -1455,8 +1493,8 @@ When the owner wants something done regularly or whenever something happens (\"e
 rather than doing it once. reeved, the background observer, runs it from then on. Look first, \
 so the order's task and scope are exact: its task is written for you running with nobody there, \
 and its commands and files are all it may change. The owner approves each order once, reading \
-it in plain words, so don't ask them to confirm it in chat first. Say what it will do and how \
-to change it (Orders, F7). Change an order with order_save and its id; pause one with enabled \
+it in plain words, so don't ask them to confirm it in chat first. Say what it will do, and that \
+the owner can change it in Standing orders. Change an order with order_save and its id; pause one with enabled \
 false; order_delete removes it. Root commands in an order need a sudoers rule the owner adds \
 (Orders shows it); say so when an order uses sudo.\n\n\
 ## Skills\n\
@@ -1484,11 +1522,37 @@ Machine:\n{machine_profile}\n\n\
 }
 
 /// The snapshots around one root action.
-enum Snap {
+enum RootSnap {
     /// Reeve's own pre snapshot (config, number); the post follows.
     Own(String, u64),
     /// snap-pac takes the pair; this is the newest number before it.
     SnapPac(String, u64),
+    /// snapper covers `/`, but the pre snapshot failed: why.
+    Failed(String),
+}
+
+/// Put a failed pre snapshot on the receipt, and word the note for the
+/// tool result, so neither the owner nor the model reads its absence as
+/// "no snapshot was expected".
+fn snapshot_failed(draft: &mut crate::receipts::Receipt, why: String) -> String {
+    // snapper's messages end in a full stop already; don't double it.
+    let said = why.trim_end().trim_end_matches('.');
+    let note = format!(
+        "(no snapper snapshot was taken before this, though snapper covers /: {said}. \
+         `snapper undochange` can't roll this one back; tell the owner.)"
+    );
+    draft.snapshot = None;
+    draft.snapshot_failed = Some(why);
+    note
+}
+
+/// Whether a step gets a snapper pair (when snapper covers `/`): a root
+/// change. pacman on Arch (and the AUR helpers, which sudo on their own)
+/// counts as root; with snap-pac it takes the pair itself. A T2 step that
+/// runs as you (rpm-ostree, transactional-update, Nix) isn't one: those
+/// keep their own deployments or generations.
+fn takes_root_pair(a: &crate::policy::Assessment, pacman_on_arch: bool) -> bool {
+    (a.sudo || pacman_on_arch) && a.tier >= Tier::T2
 }
 
 #[cfg(test)]
@@ -1931,6 +1995,144 @@ mod tests {
         assert_eq!(asked[2].session_scope.as_deref(), Some("deletes in ~"));
     }
 
+    /// rpm-ostree, transactional-update, Nix, zypper, apk, xbps and emerge
+    /// changes are T2: a yes for the session or for the rest of the request
+    /// doesn't cover the next one. The program is at a path that doesn't
+    /// exist, so nothing runs on the machine running the tests.
+    #[tokio::test]
+    async fn a_session_yes_never_covers_another_systems_package_change() {
+        for answer in [Decision::AllowSession, Decision::AllowTurn] {
+            let approver = fixed(answer, false);
+            let cmd = "/nonexistent-reeve-test/rpm-ostree install htop";
+            let (_home, mut a) = agent(
+                vec![
+                    call("shell", serde_json::json!({"command": cmd})),
+                    call("shell", serde_json::json!({"command": cmd})),
+                    call(
+                        "shell",
+                        serde_json::json!({"command": "/nonexistent-reeve-test/zypper -n in htop"}),
+                    ),
+                    call(
+                        "shell",
+                        serde_json::json!({"command": "/nonexistent-reeve-test/nix-collect-garbage -d"}),
+                    ),
+                    call(
+                        "shell",
+                        serde_json::json!({"command": "/nonexistent-reeve-test/nix-collect-garbage -d"}),
+                    ),
+                    done("ok"),
+                ],
+                approver.clone(),
+            );
+            run(&mut a).await;
+            let asked = approver.asked.lock().unwrap();
+            assert_eq!(asked.len(), 5, "{asked:?}");
+            for req in asked.iter() {
+                assert_eq!(req.tier, Tier::T2);
+                assert!(!req.can_allow_session && !req.can_allow_turn, "{req:?}");
+                assert!(!req.sudo, "{req:?}");
+            }
+        }
+    }
+
+    /// YOLO answers T0–T2 (DECISIONS 2026-09-27: T2 asks every time, and
+    /// session YOLO is the one exception), so it covers these changes as it
+    /// covers `sudo dnf install`. Only `owner_only` steps (reboots, AUR
+    /// builds, orders) are beyond it, and these aren't among them.
+    #[tokio::test]
+    async fn yolo_covers_another_systems_package_change_as_it_covers_dnf() {
+        let approver = fixed(Decision::Deny(None), true);
+        let (_home, mut a) = agent(
+            vec![
+                call(
+                    "shell",
+                    serde_json::json!({"command": "/nonexistent-reeve-test/rpm-ostree install htop"}),
+                ),
+                call(
+                    "shell",
+                    serde_json::json!({"command": "/nonexistent-reeve-test/nix-collect-garbage -d"}),
+                ),
+                done("ok"),
+            ],
+            approver.clone(),
+        );
+        run(&mut a).await;
+        assert!(approver.asked.lock().unwrap().is_empty());
+        let ctx = crate::policy::PathCtx::for_tests();
+        for cmd in ["rpm-ostree install htop", "nix-collect-garbage -d"] {
+            let p = crate::policy::shell::assess(&ctx, cmd);
+            assert_eq!(p.tier, Tier::T2, "{cmd}");
+            assert!(!p.owner_only, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_prompt_names_no_terminal_keys() {
+        // The model passes the prompt's directions on to the owner, in the
+        // terminal or the window; only the terminal has F-keys and slash
+        // commands like /findings.
+        let p = system_prompt("", "", "");
+        for word in p.split(|c: char| !c.is_ascii_alphanumeric() && c != '/') {
+            let fkey = word.len() >= 2
+                && word.starts_with('F')
+                && word[1..].chars().all(|c| c.is_ascii_digit());
+            assert!(!fkey, "{word} in the prompt");
+        }
+        assert!(!p.contains("/findings"));
+        assert!(p.contains("change it in Standing orders"));
+    }
+
+    #[test]
+    fn a_failed_snapshot_goes_on_the_receipt_and_to_the_model() {
+        let mut draft = crate::receipts::Receipt::draft(
+            "s",
+            "shell",
+            serde_json::json!({"command": "sudo dnf install htop"}),
+            Tier::T2,
+        );
+        let note = snapshot_failed(&mut draft, "Creating snapshot failed.".into());
+        assert_eq!(draft.snapshot, None);
+        assert_eq!(
+            draft.snapshot_failed.as_deref(),
+            Some("Creating snapshot failed.")
+        );
+        assert!(note.contains("no snapper snapshot was taken"), "{note}");
+        assert!(note.contains("Creating snapshot failed."), "{note}");
+        assert!(!note.contains(".."), "{note}");
+        let note = snapshot_failed(&mut draft, "snapper exited with status 1".into());
+        assert!(note.contains("status 1. `snapper undochange`"), "{note}");
+    }
+
+    #[test]
+    fn only_root_changes_take_a_snapper_pair() {
+        let ctx = crate::policy::PathCtx::for_tests();
+        let pair = |cmd: &str| takes_root_pair(&crate::policy::shell::assess(&ctx, cmd), false);
+        for cmd in [
+            "rpm-ostree install htop",
+            "rpm-ostree upgrade",
+            "transactional-update dup",
+            "nix-env -iA nixpkgs.hello",
+            "nix profile install nixpkgs#hello",
+            "nix-collect-garbage -d",
+            "nix-store --gc",
+            "nix-channel --update",
+            "zypper -n in htop",
+            "apk add htop",
+            "xbps-install -Su",
+            "emerge htop",
+            "rpm-ostree status",
+        ] {
+            assert!(!pair(cmd), "{cmd}");
+        }
+        for cmd in [
+            "sudo rpm-ostree install htop",
+            "sudo zypper -n in htop",
+            "sudo dnf install htop",
+        ] {
+            assert!(pair(cmd), "{cmd}");
+        }
+    }
+
     #[tokio::test]
     async fn yes_to_the_rest_of_the_request_lasts_one_request() {
         let approver = fixed(Decision::AllowTurn, false);
@@ -1990,6 +2192,70 @@ mod tests {
         let rs = ReceiptBook::new(&a.home).all();
         assert_eq!(rs[0].approved_by, "undoable-rule");
         assert!(rs[0].undo.is_some());
+    }
+
+    /// Everything a step said is kept for the pager, out of the model's
+    /// way in scratch; a step that didn't run keeps nothing.
+    #[tokio::test]
+    async fn a_steps_whole_output_is_kept_for_the_pager() {
+        // About 590 KB: far past what the model is shown (32 KiB).
+        let cmd = "seq 1 100000";
+        let (_home, mut a) = agent(
+            vec![
+                call("shell", serde_json::json!({"command": cmd})),
+                done("ok"),
+            ],
+            fixed(Decision::Approve, false),
+        );
+        let events = run(&mut a).await;
+        let kept = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::ToolFinished { output, .. } => output.clone(),
+                _ => None,
+            })
+            .expect("the output was kept");
+        let scratch = a.tools.paths.scratch.clone().unwrap();
+        assert!(
+            kept.starts_with(crate::paged::dir(&scratch).unwrap()) && !kept.starts_with(&scratch),
+            "beside scratch, out of the model's: {kept:?}"
+        );
+        let n = crate::paged::count(&kept).unwrap();
+        assert!(n >= 100_000, "every line: {n}");
+        for want in ["1", "50000", "100000"] {
+            assert!(
+                crate::paged::find(&kept, 0, false, |l| l == want)
+                    .unwrap()
+                    .is_some(),
+                "{want} is there"
+            );
+        }
+        assert!(
+            crate::paged::find(&kept, 0, false, |l| l.contains("lines omitted"))
+                .unwrap()
+                .is_none(),
+            "nothing cut"
+        );
+        // Declined: nothing ran, nothing kept.
+        let (_home, mut d) = agent(
+            vec![
+                call(
+                    "shell",
+                    serde_json::json!({"command": "touch ~/x", "reason": "test"}),
+                ),
+                done("ok"),
+            ],
+            fixed(Decision::Deny(None), false),
+        );
+        let events = run(&mut d).await;
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolFinished {
+                status: Status::Denied,
+                output: None,
+                ..
+            }
+        )));
     }
 
     #[tokio::test]

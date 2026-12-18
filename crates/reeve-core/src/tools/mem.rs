@@ -51,6 +51,7 @@ fn done(output: String, summary: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 
@@ -65,6 +66,7 @@ fn fail(msg: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 
@@ -104,6 +106,9 @@ pub(super) fn search(ctx: &ToolCtx, a: &SearchArgs) -> Executed {
 }
 
 pub(super) fn read(ctx: &ToolCtx, a: &ReadArgs) -> Executed {
+    if let Err(why) = crate::names::check(&a.id) {
+        return fail(why);
+    }
     match ctx.memory.get(&a.id) {
         Some(n) => done(n.render(), n.title),
         None => fail(format!("no memory with id {}", a.id)),
@@ -116,6 +121,11 @@ pub(super) fn write(ctx: &ToolCtx, a: &WriteArgs) -> Executed {
     };
     if layer == Layer::Baselines {
         return fail("baselines are written by the observer from measurements, not by hand".into());
+    }
+    // An id names one note's file: one that isn't a file name is
+    // refused, never mapped onto another note.
+    if let Some(Err(why)) = a.id.as_deref().map(crate::names::check) {
+        return fail(why);
     }
     let source = format!("agent:{}", ctx.session);
     let existing =
@@ -264,6 +274,30 @@ mod tests {
                 .await
                 .contains("restart bluetooth")
         );
+    }
+
+    /// `a/b` once read and wrote `a_b.md`: an id that isn't one file name
+    /// is refused, saying why, and the note it used to reach is untouched.
+    #[tokio::test]
+    async fn an_id_with_a_separator_is_refused_not_mapped_onto_another_note() {
+        let (_d, c) = ctx();
+        let mut ours = Note::new(Layer::Facts, "a b", "the real one", "agent:s0");
+        ours.id = "a_b".into();
+        c.memory.put(&mut ours, true).unwrap();
+        for id in ["a/b", "a\\b", "a\u{0}b", ".a_b"] {
+            let out = run(&c, "memory_read", json!({"id": id})).await;
+            assert!(out.contains("can't be an id"), "{id:?}: {out}");
+            assert!(!out.contains("the real one"), "{id:?}: {out}");
+            let out = run(
+                &c,
+                "memory_write",
+                json!({"layer": "fact", "id": id, "title": "a b", "body": "replaced"}),
+            )
+            .await;
+            assert!(out.contains("can't be an id"), "{id:?}: {out}");
+        }
+        assert_eq!(c.memory.get("a_b").unwrap().body, "the real one");
+        assert_eq!(c.memory.list(Layer::Facts).len(), 1, "no new note either");
     }
 
     #[tokio::test]

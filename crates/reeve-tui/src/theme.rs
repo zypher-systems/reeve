@@ -2,12 +2,17 @@
 //! sky for Reeve and the keys, violet for the drafter, and green, amber and
 //! red for what's verified, what needs you, and what failed. **Ink** (warm
 //! charcoal, the ledger's) and **Brass** (deep navy, the original) remain.
-//! Everything degrades to 256, 16, or no color.
+//! **Light** is for light terminals, and **High contrast** keeps to the
+//! terminal's own 16 colors with emphasis by weight, so it reads in mono
+//! too. Everything degrades to 256, 16, or no color.
 //!
-//! On Omarchy, `auto` (the default) follows Omarchy's current theme: its
-//! `colors.toml`, re-read while Reeve runs, so `omarchy-theme-set` recolors
-//! Reeve too. Custom themes in `~/.reeve/themes/<name>.toml` use the same
-//! keys, so any Omarchy theme's `colors.toml` can be copied in as it is.
+//! The names are the shared list (`reeve_app::ui::THEMES`), and what a name
+//! resolves to is decided there, for the window too ([`Theme::for_look`]
+//! maps it here). On Omarchy, `auto` (the default) follows Omarchy's
+//! current theme: its `colors.toml`, re-read while Reeve runs, so
+//! `omarchy-theme-set` recolors Reeve too. Custom themes in
+//! `~/.reeve/themes/<name>.toml` use the same keys, so any Omarchy theme's
+//! `colors.toml` can be copied in as it is.
 
 use ratatui::style::{Color, Modifier, Style};
 
@@ -100,6 +105,9 @@ pub struct Theme {
     pub add_bg: Color,
     /// Ground of a removed diff row.
     pub del_bg: Color,
+    /// Emphasis by weight, not by color: pills and keys are bold, and
+    /// secondary text is never dimmed (High contrast).
+    pub bold: bool,
 }
 
 impl Theme {
@@ -129,6 +137,7 @@ impl Theme {
             code_bg: rgb(0x1a2336),
             add_bg: rgb(0x14302b),
             del_bg: rgb(0x3a1c25),
+            bold: false,
         }
     }
 
@@ -158,6 +167,7 @@ impl Theme {
             code_bg: rgb(0x0f141a),
             add_bg: rgb(0x0f2a1a),
             del_bg: rgb(0x351a1a),
+            bold: false,
         }
     }
 
@@ -187,6 +197,71 @@ impl Theme {
             code_bg: rgb(0x1d1b18),
             add_bg: rgb(0x1f2a1a),
             del_bg: rgb(0x2e1b17),
+            bold: false,
+        }
+    }
+
+    /// Light, at full color: dark slate text on a near-white ground, for
+    /// light terminals.
+    pub fn light() -> Self {
+        Self {
+            mode: ColorMode::TrueColor,
+            bg: rgb(0xf8fafc),
+            panel: rgb(0xffffff),
+            input: rgb(0xeef2f7),
+            inset: rgb(0xf1f5f9),
+            border: rgb(0xcbd5e1),
+            border_hot: rgb(0x0284c7),
+            fg: rgb(0x0f172a),
+            dim: rgb(0x475569),
+            // The window's light --faint: AA (4.5:1) on every ground here.
+            faint: rgb(0x556377),
+            brass: rgb(0x0369a1),
+            amber: rgb(0xad4f08),
+            copper: rgb(0xc2410c),
+            teal: rgb(0x0e6f67),
+            violet: rgb(0x6d28d9),
+            user: rgb(0x0f172a),
+            good: rgb(0x166534),
+            warn: rgb(0xa14a06),
+            bad: rgb(0xb91c1c),
+            code: rgb(0x075985),
+            code_bg: rgb(0xf1f5f9),
+            add_bg: rgb(0xdcfce7),
+            del_bg: rgb(0xfee2e2),
+            bold: false,
+        }
+    }
+
+    /// High contrast: the terminal's own 16 colors at their strongest,
+    /// nothing dimmed, and emphasis by weight, so it reads the same with
+    /// no color at all.
+    pub fn high_contrast() -> Self {
+        Self {
+            mode: ColorMode::Ansi16,
+            bg: Color::Reset,
+            panel: Color::Reset,
+            input: Color::Reset,
+            inset: Color::Reset,
+            border: Color::Reset,
+            border_hot: Color::LightYellow,
+            fg: Color::Reset,
+            dim: Color::Reset,
+            faint: Color::Reset,
+            brass: Color::LightYellow,
+            amber: Color::LightYellow,
+            copper: Color::LightRed,
+            teal: Color::LightCyan,
+            violet: Color::LightMagenta,
+            user: Color::Reset,
+            good: Color::LightGreen,
+            warn: Color::LightYellow,
+            bad: Color::LightRed,
+            code: Color::LightCyan,
+            code_bg: Color::Reset,
+            add_bg: Color::Reset,
+            del_bg: Color::Reset,
+            bold: true,
         }
     }
 
@@ -216,6 +291,7 @@ impl Theme {
             code_bg: Color::Reset,
             add_bg: Color::Reset,
             del_bg: Color::Reset,
+            bold: false,
         }
     }
 
@@ -225,9 +301,25 @@ impl Theme {
         match name {
             "brass" => Self::brass(),
             "ink" => Self::ink(),
+            "light" => Self::light(),
+            "high-contrast" => Self::high_contrast(),
             _ => Self::slate(),
         }
         .degrade(mode)
+    }
+
+    /// What a theme name resolved to (`reeve_app::ui::resolve`), reduced
+    /// for the terminal. `auto` with no Omarchy is Slate here: a terminal
+    /// reports no reliable desktop scheme, so it can't follow one as the
+    /// window does.
+    pub fn for_look(look: &reeve_app::ui::Look, mode: ColorMode) -> Self {
+        use reeve_app::ui::Look;
+        match look {
+            Look::Builtin(name) => Self::named(name, mode),
+            Look::Palette(p) => Self::from_palette(&Palette(p.clone()))
+                .map_or_else(|| Self::named("slate", mode), |t| t.degrade(mode)),
+            Look::Auto => Self::named("slate", mode),
+        }
     }
 
     /// From an Omarchy `colors.toml` palette. Needs at least `background` and
@@ -262,11 +354,16 @@ impl Theme {
             code_bg: inset,
             add_bg: blend(bg, p.get("green").unwrap_or(fg), 0.16),
             del_bg: blend(bg, p.get("red").unwrap_or(fg), 0.16),
+            bold: false,
         })
     }
 
-    /// Reduce to what the terminal can show.
+    /// Reduce to what the terminal can show. High contrast is the 16
+    /// colors already: only no-color takes them away (the weight stays).
     pub fn degrade(self, mode: ColorMode) -> Self {
+        if self.bold && mode != ColorMode::Mono {
+            return self;
+        }
         match mode {
             ColorMode::TrueColor => self,
             ColorMode::Ansi256 => Self {
@@ -306,6 +403,7 @@ impl Theme {
             code_bg: f(self.code_bg),
             add_bg: f(self.add_bg),
             del_bg: f(self.del_bg),
+            bold: self.bold,
         }
     }
 
@@ -356,9 +454,32 @@ impl Theme {
         }
     }
 
-    /// `c` on its own tint: a pill.
+    /// `c` on its own tint: a pill. Bold too, where emphasis is weight.
     pub fn pill(&self, c: Color) -> Style {
-        Style::default().fg(c).bg(self.tint(c))
+        let s = Style::default().fg(c).bg(self.tint(c));
+        if self.bold {
+            s.add_modifier(Modifier::BOLD)
+        } else {
+            s
+        }
+    }
+
+    /// Text on a solid fill of `c`: a lit tab, a tier badge, an open tile's
+    /// key. On a drawn ground that's the ground's color. Where the ground is
+    /// the terminal's own (`Reset`: high contrast, the 16 colors), its
+    /// default text color could be anything, often light on a bright fill,
+    /// so the ink is black or white, whichever reads on `c`. With no color
+    /// at all, reverse video marks it.
+    pub fn fill(&self, c: Color) -> Style {
+        if c == Color::Reset {
+            return Style::default().add_modifier(Modifier::REVERSED);
+        }
+        let ink = if self.bg == Color::Reset {
+            ink_on(c)
+        } else {
+            self.bg
+        };
+        Style::default().fg(ink).bg(c)
     }
 
     /// A key, as the hints show it: accent on its tint, bold.
@@ -403,71 +524,27 @@ impl Theme {
     }
 }
 
-/// Where the theme comes from, re-read while Reeve runs so a change
-/// (`omarchy-theme-set`, an edited theme file) shows without a restart.
-#[derive(Debug, Clone)]
-pub struct ThemeSource {
-    name: String,
-    mode: ColorMode,
-    /// The colors files to try, in order; none for a built-in theme.
-    files: Vec<std::path::PathBuf>,
-    /// The text last used (`None` inside: no file, built-in).
-    last: Option<Option<String>>,
+/// Black or white, whichever reads better on the 16-color `c` (xterm's
+/// values): black on the bright ones, white on the dark ones.
+fn ink_on(c: Color) -> Color {
+    match c {
+        Color::Black | Color::Red | Color::Blue | Color::Magenta | Color::LightBlue => Color::White,
+        Color::Rgb(r, g, b) if luminance((r, g, b)) < 0.18 => Color::White,
+        _ => Color::Black,
+    }
 }
 
-impl ThemeSource {
-    /// `name` is `[ui] theme`: `auto` or `omarchy` (Omarchy's current theme),
-    /// `slate`, `ink`, `brass`, or a custom theme in `reeve_home/themes`.
-    /// `home` is the person's home, where Omarchy keeps its state.
-    pub fn new(
-        name: &str,
-        mode: ColorMode,
-        reeve_home: &std::path::Path,
-        home: Option<&std::path::Path>,
-    ) -> Self {
-        let files = match name {
-            "auto" | "omarchy" => home
-                .map(|h| {
-                    vec![
-                        // Omarchy 4, then earlier releases.
-                        h.join(".local/state/omarchy/current/theme/colors.toml"),
-                        h.join(".config/omarchy/current/theme/colors.toml"),
-                    ]
-                })
-                .unwrap_or_default(),
-            "" | "slate" | "ink" | "brass" => Vec::new(),
-            custom => vec![reeve_home.join("themes").join(format!("{custom}.toml"))],
-        };
-        Self {
-            name: name.to_string(),
-            mode,
-            files,
-            last: None,
+/// WCAG relative luminance of an sRGB color.
+fn luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    let ch = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
         }
-    }
-
-    /// The theme, when it changed since the last call (the first call always
-    /// gives one).
-    pub fn changed(&mut self) -> Option<Theme> {
-        let text = self
-            .files
-            .iter()
-            .find_map(|f| std::fs::read_to_string(f).ok());
-        if self.last.as_ref() == Some(&text) {
-            return None;
-        }
-        let theme = text
-            .as_deref()
-            .map(Palette::parse)
-            .as_ref()
-            .and_then(Theme::from_palette)
-            .map_or_else(
-                || Theme::named(&self.name, self.mode),
-                |t| t.degrade(self.mode),
-            );
-        self.last = Some(text);
-        Some(theme)
-    }
+    };
+    0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
 }
 
 /// Two colors blended at `t` (0–1), at full color.
@@ -482,52 +559,21 @@ fn blend(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
-/// A theme's named colors: Omarchy's `colors.toml`, which custom themes use
-/// too. `key = "#rrggbb"` lines; everything else is ignored.
+/// A theme's named colors (Omarchy's `colors.toml`, which custom themes
+/// use too), as read by the shared [`reeve_app::ui::Palette`].
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Palette {
-    colors: std::collections::BTreeMap<String, Color>,
-}
+pub struct Palette(pub reeve_app::ui::Palette);
 
 impl Palette {
     /// Read `colors.toml`.
     pub fn parse(text: &str) -> Self {
-        let mut colors = std::collections::BTreeMap::new();
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            // A quoted value, maybe followed by a comment.
-            let Some(value) = v
-                .trim()
-                .strip_prefix('"')
-                .and_then(|r| r.split_once('"'))
-                .map(|(val, _)| val)
-            else {
-                continue;
-            };
-            if let Some(c) = hex_color(value) {
-                colors.insert(k.trim().to_string(), c);
-            }
-        }
-        Self { colors }
+        Self(reeve_app::ui::Palette::parse(text))
     }
 
     /// One color by its key.
     pub fn get(&self, key: &str) -> Option<Color> {
-        self.colors.get(key).copied()
+        self.0.get(key).map(rgb)
     }
-}
-
-fn hex_color(v: &str) -> Option<Color> {
-    let h = v.trim().trim_matches('"').strip_prefix('#')?;
-    (h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| u32::from_str_radix(h, 16).ok().map(rgb))
-        .flatten()
 }
 
 fn rgb(hex: u32) -> Color {
@@ -654,38 +700,163 @@ green = "#40a02b"
     }
 
     #[test]
-    fn the_source_follows_omarchy_and_custom_themes() {
-        let d = tempfile::tempdir().unwrap();
-        let (home, reeve) = (d.path().join("home"), d.path().join("reeve"));
-        let mut auto = ThemeSource::new("auto", ColorMode::TrueColor, &reeve, Some(&home));
-        assert_eq!(auto.changed(), Some(Theme::slate()), "not Omarchy: slate");
-        assert_eq!(auto.changed(), None);
-        let cur = home.join(".local/state/omarchy/current/theme");
-        std::fs::create_dir_all(&cur).unwrap();
-        std::fs::write(cur.join("colors.toml"), TOKYO_NIGHT).unwrap();
+    fn each_look_becomes_a_theme() {
+        use reeve_app::ui::Look;
+        let tc = ColorMode::TrueColor;
         assert_eq!(
-            auto.changed().unwrap().bg,
-            rgb(0x1a1b26),
-            "omarchy-theme-set"
+            Theme::for_look(&Look::Auto, tc),
+            Theme::slate(),
+            "not Omarchy: slate"
         );
-        assert_eq!(auto.changed(), None);
-        std::fs::write(cur.join("colors.toml"), LATTE).unwrap();
-        assert_eq!(auto.changed().unwrap().bg, rgb(0xeff1f5));
+        assert_eq!(Theme::for_look(&Look::Builtin("light"), tc), Theme::light());
+        assert_eq!(
+            Theme::for_look(&Look::Builtin("ink"), ColorMode::Ansi16),
+            Theme::named("ink", ColorMode::Ansi16)
+        );
+        let tokyo = Look::Palette(reeve_app::ui::Palette::parse(TOKYO_NIGHT));
+        assert_eq!(Theme::for_look(&tokyo, tc).bg, rgb(0x1a1b26));
+        assert!(!matches!(
+            Theme::for_look(&tokyo, ColorMode::Ansi256).bg,
+            Color::Rgb(..)
+        ));
+        // Every name on the shared list is a theme here.
+        for t in reeve_app::ui::BUILTIN {
+            let _ = Theme::for_look(&Look::Builtin(t), tc);
+        }
+        assert_eq!(Theme::named("high-contrast", tc), Theme::high_contrast());
+    }
 
-        let mut custom = ThemeSource::new("tokyo", ColorMode::TrueColor, &reeve, Some(&home));
-        assert_eq!(custom.changed(), Some(Theme::slate()), "no file yet: slate");
-        std::fs::create_dir_all(reeve.join("themes")).unwrap();
-        std::fs::write(reeve.join("themes/tokyo.toml"), TOKYO_NIGHT).unwrap();
-        assert_eq!(custom.changed().unwrap().fg, rgb(0xa9b1d6));
+    #[test]
+    fn high_contrast_is_bold_over_the_16_colors_and_reads_in_mono() {
+        let hc = Theme::high_contrast();
+        for mode in [ColorMode::TrueColor, ColorMode::Ansi256, ColorMode::Ansi16] {
+            assert_eq!(hc.degrade(mode), hc, "{mode:?}: already the 16 colors");
+        }
+        // No gray: secondary text is as strong as body text.
+        assert_eq!(
+            (hc.dim, hc.faint, hc.border),
+            (Color::Reset, Color::Reset, Color::Reset)
+        );
+        let mono = hc.degrade(ColorMode::Mono);
+        assert!(mono.bold, "weight survives no-color");
+        let pill = mono.pill(mono.bad);
+        assert!(pill.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(pill.fg, Some(Color::Reset));
+        assert!(
+            !Theme::slate()
+                .pill(Theme::slate().bad)
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+    }
 
-        let mut ink = ThemeSource::new("ink", ColorMode::Ansi16, &reeve, Some(&home));
-        assert_eq!(ink.changed(), Some(Theme::named("ink", ColorMode::Ansi16)));
+    /// xterm's values for the 16 colors.
+    fn xterm(c: Color) -> (u8, u8, u8) {
+        match c {
+            Color::Black => (0, 0, 0),
+            Color::Red => (0xcd, 0, 0),
+            Color::Green => (0, 0xcd, 0),
+            Color::Yellow => (0xcd, 0xcd, 0),
+            Color::Blue => (0, 0, 0xee),
+            Color::Magenta => (0xcd, 0, 0xcd),
+            Color::Cyan => (0, 0xcd, 0xcd),
+            Color::Gray => (0xe5, 0xe5, 0xe5),
+            Color::DarkGray => (0x7f, 0x7f, 0x7f),
+            Color::LightRed => (0xff, 0, 0),
+            Color::LightGreen => (0, 0xff, 0),
+            Color::LightYellow => (0xff, 0xff, 0),
+            Color::LightBlue => (0x5c, 0x5c, 0xff),
+            Color::LightMagenta => (0xff, 0, 0xff),
+            Color::LightCyan => (0, 0xff, 0xff),
+            Color::White => (0xff, 0xff, 0xff),
+            Color::Rgb(r, g, b) => (r, g, b),
+            c => panic!("{c:?}"),
+        }
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (x, y) = (luminance(xterm(a)), luminance(xterm(b)));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn a_fill_on_the_terminals_ground_has_its_own_ink() {
+        use reeve_core::policy::Tier;
+        // On the terminal's own ground its default text color is unknown
+        // (light, on a dark terminal), so the lit tab, the tier badges and
+        // the open tile's key carry black or white ink that reads on the fill.
+        for t in [Theme::high_contrast(), Theme::ansi16()] {
+            let fills = [
+                t.brass,
+                t.tier(Tier::T1),
+                t.tier(Tier::T2),
+                t.tier(Tier::T3),
+                t.bad,
+                t.warn,
+                t.good,
+                t.teal,
+            ];
+            for c in fills {
+                let s = t.fill(c);
+                assert_eq!(s.bg, Some(c));
+                let ink = s.fg.expect("an ink of its own");
+                assert!(matches!(ink, Color::Black | Color::White), "{c:?}");
+                assert!(
+                    contrast(ink, c) >= 4.5,
+                    "{ink:?} on {c:?}: {:.2}:1",
+                    contrast(ink, c)
+                );
+            }
+        }
+        // T0 in high contrast is body text, the terminal's own: reversed.
+        let hc = Theme::high_contrast();
+        assert!(
+            hc.fill(hc.tier(Tier::T0))
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
+        // In mono every fill is the terminal's: reverse video marks it.
+        let mono = Theme::high_contrast().degrade(ColorMode::Mono);
+        let s = mono.fill(mono.brass);
+        assert!(s.add_modifier.contains(Modifier::REVERSED), "{s:?}");
+        // A drawn ground keeps its own color as the ink.
+        let slate = Theme::slate();
+        assert_eq!(slate.fill(slate.brass).fg, Some(slate.bg));
+    }
+
+    #[test]
+    fn light_text_passes_aa_on_every_ground() {
+        let l = Theme::light();
+        for g in [l.bg, l.panel, l.input, l.inset, l.code_bg] {
+            for c in [
+                l.fg, l.dim, l.faint, l.brass, l.amber, l.copper, l.teal, l.violet, l.good, l.warn,
+                l.bad, l.code,
+            ] {
+                assert!(
+                    contrast(c, g) >= 4.5,
+                    "{c:?} on {g:?}: {:.2}:1",
+                    contrast(c, g)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn light_is_dark_on_light() {
+        let l = Theme::light();
+        let lum = |c: Color| match c {
+            Color::Rgb(r, g, b) => u32::from(r) + u32::from(g) + u32::from(b),
+            _ => panic!("{c:?}"),
+        };
+        assert!(lum(l.bg) > 700 && lum(l.panel) > 700);
+        assert!(lum(l.fg) < 150 && lum(l.dim) < lum(l.faint));
+        assert!(l.filled(), "tiles fill at full color");
     }
 
     #[test]
     fn degraded_themes_hold_no_rgb() {
         for mode in [ColorMode::Ansi256, ColorMode::Ansi16, ColorMode::Mono] {
-            for t in [Theme::slate(), Theme::ink(), Theme::brass()] {
+            for t in [Theme::slate(), Theme::ink(), Theme::brass(), Theme::light()] {
                 let t = t.degrade(mode);
                 assert!(!matches!(t.brass, Color::Rgb(..)), "{mode:?}");
                 assert!(!matches!(t.tint(t.bad), Color::Rgb(..)), "{mode:?}");

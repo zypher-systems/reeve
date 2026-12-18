@@ -1,0 +1,24 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h    grok-4.7   tiered   reeved ●   hh:mm
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ╭ settings ──────────────────────────────────────────────────────────────╮
+   │                                                                        │
+   │  Connections Approvals Spend  Privacy  Observer Appearance Updates     │
+   │                                                                        │
+   │   ▸ Your own words to mask  e.g. acme, project-x                       │
+   │       A company, a project, a name: masked everywhere, comma-separat…  │
+ ▝▀│                                                                        │▀▘
+ ▗▄│                                                                        │▄▖
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │   Kept in ~/.reeve/settings.toml, over config.toml (which Reeve neve…  │
+   │                                                                        │
+   │                                                                        │
+ ▝▀│   tab  section   ↑↓  setting   ⏎  change   d  remove   esc  close      │▀▘
+ ▗▄╰────────────────────────────────────────────────────────────────────────╯▄▖
+   › ask Reeve anything · / commands
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

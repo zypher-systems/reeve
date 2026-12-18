@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+  F1  needs you   F2  health   F3  findings   F4  activity   F5  spend
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   Activity   1 receipts, newest first                              esc  back
+
+   #     time   tier tool           what       ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   7     12-01  T2   file_write     ✓ /etc/…     receipt #7             T2
+                                                 copied the target; if it
+                                                 didn't reach the clipboard
+                                                 (some terminals block OSC
+                                                 52), select it here:
+                                                 /etc/systemd/system/a-rath
+                                                 er-long-unit-name-that-wil
+                                                 l-not-fit.service.d/overri
+                                                 de.conf
+                                                 file_write
+                                                 Tue 01 Dec hh:mm:00 · app…
+
+                                               ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+    ↑↓  move   u  undo   c  copy   v  verify   f  filter   s  search   ?  ask
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ›  about: receipt #7  Reeve is working…                          esc  stop
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

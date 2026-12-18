@@ -10,12 +10,14 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use chrono::{DateTime, Utc};
+use reeve_app::safety::Snapshot;
 use reeve_core::findings::{Finding, FindingStatus, Severity};
 use reeve_core::receipts::Status;
 use reeve_core::spend::{format_tokens, format_usd};
 
 use crate::board::{self, hints, split, surface, tier_pill};
 use crate::draw::{braille, markdown, pad, plain_wrap, system_lines, truncate};
+use crate::mouse::{self, Hit, Pane};
 use crate::overlay::{
     FindingsPanel, MemoryPanel, Need, NeedsPanel, OrdersPanel, Overlay, ReceiptsPanel, SpendPanel,
     SystemPanel,
@@ -123,6 +125,17 @@ fn keys(pairs: &[(&str, &str)], t: &Theme) -> Line<'static> {
     Line::from(hints(pairs, t))
 }
 
+/// `long`'s hints if they fit in `w` columns, otherwise `short`'s (the
+/// same keys in fewer words), so no key falls off the end.
+fn fit_keys(long: &[(&str, &str)], short: &[(&str, &str)], w: usize, t: &Theme) -> Line<'static> {
+    let line = keys(long, t);
+    if line.width() <= w {
+        line
+    } else {
+        keys(short, t)
+    }
+}
+
 fn ago(t: DateTime<Utc>) -> String {
     let s = (Utc::now() - t).num_seconds().max(0);
     match s {
@@ -139,8 +152,26 @@ fn severity(sev: Severity, t: &Theme) -> (&'static str, ratatui::style::Color) {
 
 /// A row that stays on screen: the lines from `sel_line`'s neighborhood.
 fn keep_in_view(lines: Vec<Line<'static>>, sel_line: usize, h: usize) -> Vec<Line<'static>> {
-    let skip = sel_line.saturating_sub(h.saturating_sub(2));
-    lines.into_iter().skip(skip).collect()
+    lines.into_iter().skip(in_view(sel_line, h)).collect()
+}
+
+/// How many lines [`keep_in_view`] scrolls off.
+fn in_view(sel_line: usize, h: usize) -> usize {
+    sel_line.saturating_sub(h.saturating_sub(2))
+}
+
+/// Draw a list's lines kept in view, and make its rows clickable: `rows`
+/// pairs a line with the panel's index for it.
+fn draw_list(
+    f: &mut Frame,
+    area: Rect,
+    lines: Vec<Line<'static>>,
+    sel_line: usize,
+    rows: &[(usize, usize)],
+) {
+    let h = area.height as usize;
+    mouse::list(area, in_view(sel_line, h), rows);
+    f.render_widget(Paragraph::new(keep_in_view(lines, sel_line, h)), area);
 }
 
 // ── findings ────────────────────────────────────────────────────────────────
@@ -251,10 +282,12 @@ fn findings(f: &mut Frame, area: Rect, p: &FindingsPanel, t: &Theme) {
         )));
     }
     let mut sel_line = 0;
+    let mut rows = Vec::new();
     for (i, x) in &live {
         if *i == p.sel {
             sel_line = lines.len();
         }
+        rows.push((lines.len(), *i));
         lines.push(finding_row(x, *i == p.sel, w, t));
     }
     if !rest.is_empty() {
@@ -267,13 +300,12 @@ fn findings(f: &mut Frame, area: Rect, p: &FindingsPanel, t: &Theme) {
             if *i == p.sel {
                 sel_line = lines.len();
             }
+            rows.push((lines.len(), *i));
             lines.push(finding_row(x, *i == p.sel, w, t));
         }
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &rows);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -346,11 +378,8 @@ fn findings(f: &mut Frame, area: Rect, p: &FindingsPanel, t: &Theme) {
                 out.extend(markdown(&pr.text, dw, t));
             }
             None => {
-                if let Some(n) = &x.draft_note {
-                    out.push(Line::from(Span::styled(
-                        format!("no draft: {n}"),
-                        Style::default().fg(t.faint),
-                    )));
+                if let Some(n) = reeve_app::safety::draft_note(x) {
+                    out.push(Line::from(Span::styled(n, Style::default().fg(t.faint))));
                 }
             }
         }
@@ -406,12 +435,18 @@ fn needs(f: &mut Frame, area: Rect, v: &View, p: &NeedsPanel, t: &Theme) {
     let sel = p.selected();
     let mut lines = Vec::new();
     let mut sel_line = 0;
+    let mut hits = Vec::new();
     let mut row =
         |lines: &mut Vec<Line<'static>>, need: Need, head: Vec<Span<'static>>, sub: String| {
             let on = sel == Some(need);
             let bg = if on { t.input } else { t.panel };
             if on {
                 sel_line = lines.len();
+            }
+            // Both of its lines pick it.
+            if let Some(at) = rows.iter().position(|r| *r == need) {
+                hits.push((lines.len(), at));
+                hits.push((lines.len() + 1, at));
             }
             let mut spans = vec![Span::styled(" ", Style::default().bg(bg))];
             spans.extend(head.into_iter().map(|s| {
@@ -502,10 +537,8 @@ fn needs(f: &mut Frame, area: Rect, v: &View, p: &NeedsPanel, t: &Theme) {
         }
         lines.push(Line::from(spans));
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -639,12 +672,14 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
     let at = shown.iter().position(|&i| i == p.sel).unwrap_or(0);
     let start = at.saturating_sub(h.saturating_sub(3));
     let what_w = w.saturating_sub(6 + 7 + 5 + 15 + 3);
+    let mut hits = Vec::new();
     for (i, rc) in shown
         .iter()
         .map(|&i| (i, &p.items[i]))
         .skip(start)
         .take(h.saturating_sub(1))
     {
+        hits.push((lines.len(), i));
         let on = i == p.sel;
         let bg = if on { t.input } else { t.panel };
         let undone = p.undone.contains(&rc.seq);
@@ -700,6 +735,8 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
             Span::styled(mark.to_string(), Style::default().fg(t.brass).bg(bg)),
         ]));
     }
+    mouse::list(list, 0, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
     f.render_widget(Paragraph::new(lines), list);
 
     let dw = detail.width as usize;
@@ -711,6 +748,7 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
                 Span::styled(truncate(&val, dw.saturating_sub(10)), st),
             ])
         };
+        let facts = reeve_app::safety::ReceiptFacts::of(rc);
         let undone = p.undone.contains(&rc.seq);
         let reversible = rc.undo.is_some() && !undone && rc.outcome.status == Status::Ok;
         out.push(split(
@@ -733,11 +771,30 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
             ],
             dw,
         ));
-        for l in plain_wrap(&format!("{} {}", rc.tool, rc.target()), dw)
-            .into_iter()
-            .take(3)
-        {
-            out.push(Line::from(Span::styled(l, Style::default().fg(t.code))));
+        // Just copied: the whole target, first under the title so it's in
+        // view, to select by hand where the terminal blocked OSC 52. It
+        // stands in for the cut-short "tool target" lines.
+        if p.copied.as_deref() == Some(rc.target().as_str()) {
+            for l in plain_wrap(crate::overlay::COPIED_NOTE, dw) {
+                out.push(Line::from(Span::styled(l, Style::default().fg(t.good))));
+            }
+            for l in crate::draw::char_wrap(&rc.target(), dw) {
+                out.push(Line::from(Span::styled(
+                    l,
+                    Style::default().fg(t.code).bg(t.code_bg),
+                )));
+            }
+            out.push(Line::from(Span::styled(
+                truncate(&rc.tool, dw),
+                Style::default().fg(t.code),
+            )));
+        } else {
+            for l in plain_wrap(&format!("{} {}", rc.tool, rc.target()), dw)
+                .into_iter()
+                .take(3)
+            {
+                out.push(Line::from(Span::styled(l, Style::default().fg(t.code))));
+            }
         }
         let exit = rc
             .outcome
@@ -766,14 +823,14 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
                 t.muted().add_modifier(Modifier::ITALIC),
             ));
         }
-        if !rc.reasons.is_empty() {
+        if let Some(risk) = &facts.risk {
             out.push(field(
                 "risk",
-                rc.reasons.join(" · "),
+                risk.clone(),
                 Style::default().fg(t.tier(rc.tier)),
             ));
         }
-        if let Some(txn) = &rc.txn {
+        if let Some(txn) = &facts.txn {
             out.push(field("change", txn.clone(), t.muted()));
         }
         out.push(Line::raw(""));
@@ -786,47 +843,58 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
             },
             t.muted(),
         ));
-        if let Some(sp) = &rc.snapshot {
-            let post = sp.post.map_or("?".to_string(), |n| n.to_string());
-            out.push(field(
-                "snapshot",
-                format!("snapper {} #{}..#{post}", sp.config, sp.pre),
-                Style::default().fg(t.teal),
-            ));
+        match &facts.snapshot {
+            Some(Snapshot::Taken(line)) => {
+                out.push(field("snapshot", line.clone(), Style::default().fg(t.teal)));
+            }
+            // snapper covers / but took none: not the same as "none".
+            Some(Snapshot::Failed(line)) => {
+                out.push(field("snapshot", line.clone(), Style::default().fg(t.warn)));
+            }
+            None => {}
         }
         out.push(Line::raw(""));
-        out.push(field(
-            "chain",
-            format!("prev {}…", rc.prev.get(..12).unwrap_or("")),
-            t.ghost(),
-        ));
-        out.push(field(
-            "",
-            format!("this {}…", rc.hash.get(..12).unwrap_or("")),
-            t.muted(),
-        ));
+        out.push(field("chain", facts.prev_short(), t.ghost()));
+        out.push(field("", facts.hash_short(), t.muted()));
         out.push(Line::raw(""));
-        for l in plain_wrap(&rc.args.to_string(), dw).into_iter().take(6) {
+        for l in plain_wrap(&facts.args, dw).into_iter().take(6) {
             out.push(Line::from(Span::styled(l, t.ghost())));
         }
     }
     let _ = v;
+    // The wheel scrolls the detail (a long target, copied, can run past
+    // its foot); the last line always stays.
+    let skip = p.scroll.min(out.len().saturating_sub(1));
+    let out: Vec<Line> = out.into_iter().skip(skip).collect();
     f.render_widget(Paragraph::new(out), detail);
-    let mut foot_line = keys(
-        if p.list.typing {
-            &[("⏎", "keep these words"), ("esc", "clear them")]
-        } else {
+    let mut foot_line = if p.list.typing {
+        keys(&[("⏎", "keep these words"), ("esc", "clear them")], t)
+    } else {
+        // Every key stays on the line, so each keeps its button: the
+        // short words where the long ones don't fit.
+        fit_keys(
             &[
                 ("↑↓", "move"),
                 ("u", "undo"),
+                ("c", "copy the target"),
                 ("v", "verify the chain"),
                 ("f", "filter"),
                 ("s", "search"),
                 ("?", "ask about it"),
-            ]
-        },
-        t,
-    );
+            ],
+            &[
+                ("↑↓", "move"),
+                ("u", "undo"),
+                ("c", "copy"),
+                ("v", "verify"),
+                ("f", "filter"),
+                ("s", "search"),
+                ("?", "ask"),
+            ],
+            foot.width as usize,
+            t,
+        )
+    };
     match &p.note {
         Some(Ok(m)) => foot_line.spans.push(Span::styled(
             format!("   ✓ {m}"),
@@ -1406,6 +1474,10 @@ fn spend(f: &mut Frame, area: Rect, v: &View, p: &SpendPanel, t: &Theme) {
         .cloned()
         .chain(rows[1..].iter().skip(start).cloned())
         .collect();
+    let hits: Vec<(usize, usize)> = (start..lines_data.len())
+        .map(|i| (1 + i - start, i))
+        .collect();
+    mouse::list(table, 0, &hits);
     f.render_widget(Paragraph::new(shown), table);
 
     let mut foot_line = keys(
@@ -1475,12 +1547,14 @@ fn orders(f: &mut Frame, area: Rect, v: &View, p: &OrdersPanel, t: &Theme) {
         }
     }
     let mut sel_line = 0;
+    let mut hits = Vec::new();
     for (i, o) in p.items.iter().enumerate() {
         let on = i == p.sel;
         let bg = if on { t.input } else { t.panel };
         if on {
             sel_line = lines.len();
         }
+        let first_line = lines.len();
         let matching = v
             .findings
             .iter()
@@ -1539,6 +1613,7 @@ fn orders(f: &mut Frame, area: Rect, v: &View, p: &OrdersPanel, t: &Theme) {
             ),
             t.ghost().bg(bg),
         )));
+        hits.extend((first_line..lines.len()).map(|l| (l, i)));
         lines.push(Line::raw(""));
     }
     for (id, e) in &p.bad {
@@ -1559,10 +1634,8 @@ fn orders(f: &mut Frame, area: Rect, v: &View, p: &OrdersPanel, t: &Theme) {
             t.ghost(),
         )));
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -1765,7 +1838,16 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
         Constraint::Length(1),
     ])
     .areas(area);
-    let mut tabs = Vec::new();
+    let mut tabs: Vec<Span<'static>> = Vec::new();
+    // Each tab picks itself on a click.
+    let tab_at = |tabs: &[Span<'static>], i: usize, w: usize| {
+        let x: usize = tabs.iter().map(|s| s.content.width()).sum();
+        let x = layers.x.saturating_add(x as u16);
+        if x < layers.right() {
+            let w = (w as u16).min(layers.right() - x);
+            mouse::add(Rect::new(x, layers.y, w, 1), Hit::Tab(i));
+        }
+    };
     for (i, l) in Layer::ALL.iter().enumerate() {
         let notes = p.notes.get(i).map_or(0, Vec::len);
         let fresh = p.notes.get(i).map_or(0, |v| {
@@ -1773,6 +1855,16 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
                 .filter(|n| matches!(n.status, NoteStatus::New | NoteStatus::Pending))
                 .count()
         });
+        let text = format!(
+            " {} {notes}{} ",
+            l.dir(),
+            if fresh > 0 {
+                format!(" · {fresh} new")
+            } else {
+                String::new()
+            }
+        );
+        tab_at(&tabs, i, text.width());
         tabs.push(Span::styled(
             format!(
                 " {} {notes}{} ",
@@ -1791,6 +1883,11 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
         ));
         tabs.push(Span::raw("  "));
     }
+    tab_at(
+        &tabs,
+        MemoryPanel::SKILLS_TAB,
+        format!(" skills {} ", p.skills.len()).width(),
+    );
     tabs.push(Span::styled(
         format!(" skills {} ", p.skills.len()),
         if p.on_skills() {
@@ -1823,12 +1920,14 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
         lines.push(Line::from(Span::styled(empty, t.muted())));
     }
     let mut sel_line = 0;
+    let mut hits = Vec::new();
     for (i, n) in cur.iter().enumerate() {
         let on = i == p.sel;
         let bg = if on { t.input } else { t.panel };
         if on {
             sel_line = lines.len();
         }
+        hits.push((lines.len(), i));
         let (mark, mc) = match n.status {
             NoteStatus::New => ("● new ", t.brass),
             NoteStatus::Pending => ("? ask ", t.warn),
@@ -1863,10 +1962,8 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
             ),
         ]));
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -1996,12 +2093,14 @@ fn skills_tab(f: &mut Frame, body: Rect, note: Rect, foot: Rect, p: &MemoryPanel
         .max()
         .unwrap_or(0)
         .min(w / 2);
+    let mut hits = Vec::new();
     for (i, s) in p.skills.iter().enumerate() {
         let on = i == p.sel;
         let bg = if on { t.input } else { t.panel };
         if on {
             sel_line = lines.len();
         }
+        hits.push((lines.len(), i));
         let about_w = w.saturating_sub(id_w + 3);
         lines.push(Line::from(vec![
             Span::styled(" ", Style::default().bg(bg)),
@@ -2024,10 +2123,8 @@ fn skills_tab(f: &mut Frame, body: Rect, note: Rect, foot: Rect, p: &MemoryPanel
             Style::default().fg(t.warn),
         )));
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -2145,11 +2242,7 @@ fn system(f: &mut Frame, area: Rect, v: &View, p: &SystemPanel, t: &Theme) {
             };
             let peak = |s: &reeve_observer::report::Stat| s.max;
             let temp_now = now.temp_c.map_or("—".to_string(), |c| format!("{c:.0}°C"));
-            let net_top = r
-                .points
-                .iter()
-                .filter_map(|(_, p)| p.map(|p| p.rx))
-                .fold(0.0, f64::max) as f32;
+            let net_top = reeve_app::vitals::net_peak(r) as f32;
             let grid = [
                 gauge(
                     "cpu",
@@ -2172,16 +2265,16 @@ fn system(f: &mut Frame, area: Rect, v: &View, p: &SystemPanel, t: &Theme) {
                 gauge(
                     "temperature",
                     temp_now,
-                    r.temp.map_or(String::new(), |s| {
-                        format!("avg {:.0} · peak {:.0}°C", s.avg, s.max)
-                    }),
+                    r.temp
+                        .as_ref()
+                        .map_or(String::new(), reeve_app::vitals::temp_caption),
                     series(&|p| p.temp.unwrap_or(0.0)),
                     100.0,
                 ),
                 gauge(
                     "network in",
                     now.net_rx_bps.map_or("—".into(), crate::draw::rate),
-                    format!("peak {}", crate::draw::rate(f64::from(net_top))),
+                    reeve_app::vitals::net_caption(r),
                     series(&|p| p.rx),
                     net_top.max(1.0),
                 ),
@@ -2245,36 +2338,17 @@ fn system(f: &mut Frame, area: Rect, v: &View, p: &SystemPanel, t: &Theme) {
                 t.ghost(),
             )));
             for d in &r.disks {
-                let grows = d.per_day * d.total as f64;
-                let full = match d.days_to_full {
-                    Some(x) if x < 60.0 => format!("{x:.0} days"),
-                    Some(x) if x < 730.0 => format!("{:.0} months", x / 30.0),
-                    Some(_) | None => "years".to_string(),
-                };
+                let fc = reeve_app::vitals::forecast(d);
                 s.push(Line::from(vec![
                     Span::styled(pad(&truncate(&d.mount, 9), 10), t.text()),
                     Span::styled(
                         format!("{:>4.0}%", d.now * 100.0),
                         Style::default().fg(board::level(d.now, t)),
                     ),
+                    Span::styled(format!("  {:>10}  ", fc.grows), t.muted()),
                     Span::styled(
-                        format!(
-                            "  {:>10}  ",
-                            if grows.abs() < 1e6 {
-                                "—".to_string()
-                            } else {
-                                format!(
-                                    "{}{}",
-                                    if grows < 0.0 { "−" } else { "+" },
-                                    crate::draw::gib(grows.abs() as u64)
-                                )
-                            }
-                        ),
-                        t.muted(),
-                    ),
-                    Span::styled(
-                        full.clone(),
-                        if full.ends_with("days") {
+                        fc.full_in,
+                        if fc.soon {
                             Style::default().fg(t.warn)
                         } else {
                             t.muted()

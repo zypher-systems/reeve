@@ -87,7 +87,10 @@ pub(super) fn prepare_save(ctx: &ToolCtx, a: &SaveArgs) -> Result<Planned, Strin
     let orders = Orders::new(&ctx.paths.reeve_home);
     let current = match &a.id {
         Some(id) => {
-            let text = std::fs::read_to_string(orders.path(id))
+            // An id that isn't one file name is refused, not mapped onto
+            // another order's file.
+            let path = orders.path(id).map_err(|e| e.to_string())?;
+            let text = std::fs::read_to_string(path)
                 .map_err(|_| format!("there's no order {id}; leave id out to make a new one"))?;
             Some((id.clone(), text))
         }
@@ -135,8 +138,8 @@ pub(super) fn prepare_save(ctx: &ToolCtx, a: &SaveArgs) -> Result<Planned, Strin
 /// Work out `order_delete`.
 pub(super) fn prepare_delete(ctx: &ToolCtx, a: &DeleteArgs) -> Result<Planned, String> {
     let orders = Orders::new(&ctx.paths.reeve_home);
-    let before = std::fs::read_to_string(orders.path(&a.id))
-        .map_err(|_| format!("there's no order {}", a.id))?;
+    let path = orders.path(&a.id).map_err(|e| e.to_string())?;
+    let before = std::fs::read_to_string(path).map_err(|_| format!("there's no order {}", a.id))?;
     Ok(Planned {
         id: a.id.clone(),
         order: parse(&a.id, &before).ok(),
@@ -269,7 +272,10 @@ fn build(a: &SaveArgs, base: Option<&Order>) -> Result<Order, String> {
 }
 
 /// Every order change asks the owner: it's what Reeve does on its own.
-pub(super) fn plan(p: &Planned) -> (Assessment, String, Option<FileDiff>, bool, Vec<String>) {
+pub(super) fn plan(
+    ctx: &ToolCtx,
+    p: &Planned,
+) -> (Assessment, String, Option<FileDiff>, bool, Vec<String>) {
     let mut a = Assessment::new(Tier::T2);
     a.owner_only = true;
     let name = p.order.as_ref().map_or(p.id.as_str(), |o| o.name.as_str());
@@ -291,7 +297,7 @@ pub(super) fn plan(p: &Planned) -> (Assessment, String, Option<FileDiff>, bool, 
         }
     };
     let after = p.text.as_deref().unwrap_or("");
-    let preview = crate::diff::diff(&p.before, after, 400);
+    let preview = crate::diff::diff_kept(&p.before, after, 400, ctx.paths.scratch.as_deref());
     (a, summary, Some(preview), true, Vec::new())
 }
 
@@ -303,6 +309,10 @@ pub(super) fn details(p: &Planned) -> Vec<String> {
         (None, _) => vec![format!("{}.toml doesn't parse; it stops either way.", p.id)],
     }
 }
+
+/// Where the owner finds an order Reeve wrote. The model passes this on in
+/// either front end, so it names the area both have, not a key.
+const SEE_IT: &str = "The owner can see and change it in Standing orders; the receipt undoes this.";
 
 /// Write it.
 pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
@@ -317,12 +327,18 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     };
     let change = match orders.write_file(&p.id, p.text.as_deref().map(str::as_bytes), &p.expect) {
         Ok(c) => c,
         Err(e) => return fail(e.to_string()),
     };
-    let diff = crate::diff::diff(&p.before, p.text.as_deref().unwrap_or(""), 400);
+    let diff = crate::diff::diff_kept(
+        &p.before,
+        p.text.as_deref().unwrap_or(""),
+        400,
+        ctx.paths.scratch.as_deref(),
+    );
     let (summary, mut output) = match (&p.order, &p.text) {
         (Some(o), Some(_)) => {
             let verb = if p.before.is_empty() {
@@ -357,9 +373,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
             "reeved isn't running, so nothing will run it until it is: tell the owner to start it in /observer (or `reeve daemon install`).\n"
         });
     }
-    output.push_str(
-        "The owner can see and change it in Orders (F7); u there, or the receipt, undoes this.",
-    );
+    output.push_str(SEE_IT);
     Executed {
         output,
         outcome: Outcome {
@@ -372,12 +386,21 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
             changes: vec![change],
         }),
         diff: Some(diff),
+        full: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn where_to_find_an_order_reads_the_same_in_both_front_ends() {
+        assert!(SEE_IT.contains("Standing orders"), "{SEE_IT}");
+        for bad in ["(F", " u there", "`u`"] {
+            assert!(!SEE_IT.contains(bad), "{bad:?}");
+        }
+    }
 
     fn args(v: serde_json::Value) -> SaveArgs {
         serde_json::from_value(v).unwrap()
@@ -458,5 +481,32 @@ mod tests {
         .unwrap();
         assert!(o.pace_warning().is_none());
         assert_eq!(o.trigger.findings, base.trigger.findings);
+    }
+
+    /// `a/b` and `a\b` once named `a_b.toml`: the model's change or delete
+    /// of one landed on the other. Now they're refused, saying why.
+    #[test]
+    fn an_id_with_a_separator_is_refused_not_mapped_onto_another_order() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new(d.path().to_path_buf(), vec![]);
+        let orders = Orders::new(&ctx.paths.reeve_home);
+        std::fs::create_dir_all(orders.dir()).unwrap();
+        let file = orders.dir().join("a_b.toml");
+        std::fs::write(&file, crate::orders::EXAMPLES[1].1).unwrap();
+        for id in ["a/b", "a\\b", ".a_b"] {
+            let e = prepare_save(&ctx, &args(serde_json::json!({"id": id, "enabled": true})))
+                .err()
+                .unwrap_or_else(|| panic!("{id:?} was taken as an order"));
+            assert!(e.contains("can't be an id"), "{id:?}: {e}");
+            let e = prepare_delete(&ctx, &DeleteArgs { id: id.into() })
+                .err()
+                .unwrap_or_else(|| panic!("{id:?} was deleted"));
+            assert!(e.contains("can't be an id"), "{id:?}: {e}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            crate::orders::EXAMPLES[1].1
+        );
+        assert!(prepare_delete(&ctx, &DeleteArgs { id: "a_b".into() }).is_ok());
     }
 }

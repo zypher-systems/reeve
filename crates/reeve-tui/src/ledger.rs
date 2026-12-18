@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use reeve_core::policy::Tier;
 use reeve_core::receipts::Status;
-use reeve_core::spend::{format_tokens, format_usd};
+use reeve_core::spend::format_usd;
 
 use crate::draw::{SPINNER, markdown, pad, plain_wrap, truncate};
 use crate::theme::Theme;
@@ -77,7 +77,7 @@ pub fn draw(f: &mut Frame, area: Rect, v: &View, t: &Theme) {
         let tag = format!(" ↓ {scroll} more below ");
         let w = tag.width() as u16;
         f.render_widget(
-            Paragraph::new(Span::styled(tag, Style::default().fg(t.bg).bg(t.brass))),
+            Paragraph::new(Span::styled(tag, t.fill(t.brass))),
             Rect::new(
                 log.right().saturating_sub(w),
                 log.bottom().saturating_sub(1),
@@ -152,6 +152,8 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
     let mut rows: Vec<Row> = Vec::new();
     let mut bracket = false;
     let entries = &v.entries;
+    // Which key reaches each step's whole diff.
+    let back = reeve_app::pager::steps_back(entries);
     for (i, e) in entries.iter().enumerate() {
         let spine = |bracket: bool| {
             if bracket {
@@ -219,13 +221,11 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
             Speaker::Tool => {
                 let Some(tv) = &e.tool else { continue };
                 let last_of_group = entries.get(i + 1).is_none_or(|n| n.who != Speaker::Tool);
-                match tv.tool.as_str() {
-                    "change_begin" if tv.status != Some(Status::Error) => {
+                let opens = reeve_app::ledger::begin(tv);
+                let closes = reeve_app::ledger::end(tv);
+                match (opens, closes) {
+                    (Some((goal, checks)), _) => {
                         bracket = true;
-                        let goal = tv
-                            .summary
-                            .trim_start_matches("verified change: ")
-                            .to_string();
                         let mut content = vec![
                             Span::styled(
                                 "verified change",
@@ -242,10 +242,7 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
                             cost,
                             bal,
                         });
-                        let checks = tv
-                            .result
-                            .trim_start_matches("will check: ")
-                            .replace("; ", " · ");
+                        let checks = checks.join(" · ");
                         if !checks.is_empty() {
                             rows.push(Row::filler(
                                 spine(true),
@@ -256,23 +253,23 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
                             ));
                         }
                     }
-                    "change_commit" if tv.status.is_some() => {
-                        let ok = tv.status == Some(Status::Ok);
+                    (
+                        None,
+                        Some(reeve_app::ledger::Mark::End {
+                            ok,
+                            word,
+                            rest,
+                            seq,
+                            ..
+                        }),
+                    ) => {
                         let c = if ok { t.good } else { t.bad };
-                        let (word, rest) = if ok {
-                            (
-                                "verified · kept",
-                                tv.result.trim_start_matches("verified: ").to_string(),
-                            )
-                        } else {
-                            ("failed · rolled back", tv.result.clone())
-                        };
                         let mut content = vec![
                             Span::styled(word, Style::default().fg(c).add_modifier(Modifier::BOLD)),
                             Span::raw("  "),
                             Span::styled(rest, Style::default().fg(t.dim)),
                         ];
-                        if let Some(n) = tv.seq {
+                        if let Some(n) = seq {
                             content.push(Span::styled(
                                 format!("  #{n}"),
                                 Style::default().fg(t.faint),
@@ -296,8 +293,16 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
                         } else {
                             Span::styled("├", Style::default().fg(t.faint))
                         };
-                        let mut tr =
-                            tool_rows(tv, branch, spine(bracket), content_w, v.frame, t, money);
+                        let mut tr = tool_rows(
+                            tv,
+                            back[i],
+                            branch,
+                            spine(bracket),
+                            content_w,
+                            v.frame,
+                            t,
+                            money,
+                        );
                         // The round that asked for this call, when it said nothing.
                         if let (Some(c), Some(first)) = (e.cost, tr.first_mut()) {
                             if money {
@@ -443,11 +448,7 @@ fn money_cols(
     let Some(c) = e.cost else {
         return (None, None);
     };
-    let tokens = format!(
-        "  {} in · {} out",
-        format_tokens(c.usage.input_tokens),
-        format_tokens(c.usage.output_tokens)
-    );
+    let tokens = format!("  {}", reeve_app::ledger::tokens(&c.usage));
     head.push(Span::styled(tokens, Style::default().fg(t.faint)));
     let usd = format_usd(c.usd);
     if money {
@@ -470,8 +471,10 @@ fn tier_pill(tier: Tier, t: &Theme) -> Span<'static> {
 
 /// A tool call: status, tier, what, what came of it, its receipt; then
 /// the diff for a file change.
+#[allow(clippy::too_many_arguments)]
 fn tool_rows(
     tv: &ToolView,
+    back: Option<usize>,
     branch: Span<'static>,
     spine: Span<'static>,
     width: usize,
@@ -561,7 +564,8 @@ fn tool_rows(
         rows.push(Row::filler(spine.clone(), vec![Span::raw("    "), s]));
     }
     if let Some(d) = &tv.diff {
-        for l in crate::cards::diff_lines(d, width.saturating_sub(2), 8, t) {
+        let see = crate::cards::see_from_chat(back.unwrap_or(0));
+        for l in crate::cards::diff_lines(d, width.saturating_sub(2), 8, Some(&see), t) {
             let mut spans = vec![Span::raw("  ")];
             spans.extend(l.spans);
             rows.push(Row::filler(spine.clone(), spans));
@@ -660,8 +664,49 @@ mod tests {
             status,
             summary: result.into(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(r)),
         });
+    }
+
+    /// Each cut diff names the keys that reach it, not the newest's.
+    #[test]
+    fn each_cut_diff_says_how_to_reach_it() {
+        let home = tempfile::tempdir().unwrap();
+        let mut v = View::new(HostInfo::default());
+        v.chat = true;
+        v.push(Speaker::User, "go");
+        let big: String = (0..2000).map(|i| format!("row {i}\n")).collect();
+        for (id, diff, out) in [("w", true, false), ("s", false, true), ("w2", true, false)] {
+            v.apply(AgentEvent::ToolStarted {
+                id: id.into(),
+                tool: "fs_write".into(),
+                tier: Tier::T1,
+                summary: format!("write {id}"),
+            });
+            v.apply(AgentEvent::ToolFinished {
+                id: id.into(),
+                status: Status::Ok,
+                summary: "written".into(),
+                diff: diff.then(|| {
+                    reeve_core::diff::diff_kept("", &big, 400, Some(&home.path().join("s")))
+                }),
+                output: out
+                    .then(|| reeve_core::paged::keep_text(&home.path().join("s"), "x\n").unwrap()),
+                receipt: None,
+            });
+        }
+        let s = text(&lines(&v, &Theme::slate(), 100, false));
+        let hints: Vec<&str> = s
+            .lines()
+            .filter(|l| l.contains("of 2,000 rows"))
+            .map(|l| l.split(" · ").last().unwrap().trim())
+            .collect();
+        assert_eq!(
+            hints,
+            vec!["ctrl+o then [ ×2 to see all", "ctrl+o to see all"],
+            "{s}"
+        );
     }
 
     #[test]

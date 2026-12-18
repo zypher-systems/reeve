@@ -78,11 +78,12 @@ pub(super) fn prepare_save(ctx: &ToolCtx, a: &SaveArgs) -> Result<Planned, Strin
     };
     let text = render(&a.name, &a.description, &a.steps);
     parse(&id, &text).map_err(|e| format!("that skill isn't valid: {e}"))?;
-    let before = std::fs::read_to_string(skills.path(&id)).unwrap_or_default();
+    let path = skills.path(&id).map_err(|e| e.to_string())?;
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
     if before == text {
         return Err(format!("{id} already says that; nothing to change"));
     }
-    let expect = if before.is_empty() && !skills.path(&id).exists() {
+    let expect = if before.is_empty() && !path.exists() {
         Expect::Absent
     } else {
         Expect::Sha(sha256_hex(before.as_bytes()))
@@ -102,7 +103,8 @@ pub(super) fn prepare_delete(ctx: &ToolCtx, a: &DeleteArgs) -> Result<Planned, S
     let s = skills
         .find(&a.name)
         .ok_or_else(|| format!("there's no skill {}", a.name))?;
-    let before = std::fs::read_to_string(skills.path(&s.id)).map_err(|e| e.to_string())?;
+    let path = skills.path(&s.id).map_err(|e| e.to_string())?;
+    let before = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     Ok(Planned::Write {
         id: s.id,
         name: s.name,
@@ -114,7 +116,10 @@ pub(super) fn prepare_delete(ctx: &ToolCtx, a: &DeleteArgs) -> Result<Planned, S
 
 /// Reading is free. Every write asks the owner: Reeve follows a skill
 /// later, so what it says is theirs to decide.
-pub(super) fn plan(p: &Planned) -> (Assessment, String, Option<FileDiff>, bool, Vec<String>) {
+pub(super) fn plan(
+    ctx: &ToolCtx,
+    p: &Planned,
+) -> (Assessment, String, Option<FileDiff>, bool, Vec<String>) {
     match p {
         Planned::Read(s) => (
             Assessment::new(Tier::T0),
@@ -146,7 +151,12 @@ pub(super) fn plan(p: &Planned) -> (Assessment, String, Option<FileDiff>, bool, 
                     format!("change skill “{name}”")
                 }
             };
-            let preview = crate::diff::diff(before, text.as_deref().unwrap_or(""), 400);
+            let preview = crate::diff::diff_kept(
+                before,
+                text.as_deref().unwrap_or(""),
+                400,
+                ctx.paths.scratch.as_deref(),
+            );
             (a, summary, Some(preview), true, Vec::new())
         }
     }
@@ -163,6 +173,7 @@ fn fail(e: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 
@@ -182,6 +193,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
             },
             undo: None,
             diff: None,
+            full: None,
         },
         Planned::Write {
             id,
@@ -195,7 +207,12 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
                 Ok(c) => c,
                 Err(e) => return fail(e.to_string()),
             };
-            let diff = crate::diff::diff(before, text.as_deref().unwrap_or(""), 400);
+            let diff = crate::diff::diff_kept(
+                before,
+                text.as_deref().unwrap_or(""),
+                400,
+                ctx.paths.scratch.as_deref(),
+            );
             let (summary, output) = match (text, before.is_empty()) {
                 (None, _) => (
                     format!("deleted skill “{name}”"),
@@ -206,7 +223,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
                     (
                         format!("{verb} skill “{name}”"),
                         format!(
-                            "{verb} skill `{id}`. The owner runs it with /{id}, and it's listed in Memory (F8). The receipt undoes this."
+                            "{verb} skill `{id}`. The owner runs it with /{id}, and it's listed under Skills in Memory. The receipt undoes this."
                         ),
                     )
                 }
@@ -223,6 +240,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
                     changes: vec![change],
                 }),
                 diff: Some(diff),
+                full: None,
             }
         }
     }
@@ -265,6 +283,12 @@ mod tests {
 
         let done = execute(&ctx, &plan).await;
         assert_eq!(done.outcome.status, Status::Ok, "{}", done.output);
+        // What the model passes on reads the same in the window: no F-key.
+        assert!(
+            done.output.contains("listed under Skills in Memory") && !done.output.contains("(F"),
+            "{}",
+            done.output
+        );
         assert!(matches!(done.undo, Some(Undo::Files { .. })));
         let skills = Skills::new(&ctx.paths.reeve_home);
         assert_eq!(

@@ -64,9 +64,9 @@ impl Skills {
         &self.dir
     }
 
-    /// A skill's file.
-    pub fn path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{}.md", crate::names::component(id)))
+    /// A skill's file. An id that isn't one file name is refused.
+    pub fn path(&self, id: &str) -> Result<PathBuf> {
+        crate::names::file(&self.dir, id, "md")
     }
 
     /// Every skill, by id, with any that don't parse reported separately.
@@ -120,7 +120,12 @@ impl Skills {
         bytes: Option<&[u8]>,
         expect: &Expect,
     ) -> Result<FileChange> {
-        let path = self.path(id);
+        let path = self.path(id)?;
+        if !valid_id(id) {
+            return Err(Error::BadId(format!(
+                "{id:?} can't be a skill id: only a-z, 0-9 and -, up to 48"
+            )));
+        }
         let now = UndoStore::current(&path)?;
         match (expect, &now) {
             (Expect::Absent, Some(_)) => {
@@ -162,7 +167,7 @@ impl Skills {
             }),
             None => None,
         };
-        let path = self.path(id);
+        let path = self.path(id)?;
         Ok(FileChange {
             path: path.display().to_string(),
             pre,
@@ -172,7 +177,11 @@ impl Skills {
     }
 
     /// Write the starter skills, once: ones the owner deleted stay deleted.
+    ///
+    /// Each time, a starter skill still exactly as an older Reeve wrote it
+    /// is brought up to date (`RETIRED_EXAMPLES`); an edited one is left be.
     pub fn seed_examples_once(&self) -> Result<usize> {
+        self.refresh_unchanged_examples();
         let mark = self.dir.join(".examples");
         if mark.exists() {
             return Ok(0);
@@ -180,8 +189,9 @@ impl Skills {
         fs::create_dir_all(&self.dir)?;
         let mut n = 0;
         for (id, text) in EXAMPLES {
-            if !self.path(id).exists() {
-                write_atomic(&self.path(id), text.as_bytes(), Some(0o600))?;
+            let path = self.path(id)?;
+            if !path.exists() {
+                write_atomic(&path, text.as_bytes(), Some(0o600))?;
                 n += 1;
             }
         }
@@ -190,6 +200,28 @@ impl Skills {
             "Reeve wrote its starter skills once. Delete this file to get them back.\n",
         )?;
         Ok(n)
+    }
+}
+
+impl Skills {
+    /// Rewrite each starter skill whose file still holds, byte for byte, a
+    /// text Reeve shipped before, with today's. The write expects that
+    /// exact text (by hash), so an edit made meanwhile is never replaced,
+    /// and the old text is kept in the undo store. Best effort: a file that
+    /// can't be read or written is left as it is.
+    fn refresh_unchanged_examples(&self) {
+        for (id, old) in RETIRED_EXAMPLES {
+            let Some((_, now)) = EXAMPLES.iter().find(|(i, _)| i == id) else {
+                continue;
+            };
+            let Ok(path) = self.path(id) else { continue };
+            let Ok(bytes) = fs::read(&path) else { continue };
+            if bytes != old.as_bytes() {
+                continue;
+            }
+            let sha = crate::undo::sha256_hex(old.as_bytes());
+            let _ = self.write_file(id, Some(now.as_bytes()), &Expect::Sha(sha));
+        }
     }
 }
 
@@ -330,6 +362,28 @@ description: Find out why the machine feels slow right now, without changing any
 Look only; change nothing.\n\n\
 1. Read the load, memory, swap, and temperatures (sys_info), then the busiest processes by CPU and by memory (proc_list).\n\
 2. If swap is busy or memory is nearly full, name the processes holding it.\n\
+3. If the load is high while the CPU is idle, look for disk waits (`iostat -x 1 3` when it's installed) and for a full disk: the disks in sys_info (df), then the biggest folders on a full one with `du -xh --max-depth=1 <mount> | sort -h | tail` (shell).\n\
+4. Read the journal's last 15 minutes at warning and above (logs_query), and the failed units (svc_list).\n\
+5. Search memory for a runbook that matches what you found (memory_search).\n\
+6. Say what the cause most likely is, what the evidence is, and what you would do about it. Ask before doing any of it.\n",
+    ),
+];
+
+/// Starter skills as Reeve once shipped them, by id, oldest first. A file
+/// that still holds one of these byte for byte is one the owner never
+/// changed, so it is brought up to the current text; anything else is the
+/// owner's and is never written over.
+pub const RETIRED_EXAMPLES: &[(&str, &str)] = &[
+    // 0.14.0 to 0.16.2: named a disk tool, sys_disk, that Reeve never had.
+    (
+        "why-slow",
+        "---\n\
+name: Why is it slow\n\
+description: Find out why the machine feels slow right now, without changing anything\n\
+---\n\
+Look only; change nothing.\n\n\
+1. Read the load, memory, swap, and temperatures (sys_info), then the busiest processes by CPU and by memory (proc_list).\n\
+2. If swap is busy or memory is nearly full, name the processes holding it.\n\
 3. If the load is high while the CPU is idle, look for disk waits (`iostat -x 1 3` when it's installed) and for a full disk (sys_disk).\n\
 4. Read the journal's last 15 minutes at warning and above (logs_query), and the failed units (svc_list).\n\
 5. Search memory for a runbook that matches what you found (memory_search).\n\
@@ -340,6 +394,27 @@ Look only; change nothing.\n\n\
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A skill id is refused, not rewritten, when it isn't one: no file is
+    /// written for `a/b`, and `a_b` (not a skill id either) isn't touched.
+    #[test]
+    fn an_id_that_isnt_a_skill_id_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let skills = Skills::new(d.path());
+        let text = render("A B", "d", "1. x\n");
+        for id in ["a/b", "a\\b", ".a-b", "A_B", ""] {
+            let e = skills
+                .write_file(id, Some(text.as_bytes()), &Expect::Absent)
+                .unwrap_err();
+            assert!(matches!(e, Error::BadId(_)), "{id:?}: {e}");
+        }
+        assert!(fs::read_dir(skills.dir()).map_or(true, |mut r| r.next().is_none()));
+        assert!(
+            skills
+                .write_file("a-b", Some(text.as_bytes()), &Expect::Absent)
+                .is_ok()
+        );
+    }
 
     #[test]
     fn a_skill_file_reads_back() {
@@ -403,9 +478,96 @@ mod tests {
         let (all, bad) = skills.load();
         assert_eq!((all.len(), bad.len()), (EXAMPLES.len(), 0));
         // Deleted ones stay deleted.
-        fs::remove_file(skills.path("why-slow")).unwrap();
+        fs::remove_file(skills.path("why-slow").unwrap()).unwrap();
         assert_eq!(skills.seed_examples_once().unwrap(), 0);
         assert_eq!(skills.load().0.len(), EXAMPLES.len() - 1);
+    }
+
+    /// Every tool a starter skill names (a word with an underscore, or the
+    /// shell it runs commands through) is one Reeve has: a skill that names
+    /// a tool that isn't there sends the model looking for it.
+    #[test]
+    fn every_tool_a_starter_skill_names_exists() {
+        let tools: Vec<String> = crate::tools::specs().into_iter().map(|t| t.name).collect();
+        for (id, text) in EXAMPLES {
+            let named: Vec<&str> = text
+                .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+                .filter(|w| w.contains('_'))
+                .collect();
+            for w in named {
+                assert!(
+                    tools.iter().any(|t| t == w),
+                    "{id} names {w}, which isn't a tool"
+                );
+            }
+        }
+        // A command in backticks runs through the shell tool, which exists.
+        assert!(tools.iter().any(|t| t == "shell"));
+        let why = EXAMPLES.iter().find(|(id, _)| *id == "why-slow").unwrap().1;
+        assert!(why.contains("(shell)") && why.contains("du "), "{why}");
+    }
+
+    /// A starter skill Reeve shipped and later corrected is brought up to
+    /// date where the owner left it as shipped, and only there: an edited
+    /// copy, a deleted one, and an unrelated file are left alone.
+    #[test]
+    fn an_unchanged_starter_skill_is_updated_and_an_edited_one_is_not() {
+        let current = |id: &str| EXAMPLES.iter().find(|(i, _)| *i == id).unwrap().1;
+        for (id, old) in RETIRED_EXAMPLES {
+            assert_ne!(*old, current(id), "{id}: retired text is still shipped");
+            // As shipped: updated, every time it is seen.
+            let d = tempfile::tempdir().unwrap();
+            let skills = Skills::new(d.path());
+            skills.seed_examples_once().unwrap();
+            fs::write(skills.path(id).unwrap(), old).unwrap();
+            skills.seed_examples_once().unwrap();
+            assert_eq!(
+                fs::read_to_string(skills.path(id).unwrap()).unwrap(),
+                current(id)
+            );
+            // Edited by the owner, even by one character or a trailing
+            // newline: left as it is.
+            for edited in [
+                old.replacen("Look only", "Look only!", 1),
+                format!("{old}\n"),
+                old.trim_end().to_string(),
+                old.replace('\n', "\r\n"),
+            ] {
+                fs::write(skills.path(id).unwrap(), &edited).unwrap();
+                skills.seed_examples_once().unwrap();
+                assert_eq!(
+                    fs::read_to_string(skills.path(id).unwrap()).unwrap(),
+                    edited
+                );
+            }
+            // A link to a file holding the shipped text is the owner's
+            // doing: the link stays a link.
+            #[cfg(unix)]
+            {
+                let elsewhere = d.path().join("mine.md");
+                fs::write(&elsewhere, old).unwrap();
+                fs::remove_file(skills.path(id).unwrap()).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, skills.path(id).unwrap()).unwrap();
+                skills.seed_examples_once().unwrap();
+                let p = skills.path(id).unwrap();
+                assert!(fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
+                assert_eq!(fs::read_to_string(&elsewhere).unwrap(), *old);
+            }
+            // Deleted: stays deleted.
+            fs::remove_file(skills.path(id).unwrap()).unwrap();
+            skills.seed_examples_once().unwrap();
+            assert!(!skills.path(id).unwrap().exists());
+            // A folder with no mark yet (first run) gets the current text.
+            let d = tempfile::tempdir().unwrap();
+            let skills = Skills::new(d.path());
+            fs::create_dir_all(skills.dir()).unwrap();
+            fs::write(skills.path(id).unwrap(), old).unwrap();
+            skills.seed_examples_once().unwrap();
+            assert_eq!(
+                fs::read_to_string(skills.path(id).unwrap()).unwrap(),
+                current(id)
+            );
+        }
     }
 
     #[test]
@@ -429,7 +591,7 @@ mod tests {
         );
         assert_eq!(prompt(&[]), "");
         // A file that doesn't parse is reported, not listed.
-        fs::write(skills.path("broken"), "---\nname: x\n").unwrap();
+        fs::write(skills.path("broken").unwrap(), "---\nname: x\n").unwrap();
         fs::write(d.path().join("skills/Not An Id.md"), "x").unwrap();
         let (_, bad) = skills.load();
         assert_eq!(bad.len(), 2, "{bad:?}");
@@ -441,16 +603,19 @@ mod tests {
         let skills = Skills::new(d.path());
         let before = render("A", "does a", "1. a");
         fs::create_dir_all(skills.dir()).unwrap();
-        fs::write(skills.path("a"), "---\nname: A\n---\nbroken").unwrap();
+        fs::write(skills.path("a").unwrap(), "---\nname: A\n---\nbroken").unwrap();
         let change = skills.edited("a", Some(before.as_bytes())).unwrap();
         UndoStore::new(d.path())
             .revert(&crate::undo::Undo::Files {
                 changes: vec![change],
             })
             .unwrap();
-        assert_eq!(fs::read_to_string(skills.path("a")).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(skills.path("a").unwrap()).unwrap(),
+            before
+        );
         // Deleted in the editor: undo brings the file back.
-        fs::remove_file(skills.path("a")).unwrap();
+        fs::remove_file(skills.path("a").unwrap()).unwrap();
         let change = skills.edited("a", Some(before.as_bytes())).unwrap();
         assert!(change.post.is_none());
         UndoStore::new(d.path())
@@ -458,7 +623,7 @@ mod tests {
                 changes: vec![change],
             })
             .unwrap();
-        assert!(skills.path("a").exists());
+        assert!(skills.path("a").unwrap().exists());
     }
 
     #[test]
@@ -469,7 +634,7 @@ mod tests {
         skills
             .write_file("a", Some(text.as_bytes()), &Expect::Absent)
             .unwrap();
-        assert!(skills.path("a").exists());
+        assert!(skills.path("a").unwrap().exists());
         assert!(skills.write_file("a", Some(b"x"), &Expect::Absent).is_err());
         let sha = crate::undo::sha256_hex(text.as_bytes());
         assert!(
@@ -478,6 +643,6 @@ mod tests {
                 .is_err()
         );
         skills.write_file("a", None, &Expect::Sha(sha)).unwrap();
-        assert!(!skills.path("a").exists());
+        assert!(!skills.path("a").unwrap().exists());
     }
 }

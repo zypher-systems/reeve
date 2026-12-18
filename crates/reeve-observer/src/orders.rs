@@ -282,7 +282,7 @@ pub async fn run(home: &Path, cfg: &Config, order: &Order, cause: Cause, profile
             "Standing order \"{}\" stopped: it needed things outside its scope.",
             order.name
         );
-        let tail = "To allow them, widen the order's scope (/orders, `e`), or do it now with `p`.";
+        let tail = BLOCKED_TAIL;
         let p = Proposal {
             text: proposal_text(&head, &blocked, &record.summary, tail),
             drafted_at: Utc::now(),
@@ -302,8 +302,7 @@ pub async fn run(home: &Path, cfg: &Config, order: &Order, cause: Cause, profile
             "Standing order \"{}\" tried a fix that failed its checks, so Reeve rolled it back.",
             order.name
         );
-        let tail =
-            "The receipts show each step and its undo (/receipts). Try another way with `p`.";
+        let tail = ROLLED_BACK_TAIL;
         let p = Proposal {
             text: proposal_text(&head, &rolled_back, &record.summary, tail),
             drafted_at: Utc::now(),
@@ -321,6 +320,14 @@ pub async fn run(home: &Path, cfg: &Config, order: &Order, cause: Cause, profile
     }
     record
 }
+
+/// How a blocked run's proposal ends. The proposal is read in Findings in
+/// either front end, so it names places and buttons both have, not keys.
+pub const BLOCKED_TAIL: &str = "To allow them, change the order's scope in Standing orders, or have Reeve do it now: use the drafted fix.";
+
+/// How a rolled-back run's proposal ends.
+pub const ROLLED_BACK_TAIL: &str =
+    "Activity shows each step and its undo. To try another way, use the drafted fix.";
 
 fn proposal_text(head: &str, items: &[String], report: &str, tail: &str) -> String {
     format!(

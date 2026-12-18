@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+ ╭ see all · nothing here answers the card ───────────────────────────────────╮
+ │ find ~/.config/Mailspring -type f -name '*.json' -not -pat…  rows 1–1 of 1 │
+ │   find ~/.config/Mailspring -type f -name '*.json' -not -path '*/c00/*' -n │
+ │   ot -path '*/c01/*' -not -path '*/c02/*' -not -path '*/c03/*' -not -path  │
+ │   '*/c04/*' -not -path '*/c05/*' -not -path '*/c06/*' -not -path '*/c07/*' │
+ │    -not -path '*/c08/*' -not -path '*/c09/*' -not -path '*/c10/*' -not -pa │
+ │   th '*/c11/*' -not -path '*/c12/*' -not -path '*/c13/*' -not -path '*/c14 │
+ │   /*' -not -path '*/c15/*' -not -path '*/c16/*' -not -path '*/c17/*' -not  │
+ │   -path '*/c18/*' -not -path '*/c19/*' -not -path '*/c20/*' -not -path '*/ │
+ │   c21/*' -not -path '*/c22/*' -not -path '*/c23/*' -not -path '*/c24/*' -n │
+ │   ot -path '*/c25/*' -not  -print                                          │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │  esc  back to the card   ↑↓ pgdn  scroll   g G  ends   /  search           │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

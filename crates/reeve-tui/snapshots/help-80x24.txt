@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+ ▗╭ help ────────────────────────────────────────────────────────────────────╮▖
+  │                                                                          │
+  │  Everywhere                                                              │
+  │  F1…F8              open an area: needs you, health, findings,           │
+  │                     activity, spend, changed, orders, memory             │
+  │  alt+1…8            the same, with the number keys                       │
+  │  tab ⇧tab           the board, then each area in turn (or click one)     │
+ ▝│  ctrl+k             search everything: fixes, findings, orders, memory,  │▘
+ ▗│                     receipts                                             │▖
+  │  ctrl+l             redraw the screen (after the terminal clears it)     │
+  │  esc                back: close the panel or the area, stop the turn,    │
+  │                     the board                                            │
+  │  ctrl+c             close what's open; then stop, clear, quit            │
+  │                                                                          │
+  │  The message box                                                         │
+  │  ⏎                  send                                                 │
+  │  alt+⏎ shift+⏎      a new line                                           │
+  │  ctrl+j                                                                  │
+ ▝│  esc                stop the turn; else clear what's typed               │▘
+ ▗│                                                                          │▖
+  │   ↑↓ pgup pgdn  scroll   tab  next section   esc ?  close  1–12 of 185   │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

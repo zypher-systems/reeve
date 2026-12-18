@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: core events (the state the controller sends), Reeve's own commands, and the title bar's move, minimise, maximise and close (the window draws its own).",
+  "description": "The main window: core events (the state the controller sends), Reeve's own commands, and the title bar's move, minimise, maximise and close, and resizing from the edges (the window draws its own frame).",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-close"

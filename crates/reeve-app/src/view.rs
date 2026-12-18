@@ -99,6 +99,20 @@ impl Tile {
         }
     }
 
+    /// Its id, as the window names the area and help its section.
+    pub fn id(self) -> &'static str {
+        match self {
+            Tile::Needs => "needs",
+            Tile::Health => "health",
+            Tile::Findings => "findings",
+            Tile::Activity => "activity",
+            Tile::Spend => "spend",
+            Tile::Changed => "changed",
+            Tile::Orders => "orders",
+            Tile::Memory => "memory",
+        }
+    }
+
     /// Its number, 1–8.
     pub fn key(self) -> char {
         char::from(b'1' + Tile::ALL.iter().position(|t| *t == self).unwrap_or(0) as u8)
@@ -206,6 +220,8 @@ pub struct ToolView {
     pub result: String,
     /// What changed.
     pub diff: Option<FileDiff>,
+    /// Everything the tool said, kept on disk for the pager.
+    pub output: Option<std::path::PathBuf>,
     /// Receipt number.
     pub seq: Option<u64>,
     /// The receipt carries an undo.
@@ -249,6 +265,10 @@ pub struct Entry {
     pub at: DateTime<Local>,
     /// Setup chatter that goes away once Reeve is connected.
     pub transient: bool,
+    /// A note that says no model is connected. The window's setup panel
+    /// says the same with the way to fix it, so it leaves this one out
+    /// and keeps every other system line.
+    pub no_model: bool,
     /// For [`Speaker::Tool`].
     pub tool: Option<ToolView>,
     /// For a Reeve round (or a drafter's draft): what it cost.
@@ -290,6 +310,9 @@ pub struct View {
     pub frame: u64,
     /// Whether to animate.
     pub animate: bool,
+    /// The theme, mouse and animate settings, and the theme picker's rows
+    /// (both front ends draw from it; see [`crate::ui`]).
+    pub appearance: crate::ui::Appearance,
     /// Auto-approve mode.
     pub yolo: bool,
     /// Changes Reeve can undo run without asking (`[approvals] undoable`).
@@ -352,6 +375,9 @@ pub struct View {
     pub session_id: String,
     /// Repaint the whole screen on the next frame (ctrl+l).
     pub redraw: bool,
+    /// Text to put on the clipboard: the terminal sends it as OSC 52 on its
+    /// next frame. The window copies in the page and never sets it.
+    pub copy: Option<String>,
     /// The conversation is open (else the board is home).
     pub chat: bool,
     /// Enter was pressed during a turn and the hint about it was shown.
@@ -360,6 +386,9 @@ pub struct View {
     pub composing: bool,
     /// What the board shows.
     pub board: Board,
+    /// The pager, over everything (TUI `v` / ⌃O, the window's "See all").
+    /// It only reads: an approval under it waits, unanswered.
+    pub pager: Option<Box<crate::pager::Pager>>,
 }
 
 /// Spending caps, USD; 0 is off.
@@ -388,6 +417,7 @@ impl View {
             pending_cost: None,
             frame: 0,
             animate: true,
+            appearance: crate::ui::Appearance::default(),
             yolo: false,
             auto_undo: false,
             host,
@@ -419,10 +449,12 @@ impl View {
             privacy: None,
             session_id: String::new(),
             redraw: false,
+            copy: None,
             chat: false,
             busy_hinted: false,
             composing: false,
             board: Board::default(),
+            pager: None,
         }
     }
 
@@ -491,6 +523,7 @@ impl View {
             text: text.into(),
             at: now(),
             transient: false,
+            no_model: false,
             tool: None,
             cost: None,
         });
@@ -516,6 +549,15 @@ impl View {
         self.push(Speaker::System, text);
         if let Some(e) = self.entries.last_mut() {
             e.transient = true;
+        }
+    }
+
+    /// A setup note saying no model is connected yet: transient, and
+    /// marked so the window's setup panel stands in for it.
+    pub fn push_no_model(&mut self, text: impl Into<String>) {
+        self.push_transient(text);
+        if let Some(e) = self.entries.last_mut() {
+            e.no_model = true;
         }
     }
 
@@ -631,6 +673,7 @@ impl View {
                             text: String::new(),
                             at: now(),
                             transient: false,
+                            no_model: false,
                             tool: None,
                             cost: None,
                         },
@@ -644,6 +687,7 @@ impl View {
                             status: Some(r.outcome.status),
                             result: r.outcome.summary.clone(),
                             diff: None,
+                            output: None,
                             seq: Some(r.seq),
                             undoable: false,
                             approved_by: Some(r.approved_by.clone()),
@@ -671,6 +715,7 @@ impl View {
                         status: None,
                         result: String::new(),
                         diff: None,
+                        output: None,
                         seq: None,
                         undoable: false,
                         approved_by: None,
@@ -683,6 +728,7 @@ impl View {
                 status,
                 summary,
                 diff,
+                output,
                 receipt,
             } => {
                 self.approval = None;
@@ -696,6 +742,7 @@ impl View {
                     t.status = Some(status);
                     t.result = summary;
                     t.diff = diff;
+                    t.output = output;
                     if let Some(r) = &receipt {
                         t.seq = Some(r.seq);
                         t.undoable = r.undo.is_some() && status == Status::Ok;
@@ -740,6 +787,13 @@ impl View {
             self.entries.pop();
         }
         self.streaming = false;
+    }
+
+    /// A question is being typed on a tile, with no panel open over it
+    /// (`/providers`, opened for want of a model, takes the keys until
+    /// it closes).
+    pub fn composing_here(&self) -> bool {
+        self.composing && self.overlays.iter().all(|o| o.tile().is_some())
     }
 
     /// Insert text at the cursor.

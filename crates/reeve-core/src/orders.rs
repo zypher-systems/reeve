@@ -482,7 +482,14 @@ impl OrderState {
     /// limit before anything happens, so a slow run isn't started twice and
     /// one that never comes back still counted.
     pub fn claim(&mut self, now: DateTime<Utc>) {
-        self.last_run = Some(now);
+        // The caller's `now` can be a moment old (reeved reads the clock
+        // before it takes the state's lock), so the clock that decides
+        // what is "in the future" is read here, and is never behind it.
+        self.claim_at(now, Utc::now().max(now));
+    }
+
+    fn claim_at(&mut self, now: DateTime<Utc>, clock: DateTime<Utc>) {
+        self.started(now, clock);
         let local = now.with_timezone(&Local);
         self.today = Some(DayCount {
             date: local.date_naive(),
@@ -490,12 +497,44 @@ impl OrderState {
         });
     }
 
-    /// Record a run in the history.
+    /// Note a start at `ts`, with the wall clock reading `clock`. The last
+    /// start only moves forward: runs can overlap (the CLI and reeved on
+    /// one order) and finish in any order, and one that started earlier
+    /// and finished later mustn't shorten the cooldown or bring the
+    /// schedule's next run forward.
+    ///
+    /// Nothing is later than the clock, though. A start stamped after it
+    /// was stamped while the clock was ahead (a local-time RTC before NTP
+    /// syncs, a resumed VM) and is dropped, and a start after the clock
+    /// counts as starting now. Otherwise the cooldown and the schedule
+    /// would wait out the clock's error, with no run able to reset them.
+    fn started(&mut self, ts: DateTime<Utc>, clock: DateTime<Utc>) {
+        let ts = ts.min(clock);
+        let prev = self.last_run.filter(|l| *l <= clock);
+        self.last_run = Some(prev.map_or(ts, |l| l.max(ts)));
+    }
+
+    /// Record a run in the history, in start order: a run that finishes
+    /// after one that started later goes before it, so the newest start
+    /// is still last.
     pub fn push(&mut self, run: Run) {
+        self.push_at(run, Utc::now());
+    }
+
+    fn push_at(&mut self, run: Run, clock: DateTime<Utc>) {
         if run.status != "skipped" {
-            self.last_run = Some(run.ts);
+            self.started(run.ts, clock);
         }
-        self.runs.push(run);
+        // Scanned from the newest end, so the usual case appends, and a
+        // history an older Reeve wrote out of order is still taken as is.
+        // An entry stamped after the clock is from a clock that was ahead:
+        // it's in the past now, so a new run goes after it, not before.
+        let at = self
+            .runs
+            .iter()
+            .rposition(|r| r.ts <= run.ts || r.ts > clock)
+            .map_or(0, |i| i + 1);
+        self.runs.insert(at, run);
         let n = self.runs.len();
         if n > 20 {
             self.runs.drain(..n - 20);
@@ -547,10 +586,9 @@ impl Orders {
         &self.dir
     }
 
-    /// An order's file.
-    pub fn path(&self, id: &str) -> PathBuf {
-        self.dir
-            .join(format!("{}.toml", crate::names::component(id)))
+    /// An order's file. An id that isn't one file name is refused.
+    pub fn path(&self, id: &str) -> Result<PathBuf> {
+        crate::names::file(&self.dir, id, "toml")
     }
 
     /// Every order, with any that don't parse reported separately.
@@ -571,6 +609,15 @@ impl Orders {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // A file whose name isn't an id can't be read back by it.
+            if let Err(why) = crate::names::check(&id) {
+                bad.push((id, why));
+                continue;
+            }
+            if p.file_stem().and_then(|s| s.to_str()).is_none() {
+                bad.push((id, "the file name isn't UTF-8".into()));
+                continue;
+            }
             match fs::read_to_string(&p)
                 .map_err(|e| e.to_string())
                 .and_then(|t| parse(&id, &t))
@@ -584,15 +631,15 @@ impl Orders {
 
     /// One order.
     pub fn get(&self, id: &str) -> Result<Order> {
-        let text =
-            fs::read_to_string(self.path(id)).map_err(|e| Error::Io(format!("order {id}: {e}")))?;
+        let text = fs::read_to_string(self.path(id)?)
+            .map_err(|e| Error::Io(format!("order {id}: {e}")))?;
         parse(id, &text).map_err(Error::Config)
     }
 
     /// Turn an order on or off, keeping the rest of its file as written.
     /// Receipted, so it can be undone.
     pub fn set_enabled(&self, id: &str, on: bool, session: &str) -> Result<Receipt> {
-        let text = fs::read_to_string(self.path(id))?;
+        let text = fs::read_to_string(self.path(id)?)?;
         let base = parse(id, &text).map_err(Error::Config)?;
         let new = Order {
             enabled: on,
@@ -623,7 +670,7 @@ impl Orders {
         over: bool,
         session: &str,
     ) -> Result<Saved> {
-        let path = self.path(id);
+        let path = self.path(id)?;
         let current = match fs::read_to_string(&path) {
             Ok(t) => Some(t),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -673,7 +720,7 @@ impl Orders {
 
     /// Delete an order. Receipted, with a copy, so it can be put back.
     pub fn delete(&self, id: &str, session: &str) -> Result<Receipt> {
-        let text = fs::read(self.path(id))?;
+        let text = fs::read(self.path(id)?)?;
         let name = parse(id, &String::from_utf8_lossy(&text)).map_or(id.to_string(), |o| o.name);
         self.commit(
             id,
@@ -698,7 +745,7 @@ impl Orders {
         summary: &str,
         session: &str,
     ) -> Result<Receipt> {
-        let path = self.path(id);
+        let path = self.path(id)?;
         self.check(id, expect)?;
         let pre = UndoStore::new(&self.home).snapshot(&path)?;
         fs::create_dir_all(&self.dir)?;
@@ -718,7 +765,7 @@ impl Orders {
         bytes: Option<&[u8]>,
         expect: &Expect,
     ) -> Result<FileChange> {
-        let path = self.path(id);
+        let path = self.path(id)?;
         self.check(id, expect)?;
         let store = UndoStore::new(&self.home);
         let pre = store.snapshot(&path)?;
@@ -740,7 +787,7 @@ impl Orders {
         let base = slug(name);
         let mut id = base.clone();
         let mut n = 2;
-        while self.path(&id).exists() {
+        while self.path(&id).is_ok_and(|p| p.exists()) {
             id = format!("{base}-{n}");
             n += 1;
         }
@@ -749,7 +796,7 @@ impl Orders {
 
     /// Refuse, changing nothing, unless the file holds what `expect` says.
     fn check(&self, id: &str, expect: &Expect) -> Result<()> {
-        let now = UndoStore::current(&self.path(id))?;
+        let now = UndoStore::current(&self.path(id)?)?;
         match (expect, &now) {
             (Expect::Absent, Some(_)) => Err(Error::Io(format!(
                 "{id}.toml already exists; not writing over it"
@@ -793,7 +840,7 @@ impl Orders {
         summary: &str,
         session: &str,
     ) -> Result<Receipt> {
-        let path = self.path(id);
+        let path = self.path(id)?;
         let post = UndoStore::new(&self.home).snapshot(&path)?;
         let shown = path.display().to_string();
         let mut r = Receipt::draft(
@@ -868,7 +915,7 @@ impl Orders {
     pub fn request_run(&self, id: &str) -> Result<()> {
         let d = self.dir.join(".run-now");
         fs::create_dir_all(&d)?;
-        fs::write(d.join(crate::names::component(id)), b"")?;
+        fs::write(crate::names::file(&d, id, "")?, b"")?;
         Ok(())
     }
 
@@ -880,8 +927,15 @@ impl Orders {
         let Ok(rd) = fs::read_dir(&d) else {
             return Vec::new();
         };
+        // Only names an id can take back: anything else there (hidden, or
+        // with a separator) would never be taken, so isn't asked for.
         let mut found: Vec<(std::time::SystemTime, String)> = rd
             .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(crate::names::is_component)
+            })
             .map(|e| {
                 let at = e
                     .metadata()
@@ -896,7 +950,8 @@ impl Orders {
 
     /// A request was taken up (or is for an order that's gone): drop it.
     pub fn take_request(&self, id: &str) -> bool {
-        fs::remove_file(self.dir.join(".run-now").join(crate::names::component(id))).is_ok()
+        crate::names::file(&self.dir.join(".run-now"), id, "")
+            .is_ok_and(|p| fs::remove_file(p).is_ok())
     }
 
     /// Write the example orders (disabled) if there are no orders yet.
@@ -922,7 +977,7 @@ impl Orders {
             return Ok(0);
         }
         for (id, text) in EXAMPLES {
-            write_atomic(&self.path(id), text.as_bytes(), Some(0o600))?;
+            write_atomic(&self.path(id)?, text.as_bytes(), Some(0o600))?;
         }
         Ok(EXAMPLES.len())
     }
@@ -1598,6 +1653,54 @@ cooldown_hours = 24
 mod tests {
     use super::*;
 
+    /// A file named `a\b.toml` once loaded as order `a\b`, whose reads and
+    /// writes all went to `a_b.toml`. Now it's reported, and an id that
+    /// isn't one file name is refused everywhere, touching nothing.
+    #[test]
+    fn an_id_that_isnt_one_file_name_is_refused_not_mapped_onto_another() {
+        let d = tempfile::tempdir().unwrap();
+        let os = Orders::new(d.path());
+        fs::create_dir_all(os.dir()).unwrap();
+        let real = os.dir().join("a_b.toml");
+        let odd = os.dir().join("a\\b.toml");
+        fs::write(&real, EXAMPLES[1].1).unwrap();
+        fs::write(&odd, EXAMPLES[0].1).unwrap();
+        let (ok, bad) = os.load();
+        assert_eq!(
+            ok.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ["a_b"]
+        );
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert_eq!(bad[0].0, "a\\b");
+        assert!(bad[0].1.contains("can't be an id"), "{bad:?}");
+        let base = os.get("a_b").unwrap();
+        let flipped = Order {
+            enabled: !base.enabled,
+            ..base.clone()
+        };
+        for id in ["a\\b", "a/b", ".a_b", ""] {
+            assert!(matches!(os.get(id), Err(Error::BadId(_))), "{id:?}");
+            assert!(matches!(os.path(id), Err(Error::BadId(_))), "{id:?}");
+            assert!(
+                os.save(id, Some(&base), &flipped, true, "t").is_err(),
+                "{id:?}"
+            );
+            assert!(os.save(id, None, &flipped, false, "t").is_err(), "{id:?}");
+            assert!(os.set_enabled(id, true, "t").is_err(), "{id:?}");
+            assert!(os.delete(id, "t").is_err(), "{id:?}");
+            assert!(os.request_run(id).is_err(), "{id:?}");
+            assert!(!os.take_request(id), "{id:?}");
+        }
+        assert_eq!(fs::read_to_string(&real).unwrap(), EXAMPLES[1].1);
+        assert_eq!(fs::read_to_string(&odd).unwrap(), EXAMPLES[0].1);
+        assert!(os.pending_requests().is_empty());
+        assert!(!os.dir().join("_.a_b.toml").exists());
+        // A request file no id can name isn't a pending request.
+        fs::write(os.dir().join(".run-now").join("a\\b"), b"").unwrap();
+        os.request_run("a_b").unwrap();
+        assert_eq!(os.pending_requests(), ["a_b"]);
+    }
+
     #[test]
     fn state_edits_are_serialized_and_a_broken_state_is_left_alone() {
         let home = tempfile::tempdir().unwrap();
@@ -1946,6 +2049,107 @@ paths = ["~/.cache/**"]
     }
 
     #[test]
+    fn overlapping_runs_finishing_out_of_order_keep_the_latest_start() {
+        // The CLI and reeved can both run an order: one starts at 11:00,
+        // another at 11:30, and the 11:00 one finishes last.
+        let mut o = order(JOURNAL);
+        o.budget.runs_per_day = 10;
+        o.budget.cooldown_hours = 1.0;
+        o.trigger.schedule = Some("hourly".into());
+        let at = |h: u32, m: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, 17, h, m, 0)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let (first, second) = (at(11, 0), at(11, 30));
+        let mut st = OrderState::default();
+        st.claim_at(first, first);
+        st.claim_at(second, second);
+        st.push_at(run_at(second, "done"), at(11, 45));
+        st.push_at(run_at(first, "failed"), at(11, 50));
+        assert_eq!(st.last_run, Some(second), "the latest start stands");
+        assert_eq!(st.runs.len(), 2, "both runs are in the history");
+        assert_eq!(
+            st.runs.iter().map(|r| r.ts).collect::<Vec<_>>(),
+            vec![first, second],
+            "the history stays in start order, newest last"
+        );
+        assert_eq!(st.runs.last().map(|r| r.ts), Some(second));
+        assert_eq!(st.runs_on(at(12, 5).with_timezone(&Local)), 2);
+        assert_eq!(st.today.as_ref().map(|d| d.runs), Some(2));
+        // The cooldown counts from 11:30, so 12:05 is still too soon,
+        // and an hourly schedule isn't due off the 11:00 start either.
+        let why = o.can_run(&st, at(12, 5)).unwrap_err();
+        assert!(why.contains("cooling"), "{why}");
+        assert!(!o.schedule_due(&st, at(12, 5)));
+        assert!(o.can_run(&st, at(12, 31)).is_ok());
+
+        // A late claim with an older `now` (reeved reads the clock before
+        // it takes the lock) doesn't move it back either.
+        st.claim_at(first, at(12, 0));
+        assert_eq!(st.last_run, Some(second));
+        // Nor does a skipped attempt, or a run finishing in the right order.
+        st.push_at(run_at(at(12, 5), "skipped"), at(12, 5));
+        assert_eq!(st.last_run, Some(second));
+        st.claim_at(at(12, 40), at(12, 40));
+        st.push_at(run_at(at(12, 40), "done"), at(12, 50));
+        assert_eq!(st.last_run, Some(at(12, 40)));
+        assert_eq!(st.runs.last().map(|r| r.ts), Some(at(12, 40)));
+    }
+
+    #[test]
+    fn a_start_stamped_while_the_clock_was_ahead_does_not_hold_the_order() {
+        // A run started while the clock was 5 hours ahead (a local-time
+        // RTC before NTP syncs, a resumed VM); then the clock is put right.
+        let mut o = order(JOURNAL);
+        o.budget.runs_per_day = 10;
+        o.budget.cooldown_hours = 1.0;
+        o.trigger.schedule = Some("hourly".into());
+        let ahead = Utc::now() + chrono::Duration::hours(5);
+        let mut st = OrderState::default();
+        st.claim(ahead);
+        st.push(run_at(ahead, "done"));
+        // The run reported itself after the clock was corrected, so it
+        // counts as starting no later than then.
+        let fixed = st.last_run.unwrap();
+        assert!(fixed <= Utc::now(), "last_run {fixed} is in the future");
+
+        // A state written by a Reeve that kept the future stamp: the next
+        // claim (`reeve orders run` doesn't ask can_run) puts it right.
+        st.last_run = Some(ahead);
+        let now = Utc::now();
+        st.claim(now);
+        let l = st.last_run.unwrap();
+        assert!(l >= now && l <= Utc::now(), "last_run {l} isn't the claim");
+        st.push(run_at(now, "done"));
+        let l = st.last_run.unwrap();
+        assert!(l >= now && l <= Utc::now(), "last_run {l} isn't the run");
+        // The cooldown and the schedule count from the real start.
+        let later = now + chrono::Duration::minutes(61);
+        assert!(o.can_run(&st, later).is_ok());
+        assert!(o.schedule_due(&st, later + chrono::Duration::hours(1)));
+        // And the history's newest entry is the run that just happened,
+        // not the one stamped in the future.
+        assert_eq!(st.runs.last().map(|r| r.ts), Some(now));
+        assert_eq!(st.runs.len(), 2);
+    }
+
+    #[test]
+    fn a_claim_from_a_moment_ago_does_not_drop_a_newer_one() {
+        // reeved reads the clock, then waits for the state's lock while
+        // `reeve orders run` claims: its claim is a moment older than the
+        // one on file, and is no reason to think the clock was ahead.
+        let now = Utc::now();
+        let mut st = OrderState::default();
+        st.claim(now);
+        let newer = st.last_run.unwrap();
+        st.claim(now - chrono::Duration::milliseconds(500));
+        assert_eq!(st.last_run, Some(newer));
+        assert_eq!(st.today.as_ref().map(|d| d.runs), Some(2));
+    }
+
+    #[test]
     fn a_state_from_before_the_counter_still_counts_its_history() {
         // Written by an older Reeve: runs in the history, no counter.
         let now = Utc::now();
@@ -2002,9 +2206,9 @@ paths = ["~/.cache/**"]
         let d = tempfile::tempdir().unwrap();
         let os = Orders::new(d.path());
         os.seed_examples().unwrap();
-        let before = fs::read_to_string(os.path("keep-journal-small")).unwrap();
+        let before = fs::read_to_string(os.path("keep-journal-small").unwrap()).unwrap();
         os.set_enabled("keep-journal-small", true, "t").unwrap();
-        let text = fs::read_to_string(os.path("keep-journal-small")).unwrap();
+        let text = fs::read_to_string(os.path("keep-journal-small").unwrap()).unwrap();
         assert_eq!(text, before.replace("enabled = false", "enabled = true"));
         assert!(os.get("keep-journal-small").unwrap().enabled);
         assert_eq!(os.seed_examples().unwrap(), 0, "never overwrites");
@@ -2074,11 +2278,11 @@ paths = ["~/.cache/**"]   # only here
         let d = tempfile::tempdir().unwrap();
         let os = Orders::new(d.path());
         fs::create_dir_all(os.dir()).unwrap();
-        fs::write(os.path("tidy"), &meanwhile).unwrap();
+        fs::write(os.path("tidy").unwrap(), &meanwhile).unwrap();
         let saved = os.save("tidy", Some(&base), &new, false, "t").unwrap();
         assert_eq!(saved, Saved::Clash(vec!["schedule"]));
         assert_eq!(
-            fs::read_to_string(os.path("tidy")).unwrap(),
+            fs::read_to_string(os.path("tidy").unwrap()).unwrap(),
             meanwhile,
             "untouched"
         );
@@ -2096,21 +2300,21 @@ paths = ["~/.cache/**"]   # only here
         let d = tempfile::tempdir().unwrap();
         let os = Orders::new(d.path());
         os.seed_examples().unwrap();
-        let before = fs::read_to_string(os.path("tidy-user-cache")).unwrap();
+        let before = fs::read_to_string(os.path("tidy-user-cache").unwrap()).unwrap();
         let o = parse("tidy-user-cache", EXAMPLES[2].1).unwrap();
         assert!(os.save("tidy-user-cache", None, &o, true, "t").is_err());
         assert_eq!(
-            fs::read_to_string(os.path("tidy-user-cache")).unwrap(),
+            fs::read_to_string(os.path("tidy-user-cache").unwrap()).unwrap(),
             before
         );
         // Deleted while the form was open: asks before writing it back.
-        fs::remove_file(os.path("tidy-user-cache")).unwrap();
+        fs::remove_file(os.path("tidy-user-cache").unwrap()).unwrap();
         assert_eq!(
             os.save("tidy-user-cache", Some(&o), &o, false, "t")
                 .unwrap(),
             Saved::Gone
         );
-        assert!(!os.path("tidy-user-cache").exists());
+        assert!(!os.path("tidy-user-cache").unwrap().exists());
     }
 
     #[test]
@@ -2119,19 +2323,19 @@ paths = ["~/.cache/**"]   # only here
         let os = Orders::new(d.path());
         os.seed_examples().unwrap();
         let id = "keep-journal-small";
-        let original = fs::read_to_string(os.path(id)).unwrap();
+        let original = fs::read_to_string(os.path(id).unwrap()).unwrap();
         let book = ReceiptBook::new(d.path());
         let store = UndoStore::new(d.path());
 
         let r = os.set_enabled(id, true, "t").unwrap();
         assert_eq!(r.tool, "order_toggle");
         book.undo(&store, r.seq, "t").unwrap();
-        assert_eq!(fs::read_to_string(os.path(id)).unwrap(), original);
+        assert_eq!(fs::read_to_string(os.path(id).unwrap()).unwrap(), original);
 
         let r = os.delete(id, "t").unwrap();
-        assert!(!os.path(id).exists());
+        assert!(!os.path(id).unwrap().exists());
         book.undo(&store, r.seq, "t").unwrap();
-        assert_eq!(fs::read_to_string(os.path(id)).unwrap(), original);
+        assert_eq!(fs::read_to_string(os.path(id).unwrap()).unwrap(), original);
 
         let mut new = parse(id, EXAMPLES[1].1).unwrap();
         new.name = "Mine".into();
@@ -2140,7 +2344,7 @@ paths = ["~/.cache/**"]   # only here
             panic!("not written");
         };
         book.undo(&store, r.seq, "t").unwrap();
-        assert!(!os.path("mine").exists());
+        assert!(!os.path("mine").unwrap().exists());
     }
 
     #[test]

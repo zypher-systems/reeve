@@ -58,7 +58,7 @@ jobs:
           CI_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CI_REF: ${{ github.ref }}
           CI_WORKFLOW: ${{ github.workflow }}
-          CI_LONG_JOBS: clippy,test,gui
+          CI_LONG_JOBS: clippy,test,gui-clippy,gui
           CI_TOKEN: ${{ github.token }}
 
   # Quick checks that build nothing: always run.
@@ -77,10 +77,35 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: fmt
         run: cargo fmt --all -- --check
-      - name: installer syntax
-        run: sh -n install.sh && sh -n packaging/dist.sh && sh -n packaging/dist-gui.sh
-      - name: decision script
-        run: python3 -m py_compile tools/ci/decide.py
+      - name: shell syntax
+        run: |
+          set -eu
+          for f in install.sh packaging/dist.sh packaging/dist-gui.sh crates/reeve-gui/ui-tests/*.sh; do
+            sh -n "$f"
+          done
+      - name: python syntax
+        run: python3 -m py_compile tools/ci/decide.py crates/reeve-gui/ui-tests/mkpage.py
+
+  # The window page's JavaScript, with Node alone (the runner image's Node
+  # 22): no npm packages, so nothing is fetched. Every script parses, and the
+  # pure helpers pass their tests (ui-tests/helpers.test.js). Builds nothing:
+  # always runs.
+  js:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: syntax
+        run: |
+          set -eu
+          node --version
+          for f in crates/reeve-gui/ui/*.js crates/reeve-gui/ui-tests/*.js; do
+            node --check "$f"
+          done
+      - name: helpers
+        run: node --test crates/reeve-gui/ui-tests/helpers.test.js
 
   # Everything but the GUI, which needs the webkit2gtk libraries (see `gui`).
   clippy:
@@ -136,9 +161,10 @@ jobs:
         run: as-ci cargo run -p reeve-cli -- --version
 
   # The window (Tauri) links webkit2gtk, so it builds where those libraries
-  # are, in a job of its own. Its clippy and tests share one job because both
-  # compile webkit's bindings, the slow part, and the second reuses the first.
-  gui:
+  # are, in jobs of their own. Clippy runs beside the tests rather than
+  # before them: measured from a clean target, clippy's check build saves
+  # the test build nothing (30 s either way), so in one job it only added.
+  gui-clippy:
     needs: decide
     if: needs.decide.outputs.skip != 'true'
     runs-on: ubuntu-24.04
@@ -156,8 +182,68 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: clippy
         run: cargo clippy -p reeve-gui --all-targets -- -D warnings
+
+  # The window's tests, then the page in real WebKitGTK under Xvfb: the page
+  # tests (ui-tests/run.sh) and a smoke run of the real reeve-gui opening
+  # every area (ui-tests/smoke.sh). Those two need the binaries the tests
+  # just built, so they follow in the same job rather than wait for an
+  # upload of a 330 MB debug build.
+  gui:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: webkit2gtk, Xvfb and Rust
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev xvfb > /dev/null
+          curl -fsSL --proto '=https' --tlsv1.2 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Builds examples/wkharness too, as cargo test builds every example.
       - name: test
         run: cargo test -p reeve-gui
+      - name: build the window
+        run: cargo build -p reeve-gui --bin reeve-gui --examples
+      - name: page tests
+        run: crates/reeve-gui/ui-tests/run.sh target/debug/examples/wkharness
+      - name: smoke run
+        run: crates/reeve-gui/ui-tests/smoke.sh target/debug/reeve-gui
+
+  # Security fix runs (codevault's Security): a fix's checks run with no
+  # network, so the toolchain comes in the image, pinned by digest, and the
+  # crates from Cargo.lock, fetched before the run. Ordinary pushes and pull
+  # requests skip it; `test` covers them. A fix job can't `needs:` another.
+  fix-test:
+    if: github.event_name == 'security_fix'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      # runner-images 0.5.0, ubuntu-24.04-rust: Rust 1.88.0 with rustfmt and clippy.
+      image: codevault.sh/zypher-systems/runner-images@sha256:cb5ba7c4fb163d85fd907e50737228b2dcc3946892b956c859ce2d314676df6d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As in `test`: an ordinary account with sudo. The workspace goes back
+      # to the runner's user at the end, so the runner can clean it up.
+      - name: Account
+        run: |
+          set -eu
+          stat -c %u:%g "$GITHUB_WORKSPACE" > /tmp/workspace-owner
+          useradd --create-home --shell /bin/bash ci
+          echo 'ci ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ci
+          chmod 0440 /etc/sudoers.d/ci
+          chown -R ci: "$GITHUB_WORKSPACE"
+      - name: test
+        run: runuser -u ci -- env HOME=/home/ci cargo test --workspace --exclude reeve-gui
+      - name: Give the workspace back
+        if: always()
+        run: chown -R "$(cat /tmp/workspace-owner)" "$GITHUB_WORKSPACE"
 
   skipped:
     needs: decide

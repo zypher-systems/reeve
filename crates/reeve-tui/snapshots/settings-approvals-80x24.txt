@@ -1,0 +1,24 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h    grok-4.7   tiered   reeved ●   hh:mm
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ╭ settings ──────────────────────────────────────────────────────────────╮
+   │                                                                        │
+   │  Connections  Approvals  Spend Privacy Observer Appearance Updates     │
+   │                                                                        │
+   │   ▸ Undoable changes run without aski…  ○ off                          │
+   │       File writes, edits and moves Reeve keeps a copy of. System cha…  │
+ ▝▀│     Remember sudo's password for        5 min                          │▀▘
+ ▗▄│     Snapshots around root changes       ● on                           │▄▖
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │   Kept in ~/.reeve/settings.toml, over config.toml (which Reeve neve…  │
+   │                                                                        │
+   │                                                                        │
+ ▝▀│   tab  section   ↑↓  setting   ⏎  change   d  remove   esc  close      │▀▘
+ ▗▄╰────────────────────────────────────────────────────────────────────────╯▄▖
+   › ask Reeve anything · / commands
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

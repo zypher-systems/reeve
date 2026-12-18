@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
@@ -31,7 +31,12 @@ use crate::view::Speaker;
 
 /// What the UI asks of the worker.
 pub enum Work {
-    Send(String),
+    /// A message for the model, as turn number `turn` (counted by the
+    /// controller from 1): a Stop names the turn it means.
+    Send {
+        turn: u64,
+        text: String,
+    },
     /// Rebuild the agent from this config (new key, connection, or model).
     Connect(Box<Config>),
     NewSession,
@@ -76,6 +81,8 @@ pub enum UiMsg {
         result: Result<String, String>,
     },
     SessionReset(String),
+    /// `/new` couldn't drop the session: the chat and the session stay.
+    ResetFailed(String),
     /// Health and what changed, gathered.
     SystemReport(u32, Box<reeve_observer::report::Report>),
     /// The agent needs a yes or no.
@@ -89,6 +96,59 @@ pub enum UiMsg {
         seq: u64,
         result: Result<Box<Receipt>, String>,
     },
+}
+
+/// Stopping a turn, by its number. A Stop meant for a turn that already
+/// ended (its end still on the way to the screen) stops nothing else: the
+/// next turn has a number of its own. A Stop for a turn still queued
+/// stops it as soon as it starts.
+#[derive(Default)]
+pub struct Cancel {
+    /// The highest turn a Stop was asked for (0: none).
+    want: AtomicU64,
+    wake: Notify,
+}
+
+impl Cancel {
+    /// Stop turn `turn` (0 is no turn, and stops nothing).
+    pub fn stop(&self, turn: u64) {
+        if turn == 0 {
+            return;
+        }
+        self.want.fetch_max(turn, Ordering::SeqCst);
+        self.wake.notify_waiters();
+    }
+
+    /// Whether a Stop was asked for this very turn.
+    pub fn is_stopped(&self, turn: u64) -> bool {
+        turn != 0 && self.want.load(Ordering::SeqCst) == turn
+    }
+
+    /// Resolves once turn `turn` is asked to stop; never for another turn.
+    pub async fn stopped(&self, turn: u64) {
+        loop {
+            let woken = self.wake.notified();
+            tokio::pin!(woken);
+            // Registered before the check, so a Stop between the two
+            // still wakes this.
+            woken.as_mut().enable();
+            if self.is_stopped(turn) {
+                return;
+            }
+            woken.await;
+        }
+    }
+
+    /// Run `work` as turn `turn`: `None` if it was stopped first.
+    pub async fn run<F: std::future::Future>(&self, turn: u64, work: F) -> Option<F::Output> {
+        if self.is_stopped(turn) {
+            return None;
+        }
+        tokio::select! {
+            out = work => Some(out),
+            () = self.stopped(turn) => None,
+        }
+    }
 }
 
 /// Asks the person through the TUI. With the TUI gone, the answer is no.
@@ -134,7 +194,7 @@ pub(crate) fn spawn_unit_watch(tx: Sender<UiMsg>) {
 
 /// Work for the agent task, which handles one thing at a time.
 pub(crate) enum AgentWork {
-    Send(String),
+    Send { turn: u64, text: String },
     Connect(Box<Config>),
     NewSession,
     Reflect,
@@ -145,7 +205,7 @@ pub(crate) fn spawn_worker(
     profile: String,
     tx: Sender<UiMsg>,
     mut work: UnboundedReceiver<Work>,
-    cancel: Arc<Notify>,
+    cancel: Arc<Cancel>,
     approver: Arc<dyn Approver>,
     passwords: Arc<dyn PasswordSource>,
 ) {
@@ -167,7 +227,7 @@ pub(crate) fn spawn_worker(
                     let _ = tx.send(UiMsg::Notice(
                         Speaker::Error,
                         format!(
-                            "connection {name:?} is kind = \"local\" but its URL points at {host}: nothing sent there is masked, and it's counted as free. Fix [connections.{name}] in config.toml."
+                            "connection {name:?} is kind = \"local\" but its URL points at {host}: nothing sent there is masked, and it's counted as free. Fix its address in /settings (Settings in the window) or [connections.{name}] in config.toml."
                         ),
                     ));
                 }
@@ -201,8 +261,8 @@ pub(crate) fn spawn_worker(
             ));
             while let Some(w) = work.recv().await {
                 match w {
-                    Work::Send(t) => {
-                        let _ = agent_tx.send(AgentWork::Send(t));
+                    Work::Send { turn, text } => {
+                        let _ = agent_tx.send(AgentWork::Send { turn, text });
                     }
                     Work::NewSession => {
                         let _ = agent_tx.send(AgentWork::NewSession);
@@ -306,7 +366,7 @@ pub(crate) async fn agent_loop(
     profile: String,
     tx: Sender<UiMsg>,
     mut work: UnboundedReceiver<AgentWork>,
-    cancel: Arc<Notify>,
+    cancel: Arc<Cancel>,
     approver: Arc<dyn Approver>,
     askpass: Option<Askpass>,
 ) {
@@ -319,15 +379,20 @@ pub(crate) async fn agent_loop(
     };
     while let Some(w) = work.recv().await {
         match w {
-            AgentWork::Send(text) => {
+            AgentWork::Send { turn, text } => {
                 let Some(a) = agent.as_mut() else {
                     emit(AgentEvent::TurnStarted);
                     emit(AgentEvent::Error("not connected: open /providers".into()));
                     continue;
                 };
-                tokio::select! {
-                    () = a.turn(text, &emit) => {}
-                    () = cancel.notified() => emit(AgentEvent::Error("stopped".into())),
+                if cancel.is_stopped(turn) {
+                    // Stopped while it waited behind other work.
+                    emit(AgentEvent::TurnStarted);
+                    emit(AgentEvent::Error("stopped".into()));
+                    continue;
+                }
+                if cancel.run(turn, a.turn(text, &emit)).await.is_none() {
+                    emit(AgentEvent::Error("stopped".into()));
                 }
                 let _ = tx.send(UiMsg::Totals(ledger::totals(&home, crate::view::now())));
             }
@@ -349,7 +414,11 @@ pub(crate) async fn agent_loop(
                         Ok(()) => {
                             let _ = tx.send(UiMsg::SessionReset(a.session_id().to_string()));
                         }
-                        Err(e) => emit(AgentEvent::Error(e.to_string())),
+                        // Not a turn's error: a message queued behind this
+                        // reset is still coming, so the busy state stays.
+                        Err(e) => {
+                            let _ = tx.send(UiMsg::ResetFailed(e.to_string()));
+                        }
                     }
                 }
                 // Not connected: there's no transcript to drop, but the
@@ -516,6 +585,7 @@ pub(crate) async fn survey(tools: ToolCtx, home: PathBuf, tx: Sender<UiMsg>, fir
             status: reeve_core::receipts::Status::Ok,
             summary: sealed.outcome.summary.clone(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(sealed)),
         }));
     }

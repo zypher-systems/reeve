@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.16.2
+Version:        0.18.3
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,11 +137,49 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
-* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.2-1
-- 0.16.1's security fix (S-1), with its packages: 0.16.1 was published without them.
+* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.3-1
+- A secret Reeve has masked that is over 256 bytes stays masked when a read shows only its start, its end, or both with a cut between.
+- A .pgpass password that starts with a space or a tab is masked.
 
-* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.1-1
-- Critical security fix (S-1): secrets Reeve has masked stay masked wherever they turn up again; values are masked whole; .netrc, .pgpass and Wi-Fi credentials are masked.
+* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.2-1
+- The security fix released as 0.16.1 and 0.16.2 (S-1): secrets Reeve has masked stay masked wherever they turn up again; values are masked whole; .netrc, .pgpass and Wi-Fi credentials are masked.
+
+* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.1-1
+- CI: an offline test job for codevault Security fix runs; nothing in Reeve changes.
+
+* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.0-1
+- Settings everywhere: every config.toml setting is editable in /settings and the window's Settings, layered in settings.toml; raising a cap asks; no YOLO default.
+- Appearance: one theme list in both front ends, with new Light and High contrast themes and custom themes; animation and mouse capture toggles.
+- Activity and Findings remember their filters in both front ends; the window remembers its size, position and pane widths.
+
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.17.0-1
+- Parity: the window shows the terminal's safety facts, charts, battery, ledger detail and approval keys; the terminal draws Markdown tables, takes the mouse everywhere and copies a receipt's target.
+- A pager shows any diff or step output in full in both front ends; control characters are shown, not sent.
+- Help in both front ends comes from one table, scrolls, and is complete.
+- CI checks both front ends on every push: TUI snapshots, page JS, WebKit page tests and a window smoke run.
+
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.4-1
+- Window: edge and corner resizing that matches the window system's band; the message box keeps its text until a send is accepted; no click handler left per approval card; exact chart middle labels; the setup panel keeps other system lines.
+- reeved's ExecStart and the desktop Exec lines quote the program path; a packaged unit is still enabled; install.sh falls back to the terminal for a folder the menu can't start.
+
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.3-1
+- Terminal: a paste lands in the field being typed; a tile question waits out a busy turn or a missing model.
+- Spend CSV quotes text cells and defuses formulas.
+- REEVE_HOME is quoted in reeved's unit and the tray drop-in; quick reeved restarts no longer stop the tray icon; install.sh quotes --prefix.
+- Notifications, skill notes and the order prompt use wording that fits both front ends; the why-slow skill names real tools.
+
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.2-1
+- Search opens the exact receipt, finding, order or note picked (on its own memory layer), and the window never sends a half-typed query.
+- Activity never offers Undo or chat context for a receipt it doesn't show, and an undo is never left selected for a second undo.
+- A question sent during New session stays in the new chat; a late Stop no longer stops the next turn.
+- A failed snapper snapshot is recorded on the receipt and shown in both front ends.
+
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.1-1
+- Standing orders: overlapping runs keep the latest start; a draft order survives navigation and interruptions in both front ends; the window's form takes examples and recalculated limits; pasted limits stick in the terminal.
+- Editing orders, skills and notes never overwrites a change made meanwhile, in the window or through $EDITOR; saves are atomic and receipt what they replaced.
+- Ids that aren't one file name are refused instead of rewritten.
+- rpm-ostree, transactional-update, Nix, zypper, apk, xbps and emerge ask every time before changing the system.
+- install.sh --uninstall matches the install folder as plain text.
 
 * Fri Dec 04 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.0-1
 - The terminal and the window can do the same things: reeved, the drafter and privacy in the window's Settings; deny with a reason, and Findings and Activity filters, in the terminal; the update badge, typed commands and every model in the window's pickers.

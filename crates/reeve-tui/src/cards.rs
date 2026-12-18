@@ -11,6 +11,8 @@ use reeve_core::diff::{DiffKind, FileDiff};
 use reeve_core::policy::Tier;
 use reeve_core::receipts::Status;
 
+use reeve_app::safety::{CHECKS, Detail, VERIFIED_CHANGE};
+
 use crate::draw::{pad, truncate};
 use crate::theme::Theme;
 use crate::view::{Pending, ToolView, View};
@@ -24,10 +26,7 @@ const CARD_DIFF_ROWS: usize = 10;
 fn badge(tier: Tier, t: &Theme) -> Span<'static> {
     Span::styled(
         format!(" {} ", tier.label()),
-        Style::default()
-            .fg(t.bg)
-            .bg(t.tier(tier))
-            .add_modifier(Modifier::BOLD),
+        t.fill(t.tier(tier)).add_modifier(Modifier::BOLD),
     )
 }
 
@@ -46,7 +45,14 @@ fn status_icon(status: Option<Status>, frame: u64, t: &Theme) -> Span<'static> {
 
 /// A tool call in the conversation: icon, tier, what, receipt; then what
 /// happened, and the diff for file changes.
-pub fn tool_lines(tv: &ToolView, width: usize, frame: u64, t: &Theme) -> Vec<Line<'static>> {
+/// `back`: see [`reeve_app::pager::steps_back`].
+pub fn tool_lines(
+    tv: &ToolView,
+    back: Option<usize>,
+    width: usize,
+    frame: u64,
+    t: &Theme,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let receipt = match (tv.seq, tv.undoable) {
         (Some(n), true) => format!(" #{n} ↶"),
@@ -99,13 +105,32 @@ pub fn tool_lines(tv: &ToolView, width: usize, frame: u64, t: &Theme) -> Vec<Lin
         ]));
     }
     if let Some(d) = &tv.diff {
-        out.extend(diff_lines(d, width, CHAT_DIFF_ROWS, t));
+        let see = see_from_chat(back.unwrap_or(0));
+        out.extend(diff_lines(d, width, CHAT_DIFF_ROWS, Some(&see), t));
     }
     out
 }
 
+/// How a cut diff in the chat is read whole: ⌃O opens the newest step
+/// with more to show, and each `[` there the one before.
+pub fn see_from_chat(back: usize) -> String {
+    match back {
+        0 => "ctrl+o to see all".into(),
+        1 => "ctrl+o then [ to see all".into(),
+        n => format!("ctrl+o then [ ×{n} to see all"),
+    }
+}
+
 /// Numbered, tinted diff rows.
-pub fn diff_lines(d: &FileDiff, width: usize, max: usize, t: &Theme) -> Vec<Line<'static>> {
+/// More rows than `max`: a line says how many are shown and `see` how to
+/// see the rest (`None`: the caller says so itself).
+pub fn diff_lines(
+    d: &FileDiff,
+    width: usize,
+    max: usize,
+    see: Option<&str>,
+    t: &Theme,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let text_w = width.saturating_sub(10);
     for l in d.lines.iter().take(max) {
@@ -138,18 +163,27 @@ pub fn diff_lines(d: &FileDiff, width: usize, max: usize, t: &Theme) -> Vec<Line
             ),
         ]));
     }
-    let hidden = d.lines.len().saturating_sub(max) + usize::from(d.truncated);
-    if hidden > 0 {
-        out.push(Line::from(Span::styled(
-            format!("       … more changes (+{} −{} in all)", d.added, d.removed),
-            t.ghost(),
-        )));
+    let total = reeve_app::pager::diff_total(d);
+    let shown = d.lines.len().min(max);
+    if let (true, Some(see)) = (total > shown, see) {
+        out.push(Line::from(vec![
+            Span::styled(
+                format!("       … {} · ", reeve_app::pager::rows_shown(shown, total)),
+                t.ghost(),
+            ),
+            Span::styled(see.to_string(), t.muted()),
+        ]));
     }
     out
 }
 
 /// The card's rows (so its height is known before drawing).
 pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'static>> {
+    card_lines_with(p, width, CARD_DIFF_ROWS, t)
+}
+
+/// The card's rows with at most `diff_rows` of its diff, counted as such.
+fn card_lines_with(p: &Pending, width: usize, diff_rows: usize, t: &Theme) -> Vec<Line<'static>> {
     let r = &p.req;
     let mut out = Vec::new();
     let code = Style::default().fg(t.code).bg(t.code_bg);
@@ -168,17 +202,18 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
     }
     // A standing order in plain words: what the owner is agreeing to. Code
     // (an AUR package's PKGBUILD) is drawn as code: cut, never reflowed.
-    for d in &r.details {
-        if let Some(src) = d.strip_prefix(reeve_core::pacman::CODE) {
-            out.push(Line::from(vec![
-                Span::styled("  │ ", t.ghost()),
-                Span::styled(
-                    truncate(&src.replace('\t', "    "), width.saturating_sub(4)),
-                    code,
-                ),
-            ]));
-            continue;
-        }
+    let safety = reeve_app::safety::Card::of(r);
+    for d in &safety.details {
+        let d = match d {
+            Detail::Code(src) => {
+                out.push(Line::from(vec![
+                    Span::styled("  │ ", t.ghost()),
+                    Span::styled(truncate(src, width.saturating_sub(4)), code),
+                ]));
+                continue;
+            }
+            Detail::Words(w) => w,
+        };
         for (i, row) in crate::draw::plain_wrap(d, width.saturating_sub(4))
             .into_iter()
             .enumerate()
@@ -188,6 +223,16 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
                 Span::styled(row, t.text()),
             ]));
         }
+    }
+    // An order's card shows it in words; its diff is one key away.
+    if let (Some(d), false) = (&r.preview, r.details.is_empty()) {
+        out.push(Line::from(vec![
+            Span::styled(
+                format!("  · change +{} −{}  ", d.added, d.removed),
+                t.ghost(),
+            ),
+            Span::styled("v to see the diff", t.muted()),
+        ]));
     }
     if let Some(why) = &r.why {
         out.push(Line::from(vec![
@@ -212,16 +257,27 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
         out.push(Line::from(spans));
     }
     if let (Some(d), true) = (&r.preview, r.details.is_empty()) {
-        out.push(Line::from(Span::styled(
+        // How much shows, on the line that stays when the card is cut.
+        let total = reeve_app::pager::diff_total(d);
+        let shown = d.lines.len().min(diff_rows);
+        let mut head = vec![Span::styled(
             format!("change  +{} −{}", d.added, d.removed),
             t.ghost(),
-        )));
-        out.extend(diff_lines(d, width, CARD_DIFF_ROWS, t));
+        )];
+        if total > shown {
+            head.push(Span::styled(
+                format!("  · {} · ", reeve_app::pager::rows_shown(shown, total)),
+                t.ghost(),
+            ));
+            head.push(Span::styled("v to see all", t.muted()));
+        }
+        out.push(Line::from(head));
+        out.extend(diff_lines(d, width, diff_rows, None, t));
     }
-    if let Some(txn) = &r.txn {
+    if let Some(txn) = &safety.verified {
         out.push(Line::from(vec![
             Span::styled("✓ ", Style::default().fg(t.teal)),
-            Span::styled("verified change  ", t.ghost()),
+            Span::styled(format!("{VERIFIED_CHANGE}  "), t.ghost()),
             Span::styled(
                 truncate(&txn.goal, width.saturating_sub(19)),
                 Style::default().fg(t.fg),
@@ -229,41 +285,27 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
         ]));
         for (i, c) in txn.checks.iter().enumerate() {
             out.push(Line::from(vec![
-                Span::styled(if i == 0 { "  checks " } else { "         " }, t.ghost()),
+                Span::styled(
+                    if i == 0 {
+                        format!("  {CHECKS} ")
+                    } else {
+                        " ".repeat(CHECKS.len() + 3)
+                    },
+                    t.ghost(),
+                ),
                 Span::styled(truncate(c, width.saturating_sub(9)), t.muted()),
             ]));
         }
     }
-    out.push(Line::from(if r.txn.is_some() && r.undoable {
-        vec![
-            Span::styled("↶ ", Style::default().fg(t.teal)),
-            Span::styled("rolled back automatically if a check fails", t.ghost()),
-        ]
-    } else if r.txn.is_some() {
-        vec![
-            Span::styled("! ", Style::default().fg(t.warn)),
-            Span::styled(
-                "this step can't be rolled back if a check fails; the rest can",
-                t.ghost(),
-            ),
-        ]
-    } else if r.undoable {
-        vec![
-            Span::styled("↶ ", Style::default().fg(t.teal)),
-            Span::styled(
-                "a copy is kept: you can undo this from its receipt",
-                t.ghost(),
-            ),
-        ]
-    } else {
-        vec![
-            Span::styled("! ", Style::default().fg(t.warn)),
-            Span::styled(
-                "Reeve can't undo this; the receipt records what ran",
-                t.ghost(),
-            ),
-        ]
-    }));
+    let rb = safety.rollback;
+    out.push(Line::from(vec![
+        if rb.safe() {
+            Span::styled("↶ ", Style::default().fg(t.teal))
+        } else {
+            Span::styled("! ", Style::default().fg(t.warn))
+        },
+        Span::styled(rb.text(), t.ghost()),
+    ]));
     out.push(Line::raw(""));
     let key = |k: &str| crate::board::key(k, t);
     let label = |l: &str| Span::styled(format!(" {l}   "), t.muted());
@@ -299,22 +341,12 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
             Span::styled("   esc deny · tab say why not", t.ghost()),
         ]));
     } else {
-        let mut spans = vec![key("⏎"), label("approve")];
-        if r.txn.is_some() {
-            spans.push(key("a"));
-            spans.push(label("yes to the rest of this change"));
-        } else if r.can_allow_turn {
-            spans.push(key("a"));
-            spans.push(label("yes to the rest of this request"));
+        // The shared key table: the controller answers from it too.
+        let mut spans = Vec::new();
+        for k in reeve_app::approval::keys(r) {
+            spans.push(key(&reeve_app::approval::key_name(k.keys[0])));
+            spans.push(label(k.label));
         }
-        if r.can_allow_session {
-            spans.push(key("s"));
-            spans.push(label("this session"));
-        }
-        spans.push(key("n"));
-        spans.push(label("deny"));
-        spans.push(key("tab"));
-        spans.push(label("say why not"));
         // What `s` would allow, just above the keys.
         if let (true, Some(scope)) = (r.can_allow_session, &r.session_scope) {
             let blank = out.pop();
@@ -383,9 +415,17 @@ pub fn draw_approval(f: &mut Frame, area: Rect, v: &View, p: &Pending, t: &Theme
         height: inner.height.saturating_sub(1),
         ..inner
     };
-    let lines = card_lines(p, body.width as usize, t);
-    // Keep the keys visible if the card is taller than the room.
-    let skip = lines.len().saturating_sub(body.height as usize);
+    let room = body.height as usize;
+    let mut lines = card_lines(p, body.width as usize, t);
+    // Too tall: give up diff rows first, so the card's count of them is
+    // the number on screen.
+    if let (true, Some(d), true) = (lines.len() > room, &p.req.preview, p.req.details.is_empty()) {
+        let over = lines.len() - room;
+        let fit = d.lines.len().min(CARD_DIFF_ROWS).saturating_sub(over);
+        lines = card_lines_with(p, body.width as usize, fit, t);
+    }
+    // Keep the keys visible if the card is still taller than the room.
+    let skip = lines.len().saturating_sub(room);
     let lines: Vec<Line> = if skip > 0 {
         let keys = lines.len() - 1;
         lines[..keys.saturating_sub(skip)]
@@ -491,7 +531,7 @@ fn wrap_hard(s: &str, width: usize) -> Vec<String> {
         }
         if out.len() >= 6 {
             out.truncate(6);
-            out.push("…".into());
+            out.push("… v to see all".into());
             break;
         }
     }
@@ -538,6 +578,50 @@ mod tests {
             command: None,
             paths: vec!["/home/u/.bashrc".into()],
             details: Vec::new(),
+        }
+    }
+
+    /// However short the card is cut, its count is the rows it shows.
+    #[test]
+    fn a_cut_cards_count_is_what_it_shows() {
+        let home = tempfile::tempdir().unwrap();
+        let new: String = (0..2000).map(|i| format!("row {i}\n")).collect();
+        let mut r = req(Tier::T1);
+        r.preview = Some(reeve_core::diff::diff_kept(
+            "",
+            &new,
+            400,
+            Some(&home.path().join("s")),
+        ));
+        let p = Pending {
+            req: r,
+            typed: String::new(),
+            reason: None,
+            id: 1,
+        };
+        for h in [8u16, 10, 12, 14, 16, 18, 22] {
+            let mut term = Terminal::new(TestBackend::new(80, h)).unwrap();
+            let v = View::new(HostInfo::default());
+            term.draw(|f| draw_approval(f, f.area(), &v, &p, &Theme::brass()))
+                .unwrap();
+            let buf = term.backend().buffer().clone();
+            let s: String = (0..h)
+                .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+                .collect();
+            let drawn = s.lines().filter(|l| l.contains(" + row ")).count();
+            // Too short for even the change line: no rows either.
+            let said: usize = match s.split_once(" of 2,000 rows") {
+                Some((a, _)) => a
+                    .rsplit("· ")
+                    .next()
+                    .and_then(|n| n.trim().parse().ok())
+                    .expect("a number"),
+                None => 0,
+            };
+            assert_eq!(said, drawn, "height {h}:\n{s}");
+            if h >= 14 {
+                assert!(drawn > 0, "height {h}:\n{s}");
+            }
         }
     }
 
@@ -602,6 +686,45 @@ mod tests {
             "the plain words stand in for the file's diff"
         );
         assert!(!s.contains("yes to the rest"));
+    }
+
+    /// The key line is the shared table's (`reeve_app::approval`), the
+    /// one the window's focused card answers from.
+    #[test]
+    fn the_key_line_is_the_shared_tables() {
+        for tier in [Tier::T1, Tier::T3] {
+            let mut v = View::new(HostInfo::default());
+            v.chat = true;
+            v.push(Speaker::User, "tidy my shell");
+            let r = req(tier);
+            let table = reeve_app::approval::keys(&r);
+            v.approval = Some(Pending {
+                req: r,
+                typed: String::new(),
+                reason: None,
+                id: 0,
+            });
+            let s = render(&v);
+            let line = s
+                .lines()
+                .find(|l| l.contains("say why not"))
+                .unwrap_or_else(|| panic!("{tier:?}: no key line\n{s}"));
+            if tier == Tier::T3 {
+                assert!(!line.contains("approve"), "{line}");
+                assert!(line.contains("esc deny"), "{line}");
+                continue;
+            }
+            // Keys are drawn as caps (` ⏎ `): compare the words.
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut at = 0;
+            for k in &table {
+                let words = format!("{} {}", reeve_app::approval::key_name(k.keys[0]), k.label);
+                let found = line[at..]
+                    .find(&words)
+                    .unwrap_or_else(|| panic!("{words:?} not in order in {line}"));
+                at += found + words.len();
+            }
+        }
     }
 
     #[test]
@@ -739,6 +862,7 @@ mod tests {
             status: Status::Ok,
             summary: "exit 0 · 5 units failed".into(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(receipt)),
         });
         let s = render(&v);

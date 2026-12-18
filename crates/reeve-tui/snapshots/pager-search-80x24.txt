@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+ ╭ see all · nothing here answers the card ───────────────────────────────────╮
+ │ rewrite ~/notes/big.txt · 2,000 rows             rows 1,229–1,246 of 2,000 │
+ │   1229 + line 1228 of the new file                                         │
+ │   1230 + line 1229 of the new file                                         │
+ │   1231 + line 1230 of the new file                                         │
+ │   1232 + line 1231 of the new file                                         │
+ │   1233 + line 1232 of the new file                                         │
+ │   1234 + line 1233 of the new file                                         │
+ │ ▶ 1235 + line 1234 of the new file                                         │
+ │   1236 + line 1235 of the new file                                         │
+ │   1237 + line 1236 of the new file                                         │
+ │   1238 + line 1237 of the new file                                         │
+ │   1239 + line 1238 of the new file                                         │
+ │   1240 + line 1239 of the new file                                         │
+ │   1241 + line 1240 of the new file                                         │
+ │   1242 + line 1241 of the new file                                         │
+ │   1243 + line 1242 of the new file                                         │
+ │   1244 + line 1243 of the new file                                         │
+ │   1245 + line 1244 of the new file                                         │
+ │   1246 + line 1245 of the new file                                         │
+ │  esc  back to the card   ↑↓ pgdn  scroll   /  search   n N  next, back     │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

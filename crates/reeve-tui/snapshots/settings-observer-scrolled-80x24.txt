@@ -1,0 +1,24 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h    grok-4.7   tiered   reeved ●   hh:mm
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ╭ settings ──────────────────────────────────────────────────────────────╮
+   │                                                                        │
+   │  Connections Approvals Spend Privacy  Observer  Appearance Updates     │
+   │     ↑ 1 more                                                           │
+   │     Notify for findings too             ○ off                          │
+   │     At most one findings notification…  5 min                          │
+ ▝▀│     Disk warning at                     90 %                           │▀▘
+ ▗▄│     Disk warning for /home              95 %                           │▄▖
+   │     A mount's own level                 e.g. /home 95                  │
+   │     CPU temperature warning at          90 °C                          │
+   │     Survey this machine                 ● on                           │
+   │     Learn from each session             ● on                           │
+   │   ▸ Tray icon                           ● on                           │
+   │       Reeve's icon in the desktop's tray while reeved runs (with the…  │
+   │                                                                        │
+   │   Kept in ~/.reeve/settings.toml, over config.toml (which Reeve neve…  │
+   │                                                                        │
+   │                                                                        │
+ ▝▀│   tab  section   ↑↓  setting   ⏎  change   d  remove   esc  close      │▀▘
+ ▗▄╰────────────────────────────────────────────────────────────────────────╯▄▖
+   › ask Reeve anything · / commands
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

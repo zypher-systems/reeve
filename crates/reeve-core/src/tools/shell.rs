@@ -240,21 +240,30 @@ pub(crate) fn report(out: &RunOut) -> Executed {
     let code = out.code;
     let so = String::from_utf8_lossy(&out.stdout);
     let se = String::from_utf8_lossy(&out.stderr);
-    let mut text = format!(
+    let head = format!(
         "exit {} · {:.1}s\n",
         code.map_or("signal".to_string(), |c| c.to_string()),
         out.secs
     );
-    if !so.trim().is_empty() {
-        text.push_str(&cap(&so, MAX_OUTPUT));
-        if !text.ends_with('\n') {
-            text.push('\n');
+    // The model's copy is cut to its caps; the owner's pager gets it whole
+    // (up to what run_command reads, 8 MiB a stream).
+    let body = |so_max: usize, se_max: usize| {
+        let mut text = head.clone();
+        if !so.trim().is_empty() {
+            text.push_str(&cap(&so, so_max));
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
         }
-    }
-    if !se.trim().is_empty() {
-        text.push_str("--- stderr ---\n");
-        text.push_str(&cap(&se, MAX_OUTPUT / 2));
-    }
+        if !se.trim().is_empty() {
+            text.push_str("--- stderr ---\n");
+            text.push_str(&cap(&se, se_max));
+        }
+        text
+    };
+    let mut text = body(MAX_OUTPUT, MAX_OUTPUT / 2);
+    let full =
+        (so.len() > MAX_OUTPUT || se.len() > MAX_OUTPUT / 2).then(|| body(usize::MAX, usize::MAX));
     if se.contains("no password was provided")
         || se.contains("a password is required")
         || se.contains("a terminal is required")
@@ -292,6 +301,7 @@ pub(crate) fn report(out: &RunOut) -> Executed {
         },
         undo: None,
         diff: None,
+        full,
     }
 }
 
@@ -330,6 +340,7 @@ pub(crate) fn failed(msg: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 
@@ -363,6 +374,38 @@ mod tests {
             "{}",
             e.output
         );
+    }
+
+    /// The model gets a cut copy; the pager's copy is whole, stderr too.
+    #[test]
+    fn a_cut_report_keeps_the_whole_text_beside_it() {
+        let so: String = (1..=100_000).map(|i| format!("{i}\n")).collect();
+        let out = super::RunOut {
+            code: Some(0),
+            stdout: so.clone().into_bytes(),
+            stderr: b"warn\n".to_vec(),
+            secs: 0.1,
+            failure: None,
+        };
+        let e = super::report(&out);
+        assert!(e.output.contains("lines omitted") && !e.output.contains("\n50000\n"));
+        let full = e.full.expect("cut, so kept whole");
+        assert!(full.contains("\n50000\n") && full.contains("\n100000\n"));
+        assert!(!full.contains("lines omitted"));
+        assert!(
+            full.ends_with("--- stderr ---\nwarn\n"),
+            "{}",
+            &full[full.len() - 40..]
+        );
+        // Short output isn't copied twice.
+        let small = super::RunOut {
+            code: Some(0),
+            stdout: b"hi\n".to_vec(),
+            stderr: vec![],
+            secs: 0.1,
+            failure: None,
+        };
+        assert!(super::report(&small).full.is_none());
     }
 
     #[tokio::test]
@@ -433,6 +476,48 @@ mod tests {
             let e = execute(&c, &p).await;
             assert_eq!(e.output.contains(&wrapper), given, "{line}: {}", e.output);
             assert_eq!(e.output.contains("askpass=none"), !given, "{}", e.output);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_t2_step_without_sudo_arms_no_askpass() {
+        // rpm-ostree, transactional-update, Nix, zypper, apk, xbps and
+        // emerge changes are T2 but run as you: the askpass stays unarmed,
+        // as for any line without sudo. Stand-ins say what they were given.
+        use std::os::unix::fs::PermissionsExt;
+        struct Never;
+        #[async_trait::async_trait]
+        impl crate::sudo::PasswordSource for Never {
+            async fn password(&self, _prompt: String) -> Option<crate::sudo::Answer> {
+                None
+            }
+        }
+        let (d, mut c) = ctx();
+        let ap = crate::sudo::Askpass::start(
+            &c.paths.reeve_home,
+            std::sync::Arc::new(Never),
+            std::time::Duration::from_secs(300),
+        )
+        .unwrap();
+        c.askpass = Some(ap);
+        for (prog, args) in [
+            ("rpm-ostree", "install htop"),
+            ("transactional-update", "pkg install htop"),
+            ("nix-env", "-iA nixpkgs.hello"),
+            ("zypper", "--non-interactive in htop"),
+            ("apk", "add htop"),
+            ("xbps-install", "-Su"),
+            ("emerge", "htop"),
+        ] {
+            let stub = d.path().join(prog);
+            std::fs::write(&stub, "#!/bin/sh\necho \"askpass=${SUDO_ASKPASS:-none}\"\n").unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let line = format!("{} {args}", stub.display());
+            let p = prepare(&c, "shell", &json!({"command": line}).to_string()).unwrap();
+            assert_eq!(p.assessment.tier, crate::policy::Tier::T2, "{line}");
+            assert!(!p.assessment.sudo, "{line}");
+            let e = execute(&c, &p).await;
+            assert!(e.output.contains("askpass=none"), "{line}: {}", e.output);
         }
     }
 

@@ -72,6 +72,10 @@ function svg(tag, attrs, ...kids) {
 }
 
 const $ = (id) => document.getElementById(id);
+// The frameless window's resize band in CSS px: Tauri's 5 times the
+// display's integer scale (#70). A fractional or missing ratio rounds, never
+// below 1.
+const resizeBand = (ratio) => 5 * Math.max(1, Math.round(Number(ratio) || 1));
 
 // Line icons, 24×24, drawn with the text color.
 const ICONS = {
@@ -123,18 +127,98 @@ function inline(text) {
   return out;
 }
 
-// A GitHub-style table: a `|` header row, a `|---|` rule, then `|` rows.
-// Cells that read as numbers or sizes are right-aligned.
-const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+// A GitHub-style table: a `|` header row, a delimiter row as wide (`|--|`,
+// `|:-|-:|`: one dash is enough, colons align), then `|` rows. Parsed as
+// reeve-app's markdown::table parses it for the terminal; one set of
+// fixtures (crates/reeve-app/tests/fixtures/md_tables.json) holds both.
+// Cells split on pipes that aren't escaped (`\|`) or inside a code span.
 function tableCells(line) {
-  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const ch = [...line.trim()];
+  const cells = [];
+  let cur = "", first = -1, last = -1;
+  const closing = (from, n) => {
+    for (let i = from; i < ch.length;) {
+      if (ch[i] !== "`") { i++; continue; }
+      let run = 0;
+      while (ch[i + run] === "`") run++;
+      if (run === n) return i;
+      i += run;
+    }
+    return -1;
+  };
+  for (let i = 0; i < ch.length;) {
+    const c = ch[i];
+    if (c === "\\" && ch[i + 1] === "|") { cur += "|"; i += 2; continue; }
+    if (c === "`") {
+      let run = 0;
+      while (ch[i + run] === "`") run++;
+      const end = closing(i + run, run);
+      if (end >= 0) {
+        for (let j = i; j < end + run;) {
+          if (ch[j] === "\\" && ch[j + 1] === "|" && j + 1 < end) { cur += "|"; j += 2; } else { cur += ch[j]; j++; }
+        }
+        i = end + run;
+      } else {
+        cur += ch.slice(i, i + run).join("");
+        i += run;
+      }
+      continue;
+    }
+    if (c === "|") {
+      if (first < 0) first = i;
+      last = i;
+      cells.push(cur);
+      cur = "";
+    } else cur += c;
+    i++;
+  }
+  cells.push(cur);
+  if (ch.length && last === ch.length - 1 && cells.length > 1) cells.pop();
+  if (first === 0 && cells.length > 1) cells.shift();
+  return cells.map((x) => x.trim());
 }
-function mdTable(head, body) {
-  const numeric = head.map((_, c) => body.length > 0 && body.every((r) => /^[\s$~≈<>+−-]*[\d.,]+\s*[%A-Za-z/]{0,4}$/.test(r[c] || "")));
-  const cell = (tag, text, c) => el(tag, { class: numeric[c] ? "num" : null }, inline(text || ""));
+// A delimiter row's alignments ("left", "right", "center" or null), or
+// null when the line isn't one.
+function tableRule(line) {
+  const l = line.trim();
+  if (!l || l.includes("\\") || l.includes("`")) return null;
+  const out = [];
+  for (const c of tableCells(l)) {
+    const left = c.startsWith(":"), right = c.length > 1 && c.endsWith(":");
+    const dashes = c.replace(/^:+/, "").replace(/:+$/, "");
+    if (!/^-+$/.test(dashes)) return null;
+    out.push(left && right ? "center" : left ? "left" : right ? "right" : null);
+  }
+  return out;
+}
+const TABLE_NUM = /^[\s$~≈<>+−-]*[0-9.,]+\s*[%A-Za-z/]{0,4}$/;
+// The table starting at lines[at]: {head, align, rows, numeric, next}, or
+// null. Rows are padded or cut to the header's width.
+function parseTable(lines, at) {
+  const headLine = lines[at];
+  if (headLine === undefined || !headLine.trimStart().startsWith("|") || lines[at + 1] === undefined) return null;
+  const head = tableCells(headLine);
+  const align = tableRule(lines[at + 1]);
+  if (!align || align.length !== head.length) return null;
+  const rows = [];
+  let i = at + 2;
+  for (; i < lines.length && lines[i].trimStart().startsWith("|"); i++) {
+    const r = tableCells(lines[i]).slice(0, head.length);
+    while (r.length < head.length) r.push("");
+    rows.push(r);
+  }
+  const numeric = head.map((_, c) => rows.length > 0 && rows.every((r) => TABLE_NUM.test(r[c])));
+  return { head, align, rows, numeric, next: i };
+}
+// Cells line up as the delimiter says; where it says nothing, numbers and
+// sizes go right.
+function mdTable(t) {
+  const side = t.head.map((_, c) => t.align[c] || (t.numeric[c] ? "right" : null));
+  const cls = { right: "num", center: "mid", left: null };
+  const cell = (tag, text, c) => el(tag, { class: side[c] ? cls[side[c]] : null }, inline(text || ""));
   return el("div", { class: "md-table" }, el("table", {},
-    el("thead", {}, el("tr", {}, head.map((h, c) => cell("th", h, c)))),
-    el("tbody", {}, body.map((r) => el("tr", {}, head.map((_, c) => cell("td", r[c], c)))))));
+    el("thead", {}, el("tr", {}, t.head.map((h, c) => cell("th", h, c)))),
+    el("tbody", {}, t.rows.map((r) => el("tr", {}, r.map((x, c) => cell("td", x, c)))))));
 }
 
 function markdown(src) {
@@ -148,13 +232,11 @@ function markdown(src) {
   const flushList = () => { if (list) root.append(list); list = null; };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.trim().startsWith("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1])) {
+    const table = parseTable(lines, i);
+    if (table) {
       flushPara(); flushList();
-      const head = tableCells(line);
-      const body = [];
-      for (i += 2; i < lines.length && lines[i].trim().startsWith("|"); i++) body.push(tableCells(lines[i]));
-      i--;
-      root.append(mdTable(head, body));
+      root.append(mdTable(table));
+      i = table.next - 1;
       continue;
     }
     if (line.startsWith("```")) {
@@ -191,7 +273,10 @@ function markdown(src) {
 function call(cmd, args) {
   return invoke(cmd, args || {}).catch((e) => toast(String(e)));
 }
-const open = (id) => call("open", { id });
+// Why a send was refused, as a line to show (`send` answers `{message, busy}`).
+const refusal = (e) => (e && typeof e.message === "string" ? e.message : String(e));
+// Typing in the order form that's still waiting goes first.
+const open = (id) => (typeof flushForm === "function" ? flushForm() : Promise.resolve()).then(() => call("open", { id }));
 
 let toastTimer = null;
 function toast(text) {
@@ -254,6 +339,14 @@ function drawFrame(s) {
   // The TUI's update badge; a click says what to do (its /update).
   $("update-chip").hidden = !s.update;
   setText($("update-chip"), s.update || "");
+  // The battery, as the TUI's header shows it (its ⚡ and ▮ drawn, since
+  // a desktop font may not have them), with the TUI's words as its tooltip.
+  const bat = $("battery-chip");
+  bat.hidden = !s.battery;
+  bat.title = s.battery ? s.battery.long : "";
+  bat.setAttribute("aria-label", bat.title);
+  bat.classList.toggle("low", !!s.battery && !s.battery.charging && s.battery.pct <= 15);
+  morphKids(bat, s.battery ? [batteryIcon(s.battery), el("span", {}, `${s.battery.pct}%`)] : []);
   $("settings-btn").setAttribute("aria-current", s.open === "settings" ? "page" : "false");
   setText($("composer-model"), s.ready ? s.model : "");
   $("composer-model").hidden = !s.ready;
@@ -270,6 +363,16 @@ function drawFrame(s) {
   }
 }
 
+// A battery outline filled to its level, with a bolt while charging.
+function batteryIcon(b) {
+  const w = Math.max(0, Math.min(100, b.pct)) / 100 * 13;
+  return svg("svg", { class: "battery-icon", viewBox: "0 0 20 12", "aria-hidden": "true" },
+    svg("rect", { x: "0.75", y: "0.75", width: "16.5", height: "10.5", rx: "2", class: "battery-case" }),
+    svg("rect", { x: "18", y: "4", width: "1.6", height: "4", rx: "0.6", class: "battery-tip" }),
+    svg("rect", { x: "2.5", y: "2.5", width: w.toFixed(1), height: "7", rx: "1", class: "battery-level" }),
+    ...(b.charging ? [svg("path", { d: "M10 1.5L6 6.6h3l-1 3.9 4-5.1H9z", class: "battery-bolt" })] : []));
+}
+
 // ── the composer ──────────────────────────────────────────────────────────
 
 function drawComposer(s) {
@@ -278,34 +381,49 @@ function drawComposer(s) {
   const idle = s.ready && !s.busy;
   setText($("composer-hint"), !s.ready
     ? "Connect a model in Settings to send"
-    : s.busy
+    : s.busy && s.busy_hinted
+      // Sent mid-turn and refused: the text waits in the box (the TUI's
+      // "⏎ again when Reeve is done").
+      ? "Send again when Reeve is done · Stop ends this turn"
+      : s.busy
       ? (s.approval ? "Waiting for your answer above" : "Reeve is working… Stop ends this turn")
       : "Enter sends · Shift+Enter for a new line");
   // The keys hint is the first thing a narrow window lets go of.
   $("composer-hint").classList.toggle("hint-keys", idle);
 }
 
+// A send waiting for the controller's answer. Enter again does nothing
+// until it comes, so a double Enter sends once.
+let sending = false;
 function sendInput() {
+  if (sending) return;
   const box = $("input");
   const text = box.value;
   if (!text.trim()) return;
   // One word after a slash may be a command (`/observer`), which works
   // without a model and mid-turn, as in the TUI; Reeve says if it isn't.
-  if (/^\/\S+$/.test(text.trim())) {
-    box.value = "";
-    autosize();
-    call("send", { text: text.trim() });
-    return;
-  }
-  if (!state || !state.ready) { toast("Reeve isn't connected to a model yet."); return; }
-  if (state.busy) { toast("Reeve is still working on the last message."); return; }
+  const command = /^\/\S+$/.test(text.trim());
   // On an area with something picked, the message is about it, as the
   // TUI's `?` on a tile asks: "About receipt #12: …".
-  const about = aboutNow();
-  box.value = "";
-  autosize();
-  call("send", { text: about ? `About ${about}: ${text}` : text });
-  aboutDropped = null;
+  const about = command ? null : aboutNow();
+  sending = true;
+  // The controller decides, not the state this page last drew (it may be
+  // stale): the box clears only once the message is taken (`Ok`, which
+  // includes a question held through New session). Refused, the text and
+  // the cursor stay; mid-turn, the composer says to send again when done.
+  invoke("send", { text: command ? text.trim() : about ? `About ${about}: ${text}` : text, composer: true })
+    .then(
+      () => {
+        // What was sent leaves the box; anything typed since stays.
+        if (box.value.startsWith(text)) {
+          box.value = box.value.slice(text.length);
+          autosize();
+        }
+        if (!command) aboutDropped = null;
+      },
+      (e) => { if (!(e && e.busy)) toast(refusal(e)); },
+    )
+    .finally(() => { sending = false; });
 }
 
 // What a message typed now would be about (none on the board or chat, or
@@ -331,25 +449,35 @@ function autosize() {
 
 const WHO = { user: "You", reeve: "Reeve", system: "Reeve", error: "Error", reeved: "reeved", drafter: "Drafter" };
 
-function diffView(d) {
+// One row of a diff, or of a tool's output (kind "text", no sign).
+// `hit`: the pager's search found it.
+function diffRow(l, hit) {
+  const kind = String(l.kind).toLowerCase();
+  const sign = kind === "add" ? "+" : kind === "remove" ? "−" : kind === "gap" ? "⋯" : kind === "text" ? "" : " ";
+  return el(
+    "div",
+    { class: "diff-row diff-" + (kind === "text" ? "out" : kind) + (hit ? " pager-hit" : "") },
+    el("span", { class: "diff-num" }, l.line === null || l.line === undefined || kind === "gap" ? "" : String(l.line)),
+    el("span", { class: "diff-sign" }, sign),
+    el("span", { class: "diff-text" }, kind === "gap" ? "" : l.text),
+  );
+}
+
+// `cut`: "400 of 2,000 rows", when the card holds only part of it.
+function diffView(d, cut) {
   if (!d || !d.lines || !d.lines.length) return null;
-  const rows = d.lines.map((l) => {
-    const kind = String(l.kind).toLowerCase();
-    const sign = kind === "add" ? "+" : kind === "remove" ? "−" : kind === "gap" ? "⋯" : " ";
-    return el(
-      "div",
-      { class: "diff-row diff-" + kind },
-      el("span", { class: "diff-num" }, l.line === null || kind === "gap" ? "" : String(l.line)),
-      el("span", { class: "diff-sign" }, sign),
-      el("span", { class: "diff-text" }, kind === "gap" ? "" : l.text),
-    );
-  });
   return el(
     "div",
     { class: "diff" },
-    el("div", { class: "diff-head" }, el("span", { class: "add" }, `+${d.added}`), " ", el("span", { class: "del" }, `−${d.removed}`), d.truncated ? "  (more not shown)" : ""),
-    rows,
+    el("div", { class: "diff-head" }, el("span", { class: "add" }, `+${d.added}`), " ", el("span", { class: "del" }, `−${d.removed}`), cut ? "  · " + cut : d.truncated ? "  (more not shown)" : ""),
+    d.lines.map((l) => diffRow(l)),
   );
+}
+
+// The pager's way in: "See all 2,000 rows", "Show full output". It only
+// reads; the card it's on stays as it was.
+function pagerButton(label, on) {
+  return el("button", { type: "button", class: "btn btn-secondary btn-sm pager-open", onclick: (ev) => { ev.stopPropagation(); call("act", { action: Object.assign({ do: "pager_open" }, on) }); } }, label);
 }
 
 function tierPill(tier, title) {
@@ -359,7 +487,8 @@ function tierPill(tier, title) {
 const STATUS = { ok: ["done", "good"], error: ["failed", "bad"], denied: ["you said no", "warn"], refused: ["refused", "bad"] };
 
 // `waiting`: this step is the one the approval card below is asking about.
-function toolCard(t, waiting) {
+// `n`: its chat entry, for "Show all" on output cut for the window.
+function toolCard(t, waiting, n) {
   const [word, tone] = t.status ? STATUS[t.status] : waiting ? ["waiting for you", "warn"] : ["running…", "run"];
   const details = el("details", { class: "tool" });
   details.append(
@@ -376,38 +505,162 @@ function toolCard(t, waiting) {
   );
   const body = el("div", { class: "tool-body" });
   if (t.approved_by) body.append(el("div", { class: "tool-meta" }, `approved by ${t.approved_by}`));
-  const d = diffView(t.diff);
+  const d = diffView(t.diff, t.rows_note);
   if (d) body.append(d);
-  if (t.result) body.append(el("pre", { class: "tool-result" }, t.result));
+  if (t.result) {
+    const pre = el("pre", { class: "tool-result" }, t.result);
+    body.append(pre);
+    if (t.cut) {
+      const all = el("button", { type: "button", class: "btn btn-ghost btn-sm show-all", title: "The window was sent the start of this output" }, "Show all");
+      all.addEventListener("click", () => showAll(n, t.call, pre, all));
+      body.append(all);
+    }
+  }
+  if (t.more) body.append(el("div", { class: "row" }, pagerButton(t.more, { tool: t.call })));
   details.append(body);
   if (t.diff && t.diff.lines && t.diff.lines.length && t.diff.lines.length <= 40) details.open = true;
   return details;
 }
 
+// The whole output of a tool call, fetched when asked for: the window is
+// sent only the start of a long one.
+function showAll(n, callId, pre, button) {
+  button.disabled = true;
+  setText(button, "Loading…");
+  return invoke("full_result", { n, call: callId }).then(
+    (text) => { pre.textContent = text; pre.classList.add("tool-result-all"); button.remove(); },
+    (e) => { button.disabled = false; setText(button, "Show all"); toast(String(e)); },
+  );
+}
+
+// A round's money, in the TUI's words: its tokens, its cost, and the
+// session's running total (or "own budget" for reeved and the drafter).
+function roundBits(r) {
+  if (!r) return null;
+  return el("span", { class: "round", title: "This round's tokens and cost, and the session's total after it" },
+    r.tokens ? el("span", { class: "round-tokens" }, r.tokens) : null,
+    el("span", { class: "round-cost" }, r.cost),
+    el("span", { class: "round-session" }, r.session === "own budget" ? "own budget" : "session " + r.session));
+}
+
+// The opening and closing lines of a verified change.
+function changeLine(e) {
+  const m = e.mark;
+  if (m.kind === "begin") {
+    return el("div", { class: "entry change-begin" },
+      el("div", { class: "change-head" }, el("span", { class: "change-word" }, "verified change"), el("span", { class: "change-goal" }, m.goal), roundBits(e.round)),
+      m.checks.length ? el("div", { class: "change-checks" }, "checks  " + m.checks.join(" · ")) : null);
+  }
+  return el("div", { class: "entry change-end " + (m.ok ? "ok" : "bad") },
+    el("div", { class: "change-head" }, el("span", { class: "change-word" }, m.word), m.rest ? el("span", { class: "change-rest" }, m.rest) : null,
+      m.seq !== null && m.seq !== undefined ? el("span", { class: "tool-seq mono" }, `#${m.seq}`) : null, roundBits(e.round)));
+}
+
 function chatEntry(e, waiting) {
-  if (e.who === "tool" && e.tool) return el("div", { class: "entry entry-tool" + (waiting ? " entry-waiting" : "") }, toolCard(e.tool, waiting));
+  if (e.mark && (e.mark.kind === "begin" || e.mark.kind === "end")) return changeLine(e);
+  const inChange = e.mark && e.mark.kind === "inside" ? " in-change" : "";
+  if (e.who === "tool" && e.tool) {
+    return el("div", { class: "entry entry-tool" + (waiting ? " entry-waiting" : "") + inChange },
+      e.round ? el("div", { class: "entry-round" }, roundBits(e.round)) : null,
+      toolCard(e.tool, waiting, e.n));
+  }
   const body = e.who === "reeve" || e.who === "drafter" ? markdown(e.text) : el("div", { class: "plain" }, e.text);
   return el(
     "div",
-    { class: "entry entry-" + e.who },
+    { class: "entry entry-" + e.who + inChange },
     el(
       "div",
       { class: "entry-head" },
       el("span", { class: "entry-who" }, WHO[e.who] || e.who),
       el("span", { class: "entry-at" }, e.at),
-      e.usd !== null && e.usd !== undefined ? el("span", { class: "entry-cost mono" }, usd(e.usd)) : null,
+      e.round ? roundBits(e.round) : e.usd !== null && e.usd !== undefined ? el("span", { class: "entry-cost mono" }, usd(e.usd)) : null,
     ),
     body,
   );
 }
 
+// The words for the keys a focused approval card answers, from the shared
+// table: "y approve · a yes to the rest of this request · n or Esc deny".
+function cardKeyHints(keys) {
+  const byLabel = [];
+  for (const k of keys || []) {
+    const name = k.key === "Escape" ? "Esc" : k.key;
+    const had = byLabel.find((x) => x.label === k.label);
+    if (had) had.keys.push(name);
+    else byLabel.push({ label: k.label, keys: [name] });
+  }
+  return byLabel;
+}
+
+// What a key pressed on the focused card answers: a decision, or null.
+// Keys typed into the card's fields are the fields', and a modifier means
+// some other shortcut.
+function cardKey(a, ev) {
+  if (ev.ctrlKey || ev.altKey || ev.metaKey) return null;
+  const t = ev.target;
+  if (t && t.closest && t.closest("input, textarea, select")) return null;
+  const k = (a.keys || []).find((x) => x.key === ev.key);
+  return k ? k.decision : null;
+}
+
 // The chat is redrawn entry by entry: only entries that changed are
 // rebuilt, so a streaming reply doesn't redraw the whole conversation and
 // an open tool card stays open.
-const chatView = { root: null, list: null, keys: [], approvalKey: null, approval: null, working: null, setupKey: null };
+const chatView = { root: null, earlier: null, list: null, keys: [], firstN: null, approvalKey: null, approval: null, working: null, setupKey: null };
+
+// An approval's details: sentences as a list, code (an AUR package's
+// PKGBUILD) as a code block, cut and scrolled, never reflowed.
+function detailBlocks(blocks) {
+  return el("div", { class: "approval-details" }, blocks.map((b) => b.code
+    ? el("pre", { class: "approval-code" }, b.text)
+    : el("div", { class: "approval-detail" }, b.text)));
+}
+
+// How many checks show before they fold up.
+const CHECKS_SHOWN = 3;
+
+// The verified change this step belongs to (the TUI card's "✓ verified
+// change" lines), and what a failure does to the step. The goal and the
+// rollback line always show; past three lines, the checks fold.
+// The TUI's ✓ and ↶, drawn rather than typed: not every font has them.
+function glyph(kind) {
+  const d = kind === "check" ? "M2.5 6.5l2.5 2.5 4.5-5.5" : "M4.5 2.5L2 5l2.5 2.5M2 5h5a3 3 0 010 6H5";
+  return svg("svg", { viewBox: "0 0 12 12", class: "mark-icon", "aria-hidden": "true" }, svg("path", { d }));
+}
+
+function verifiedBlock(v, rb) {
+  const line = el("div", { class: "approval-rollback " + (rb.safe ? "rollback-safe" : "rollback-warn") },
+    el("span", { class: "rollback-mark", "aria-hidden": "true" }, rb.safe ? glyph("undo") : "!"), el("span", { class: "rollback-text" }, rb.text));
+  if (!v) return line;
+  const list = () => el("ul", { class: "verified-checks" }, v.checks.map((c) => el("li", {}, c)));
+  let checks = null;
+  if (v.checks.length > CHECKS_SHOWN) {
+    checks = el("details", { class: "plan verified-fold" }, el("summary", {}, `${v.checks_label} (${v.checks.length})`), list());
+  } else if (v.checks.length) {
+    checks = el("div", { class: "verified-row" }, el("span", { class: "verified-label" }, v.checks_label), list());
+  }
+  return el("div", { class: "verified" },
+    el("div", { class: "verified-head" }, el("span", { class: "verified-mark", "aria-hidden": "true" }, glyph("check")),
+      el("span", { class: "verified-label" }, v.label), el("span", { class: "verified-goal" }, v.goal)),
+    checks, line);
+}
 
 function approvalCard(a) {
-  const card = el("div", { class: "approval" + (a.floor ? " approval-floor" : "") });
+  const card = el("div", { class: "approval" + (a.floor ? " approval-floor" : ""), tabindex: "0", "aria-label": "Reeve is asking: " + a.summary });
+  // The TUI's keys, from the same table, once the card has the focus (a
+  // click on it, or Tab): never while typing in the message box.
+  card.addEventListener("keydown", (ev) => {
+    // A sheet or dialog over the chat has the keys: Esc closes it, and
+    // y/a/s/n answer nothing behind it.
+    if (document.querySelector(".modal:not([hidden])")) return;
+    const d = cardKey(a, ev);
+    if (!d) return;
+    // Esc with the Allow menu open closes the menu, as everywhere else.
+    if (ev.key === "Escape" && [...card.querySelectorAll(".menu")].some((m) => !m.hidden)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    call("answer", { id: a.id, decision: d });
+  });
   card.append(
     el(
       "div",
@@ -425,9 +678,11 @@ function approvalCard(a) {
     a.reasons.length ? el("div", { class: "approval-reasons", title: a.tier_means || null }, `${a.tier}: ${a.reasons.join("; ")}`) : null);
   card.append(step);
   if (a.paths.length) card.append(el("div", { class: "approval-paths mono" }, a.paths.join("\n")));
-  const d = diffView(a.preview);
+  const d = diffView(a.preview, a.rows_note);
   if (d) card.append(d);
-  if (a.details.length) card.append(el("ul", { class: "approval-details" }, a.details.map((x) => el("li", {}, x))));
+  if (a.see_all) card.append(el("div", { class: "row" }, pagerButton(a.see_all, { approval: a.id })));
+  if (a.details.length) card.append(detailBlocks(a.details));
+  card.append(verifiedBlock(a.verified, a.rollback));
 
   const reason = el("input", { type: "text", class: "reason", placeholder: "Optional: tell Reeve why, and it reads it", "aria-label": "Why not (optional)" });
   reason.addEventListener("keydown", (ev) => { if (ev.key === "Enter") call("answer", { id: a.id, decision: "deny", reason: reason.value }); });
@@ -456,22 +711,33 @@ function approvalCard(a) {
       const chevron = svg("svg", { viewBox: "0 0 12 12", class: "chev", "aria-hidden": "true" }, svg("path", { d: "M3 4.5l3 3 3-3" }));
       const toggle = el("button", { type: "button", class: "btn btn-secondary", "aria-haspopup": "menu" }, "Allow", chevron);
       toggle.addEventListener("click", (ev) => { ev.stopPropagation(); menu.hidden = !menu.hidden; });
-      document.addEventListener("click", () => { menu.hidden = true; });
       buttons.append(el("div", { class: "split" }, toggle, menu));
     }
   }
   buttons.append(el("span", { class: "fill" }), el("button", { type: "button", class: "btn btn-ghost-danger", onclick: () => call("answer", { id: a.id, decision: "deny", reason: reason.value }) }, "Deny"));
   card.append(el("label", { class: "approval-reason" }, el("span", {}, "Why not?"), reason), buttons);
+  const hints = cardKeyHints(a.keys).filter((h) => !a.floor || h.keys.join("") !== "Esc");
+  if (hints.length) {
+    const parts = [];
+    hints.forEach((h, i) => {
+      if (i) parts.push(" · ");
+      h.keys.forEach((k, j) => { if (j) parts.push(" or "); parts.push(el("kbd", {}, k)); });
+      parts.push(" " + h.label);
+    });
+    card.append(el("div", { class: "approval-keys" }, "With the card selected: ", parts));
+  }
   return card;
 }
 
 function drawChat(s, content) {
   if (!chatView.root || chatView.root.parentNode !== content) {
     chatView.list = el("div", { class: "chat-list" });
+    chatView.earlier = el("div", { class: "chat-earlier", hidden: true });
     chatView.approval = el("div", { class: "chat-approval" });
     chatView.working = el("div", { class: "working", hidden: true }, el("span", { class: "spinner" }), el("span", {}, "Reeve is working…"));
-    chatView.root = el("div", { class: "chat" }, chatView.list, chatView.working, chatView.approval);
+    chatView.root = el("div", { class: "chat" }, chatView.earlier, chatView.list, chatView.working, chatView.approval);
     chatView.keys = [];
+    chatView.firstN = null;
     chatView.approvalKey = null;
     chatView.setupKey = null;
     content.replaceChildren(chatView.root);
@@ -479,24 +745,28 @@ function drawChat(s, content) {
   const nearBottom = content.scrollHeight - content.scrollTop - content.clientHeight < 80;
   const list = chatView.list;
   // With no model, the chat says so in the middle, with the way to fix it,
-  // in place of the system line that says the same.
+  // in place of the system line that says the same. Every other system
+  // line still shows, under it (#26).
   const setup = !s.ready && s.chat.every((e) => e.who === "system");
   chatView.root.classList.toggle("chat-setup", setup);
   if (setup) {
-    const key = "setup" + s.observer_alive;
+    const kept = s.chat.filter((e) => !e.no_model);
+    const key = "setup" + s.observer_alive + JSON.stringify(kept);
     if (chatView.setupKey !== key) {
       chatView.setupKey = key;
       chatView.keys = [];
+      chatView.firstN = null;
       list.replaceChildren(el("div", { class: "empty empty-setup" },
         el("span", { class: "mark mark-lg", "aria-hidden": "true" }),
         el("h2", {}, "Connect a model to start"),
         el("p", {}, "Reeve needs a model to talk to: an API key for OpenRouter, Anthropic or OpenAI, or a model server on this machine."),
         el("div", { class: "row row-center" },
           el("button", { type: "button", class: "btn btn-primary", onclick: () => open("settings") }, "Open Settings")),
-        el("p", { class: "empty-note" }, s.observer_alive ? "reeved is watching this machine." : "reeved isn't running yet. Once a model is connected, start it from Findings.")));
+        el("p", { class: "empty-note" }, s.observer_alive ? "reeved is watching this machine." : "reeved isn't running yet. Once a model is connected, start it from Findings.")),
+        ...kept.map((e) => chatEntry(e, false)));
     }
   } else {
-    if (chatView.setupKey) { chatView.setupKey = null; list.replaceChildren(); chatView.keys = []; }
+    if (chatView.setupKey) { chatView.setupKey = null; list.replaceChildren(); chatView.keys = []; chatView.firstN = null; }
     // The step an approval is about: the last tool still without a result.
     let waitingAt = -1;
     if (s.approval) {
@@ -506,11 +776,32 @@ function drawChat(s, content) {
       }
     }
     const keys = s.chat.map((e, i) => JSON.stringify(e) + (i === waitingAt ? "|waiting" : ""));
-    // Entries dropped from the front (the window keeps the last few hundred).
-    while (chatView.keys.length && list.firstChild && chatView.keys.length > keys.length) {
-      list.firstChild.remove();
-      chatView.keys.shift();
+    // The window is sent the last few hundred entries: when the first one
+    // sent moves on, entries leave the front; when earlier ones were
+    // loaded, they go in at the front. Either way the view stays on the
+    // entry the reader was looking at: its place on screen is noted
+    // before, and the scroll put back after (whether or not the browser
+    // anchors the scroll itself).
+    const first = s.chat.length ? s.chat[0].n : 0;
+    let anchor = null, anchorTop = 0;
+    if (chatView.firstN !== null && chatView.keys.length && list.children.length === chatView.keys.length) {
+      const shift = chatView.firstN - first;
+      if (shift !== 0 && !nearBottom) {
+        const top = content.getBoundingClientRect().top;
+        for (let i = Math.max(0, -shift); i < list.children.length; i++) {
+          const r = list.children[i].getBoundingClientRect();
+          if (r.bottom > top) { anchor = list.children[i]; anchorTop = r.top; break; }
+        }
+      }
+      if (shift < 0) {
+        for (let i = 0; i < -shift && list.firstChild; i++) { list.firstChild.remove(); chatView.keys.shift(); }
+      } else if (shift > 0 && shift <= keys.length) {
+        const at = list.firstChild;
+        s.chat.slice(0, shift).forEach((e, i) => list.insertBefore(chatEntry(e, i === waitingAt), at));
+        chatView.keys.unshift(...keys.slice(0, shift));
+      }
     }
+    chatView.firstN = first;
     keys.forEach((k, i) => {
       if (chatView.keys[i] === k) return;
       const node = chatEntry(s.chat[i], i === waitingAt);
@@ -521,6 +812,17 @@ function drawChat(s, content) {
     while (list.children.length > keys.length) list.lastChild.remove();
     chatView.keys.length = keys.length;
     if (!s.chat.length && !list.children.length) list.append(el("div", { class: "empty" }, el("h2", {}, "What should Reeve look into?"), el("p", {}, "Ask about this machine, or ask Reeve to change something. Every change is approved by you first, receipted, and can usually be undone.")));
+    if (anchor && anchor.parentNode === list) content.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+  }
+  // Earlier entries of this session, fetched when asked for.
+  const earlier = setup ? 0 : s.chat_earlier || 0;
+  chatView.earlier.hidden = !earlier;
+  const ek = String(earlier);
+  if (chatView.earlier.dataset.n !== ek) {
+    chatView.earlier.dataset.n = ek;
+    chatView.earlier.replaceChildren(earlier
+      ? el("button", { type: "button", class: "btn btn-secondary btn-sm", onclick: () => call("chat_earlier") }, `Load earlier (${earlier} more)`)
+      : "");
   }
   chatView.working.hidden = !(s.busy && !s.streaming && !s.approval);
   const ak = s.approval ? JSON.stringify(s.approval) : null;
@@ -687,13 +989,189 @@ function drawPassword(s) {
   setTimeout(() => $("pw-input").focus(), 0);
 }
 
+// ── the pager ─────────────────────────────────────────────────────────────
+
+// The whole diff or a tool's whole output, a page of rows at a time (the
+// TUI's `v` and ctrl+o). Esc or its button closes it; the approval under
+// it is never answered from here.
+let pagerShown = null;
+// The rows of the page shown: the controller sends them only with a new
+// page (`rows` is null while the page stays), so a large page isn't
+// resent and compared every time the vitals tick.
+let pagerRows = [];
+let pagerRowsSent = 0;
+const pagerAct = (action) => call("act", { action });
+function drawPager(s) {
+  const m = $("pager-modal");
+  const p = s.pager;
+  if (p && Array.isArray(p.rows)) { pagerRows = p.rows; pagerRowsSent++; }
+  // Rows sent again redraw; the same page without them doesn't.
+  const key = p ? JSON.stringify(Object.assign({}, p, { rows: pagerRowsSent })) : null;
+  if (key === pagerShown) return;
+  const was = pagerShown ? JSON.parse(pagerShown) : null;
+  pagerShown = key;
+  if (!p) {
+    m.hidden = true;
+    $("pager-query").value = "";
+    return;
+  }
+  $("pager-title").textContent = p.title;
+  $("pager-pos").textContent = p.position;
+  $("pager-close").textContent = p.back;
+  $("pager-note").textContent = p.note || "";
+  $("pager-note").hidden = !p.note;
+  if (document.activeElement !== $("pager-query")) $("pager-query").value = p.query;
+  const rows = pagerRows;
+  const end = p.top + rows.length;
+  $("pager-start").disabled = $("pager-prev").disabled = p.top === 0;
+  $("pager-next").disabled = $("pager-end").disabled = end >= p.total;
+  $("pager-older").hidden = $("pager-newer").hidden = p.about !== "tool";
+  const list = $("pager-rows");
+  list.replaceChildren(...rows.map((r) => diffRow(r, p.hit === r.at)));
+  const opened = m.hidden;
+  m.hidden = false;
+  // The hit in view; a new page from its top; a redraw stays where it was.
+  const hit = list.querySelector(".pager-hit");
+  if (hit && (!was || was.hit !== p.hit)) hit.scrollIntoView({ block: "center" });
+  else if (opened || !was || was.top !== p.top) list.scrollTop = 0;
+  if (opened) setTimeout(() => $("pager-close").focus(), 0);
+}
+
+function wirePager() {
+  const find = (back) => pagerAct({ do: "pager_find", query: $("pager-query").value, back: !!back });
+  $("pager-search").addEventListener("submit", (ev) => { ev.preventDefault(); find(false); });
+  $("pager-query").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); find(ev.shiftKey); }
+  });
+  $("pager-find-prev").addEventListener("click", () => find(true));
+  $("pager-find-next").addEventListener("click", () => find(false));
+  $("pager-close").addEventListener("click", () => pagerAct({ do: "pager_close" }));
+  $("pager-start").addEventListener("click", () => pagerAct({ do: "pager_go", top: 0 }));
+  $("pager-end").addEventListener("click", () => pagerAct({ do: "pager_end" }));
+  const top = () => (state && state.pager ? state.pager.top : 0);
+  $("pager-prev").addEventListener("click", () => pagerAct({ do: "pager_go", top: Math.max(0, top() - pagerRows.length) }));
+  $("pager-next").addEventListener("click", () => pagerAct({ do: "pager_go", top: top() + pagerRows.length }));
+  $("pager-older").addEventListener("click", () => pagerAct({ do: "pager_step", to: "older" }));
+  $("pager-newer").addEventListener("click", () => pagerAct({ do: "pager_step", to: "newer" }));
+  // Esc closes it, before anything else hears the key (it never stops a
+  // turn or answers a card from here).
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || $("pager-modal").hidden) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    pagerAct({ do: "pager_close" });
+  }, true);
+}
+
 // ── drawing it all ────────────────────────────────────────────────────────
+
+// ── appearance ────────────────────────────────────────────────────────────
+
+// Colors as [r, g, b] 0–255, from "#rrggbb".
+const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(String(hex).slice(i, i + 2), 16));
+const hexOf = (c) => "#" + c.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
+// `a` blended toward `b` by `t` (0–1).
+function mixHex(a, b, t) {
+  const x = rgbOf(a), y = rgbOf(b);
+  return hexOf(x.map((v, i) => v + (y[i] - v) * t));
+}
+// WCAG relative luminance and contrast ratio.
+function luminance(hex) {
+  const [r, g, b] = rgbOf(hex).map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrast(a, b) {
+  const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m);
+  return (x + 0.05) / (y + 0.05);
+}
+
+// The CSS variables an Omarchy colors.toml (or a custom theme, same keys)
+// sets: the TUI's Theme::from_palette, for the page. Missing keys are
+// mixed from the background and foreground.
+const PALETTE_VARS = ["--bg", "--panel", "--raised", "--hover", "--inset", "--border", "--fg", "--muted", "--faint", "--sky", "--sky-strong", "--sky-hover", "--sky-soft", "--on-accent", "--good", "--warn", "--bad", "--bad-hover", "--on-bad", "--violet", "--teal", "--code", "--add-bg", "--del-bg", "--backdrop", "--shadow", "color-scheme"];
+function themeVars(p) {
+  if (!p || !p.background || !p.foreground) return null;
+  const bg = p.background, fg = p.foreground;
+  const accent = p.accent || p.blue || fg;
+  const light = luminance(bg) > 0.5;
+  const on = (c) => (contrast(c, bg) >= contrast(c, fg) ? bg : fg);
+  const raised = p.selection || mixHex(bg, fg, 0.12);
+  const bad = p.red || fg;
+  const v = {
+    "--bg": bg,
+    "--panel": p.lighter_background || mixHex(bg, fg, 0.06),
+    "--raised": raised,
+    "--hover": mixHex(raised, fg, 0.08),
+    "--inset": p.dark_background || p.darker_background || mixHex(bg, fg, 0.03),
+    "--border": p.muted || mixHex(bg, fg, 0.2),
+    "--fg": fg,
+    "--muted": mixHex(fg, bg, 0.25),
+    "--faint": mixHex(fg, bg, 0.42),
+    "--sky": accent,
+    "--sky-strong": accent,
+    "--sky-hover": mixHex(accent, fg, 0.2),
+    "--sky-soft": `color-mix(in srgb, ${accent} 14%, transparent)`,
+    "--on-accent": on(accent),
+    "--good": p.green || fg,
+    "--warn": p.yellow || fg,
+    "--bad": bad,
+    "--bad-hover": mixHex(bad, fg, 0.2),
+    "--on-bad": on(bad),
+    "--violet": p.magenta || accent,
+    "--teal": p.cyan || accent,
+    "--code": p.bright_cyan || p.cyan || accent,
+    "--add-bg": mixHex(bg, p.green || fg, 0.16),
+    "--del-bg": mixHex(bg, bad, 0.16),
+    "--backdrop": `color-mix(in srgb, ${bg} 80%, transparent)`,
+    "--shadow": light ? "rgba(0, 0, 0, 0.14)" : "rgba(0, 0, 0, 0.4)",
+    "color-scheme": light ? "light" : "dark",
+  };
+  return v;
+}
+
+// The variable set a theme name draws with: `auto` with no Omarchy is
+// Slate or Light, as the desktop prefers (the TUI can't ask, so it's Slate
+// there).
+function effectiveTheme(theme, prefersLight) {
+  if (theme === "auto") return prefersLight ? "light" : "slate";
+  return theme || "slate";
+}
+const prefersLight = () => !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+// Transitions and smooth scrolling: off with [ui] animate = false, and
+// with the desktop's reduced motion.
+const motionOK = () => document.documentElement.dataset.animate !== "off" && !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+// Put a theme's variables on `node` (the page's root, or a swatch).
+function paintTheme(node, look) {
+  const vars = look.theme === "palette" ? themeVars(look.palette) : null;
+  node.setAttribute("data-theme", vars ? "palette" : effectiveTheme(look.theme, prefersLight()));
+  for (const name of PALETTE_VARS) {
+    if (vars) node.style.setProperty(name, vars[name]);
+    else node.style.removeProperty(name);
+  }
+}
+
+let uiShown = null;
+function applyUi(ui, force) {
+  ui = ui || { theme: "auto", palette: null, animate: true };
+  const key = JSON.stringify([ui, prefersLight()]);
+  if (key === uiShown && !force) return;
+  uiShown = key;
+  const root = document.documentElement;
+  paintTheme(root, ui);
+  root.setAttribute("data-animate", ui.animate === false ? "off" : "on");
+}
 
 let state = null;
 let boardKey = null;
 
 function draw(s, force) {
   state = s;
+  applyUi(s.ui);
+  // Typing still waiting to be sent goes before its form leaves the page.
+  const form = s.area && s.area.kind === "orders" ? s.area.form : null;
+  if (typeof flushForm === "function" && (!form || (formShown && form.editing !== formShown.editing))) flushForm();
+  if (typeof forgetReveals === "function") forgetReveals(s);
   if (s.blocked) {
     $("blocked-why").textContent = s.blocked;
     $("blocked").hidden = false;
@@ -707,6 +1185,7 @@ function draw(s, force) {
   drawFrame(s);
   drawComposer(s);
   drawPassword(s);
+  drawPager(s);
   const content = $("content");
   content.classList.toggle("content-chat", s.open === "chat");
   if (s.open === "chat") {
@@ -737,10 +1216,21 @@ function draw(s, force) {
 
 // Swap the page, keeping what was typed into fields marked `data-keep`
 // and where the cursor was, so a redraw mid-typing loses nothing.
+//
+// Only typing is kept: a field still holding what the last page drew in
+// it takes the new page's value. And where the new page brings a value of
+// its own for a field (an example picked, limits a new schedule brought),
+// that wins over what was typed there, unless it's only the typing coming
+// back (what was last sent from the field, `__sent`).
 function replaceKeeping(content, page) {
-  const kept = {};
+  const kept = {}, sent = {};
   let focused = null, caret = null;
-  content.querySelectorAll("[data-keep]").forEach((f) => { kept[f.dataset.keep] = f.value; });
+  content.querySelectorAll("[data-keep]").forEach((f) => {
+    const k = f.dataset.keep;
+    if (f.__sent !== undefined) sent[k] = f.__sent;
+    // Drawn some other way: keep it, as before.
+    if (f.__drawn === undefined || f.value !== f.__drawn) kept[k] = { value: f.value, drawn: f.__drawn };
+  });
   const a = document.activeElement;
   if (a && content.contains(a) && a.dataset && a.dataset.keep) {
     focused = a.dataset.keep;
@@ -750,8 +1240,12 @@ function replaceKeeping(content, page) {
   const panes = [...content.querySelectorAll(".pane-list, .pane-detail, .picker-list")].map((p) => p.scrollTop);
   content.replaceChildren(page);
   content.querySelectorAll("[data-keep]").forEach((f) => {
-    if (kept[f.dataset.keep] !== undefined && f.type !== "password") f.value = kept[f.dataset.keep];
-    if (kept[f.dataset.keep] !== undefined && f.type === "password") f.value = kept[f.dataset.keep];
+    const k = f.dataset.keep, was = kept[k], now = f.value;
+    f.__drawn = now;
+    if (sent[k] !== undefined) f.__sent = sent[k];
+    if (!was) return;
+    const unchanged = was.drawn === undefined || now === was.drawn || now === sent[k];
+    if (unchanged) f.value = was.value;
   });
   if (focused) {
     const f = content.querySelector(`[data-keep="${CSS.escape(focused)}"]`);
@@ -761,12 +1255,62 @@ function replaceKeeping(content, page) {
   [...content.querySelectorAll(".pane-list, .pane-detail, .picker-list")].forEach((p, i) => { if (panes[i] !== undefined) p.scrollTop = panes[i]; });
 }
 
+// ── the keyboard-shortcuts sheet ──────────────────────────────────────────
+
+// reeve-app's table of keys and commands, as the window has them (the
+// `keys` command): [{id, title, at, rows: [{keys, about}]}], `keys` each
+// alternative's keycaps. The TUI's /help draws the same table.
+let keysTable = null;
+
+function loadKeys() {
+  return Promise.resolve(invoke("keys")).then((t) => { if (Array.isArray(t)) keysTable = t; return keysTable; }, () => keysTable);
+}
+
+// The section the sheet opens at for an area: the first that names it,
+// else the first.
+function keysAt(table, area) {
+  const i = (table || []).findIndex((s) => (s.at || []).includes(area));
+  return i < 0 ? 0 : i;
+}
+
+// The sheet's sections, built from the table; the one for `area` marked.
+function keysSheet(table, area) {
+  const here = keysAt(table, area);
+  return (table || []).map((s, i) => el("section", { class: "keys-section" + (i === here ? " here" : ""), "data-section": s.id },
+    el("h3", {}, s.title),
+    el("dl", { class: "keys" }, s.rows.flatMap((r) => [
+      el("dt", {}, r.keys.flatMap((alt, j) => [j ? el("span", { class: "or" }, " or ") : null, el("span", { class: "alt" }, alt.flatMap((cap, n) => [n ? " " : null, el("kbd", {}, cap)]))])),
+      el("dd", {}, r.about),
+    ])),
+  ));
+}
+
+// Open the sheet at the current area's keys.
+function openKeys() {
+  const show = (table) => {
+    const list = $("keys-list");
+    const area = state ? state.open : null;
+    list.replaceChildren(...(table ? keysSheet(table, area) : [el("p", { class: "modal-note" }, "The keys are on their way…")]));
+    $("keys-modal").hidden = false;
+    list.scrollTop = 0;
+    const at = table && keysAt(table, area) > 0 ? list.children[keysAt(table, area)] : null;
+    if (at) list.scrollTop = at.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    list.focus();
+  };
+  show(keysTable);
+  if (!keysTable) loadKeys().then((t) => { if (t && !$("keys-modal").hidden) show(t); });
+}
+
 // Redraw after something changed on the page itself (a filter, a tab).
 function redraw() { if (state) draw(state, true); }
 
 // ── wiring ────────────────────────────────────────────────────────────────
 
 function wire() {
+  // `auto` follows the desktop's light or dark preference as it changes.
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { if (state) { applyUi(state.ui, true); redraw(); } });
+  }
   const box = $("input");
   box.addEventListener("input", autosize);
   box.addEventListener("keydown", (ev) => {
@@ -794,13 +1338,20 @@ function wire() {
     );
     m.hidden = false;
   });
-  document.addEventListener("click", () => { $("plus-menu").hidden = true; });
+  // A click anywhere else closes the composer's menu and the approval's
+  // Allow menu. One handler for every approval card: one per card piled
+  // up over a session (#70).
+  document.addEventListener("click", () => {
+    $("plus-menu").hidden = true;
+    for (const m of document.querySelectorAll(".chat-approval .menu")) m.hidden = true;
+  });
   $("spend-chip").addEventListener("click", () => open("spend"));
   $("update-chip").addEventListener("click", () => call("act", { action: { do: "update_note" } }));
   $("settings-btn").addEventListener("click", () => open("settings"));
-  $("help-btn").addEventListener("click", () => { $("keys-modal").hidden = false; });
+  $("help-btn").addEventListener("click", () => openKeys());
   $("keys-close").addEventListener("click", () => { $("keys-modal").hidden = true; });
   wireSearch();
+  wirePager();
 
   // Shortcuts, for those who like them: the TUI's F-keys and a few more.
   const AREAS = ["needs", "health", "findings", "activity", "spend", "changed", "orders", "memory"];
@@ -813,7 +1364,13 @@ function wire() {
     if (mod && ev.key.toLowerCase() === "n") { ev.preventDefault(); call("new_session"); return; }
     if (mod && ev.key.toLowerCase() === "l") { ev.preventDefault(); open("chat"); $("input").focus(); return; }
     if (mod && ev.key.toLowerCase() === "b") { ev.preventDefault(); open("board"); return; }
-    if (ev.key === "?" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) { $("keys-modal").hidden = false; }
+    // ? opens the sheet and closes it again, as in the TUI. Not over the
+    // pager, which takes every key as the TUI's does (the sheet would open
+    // under it, and esc would close the pager instead).
+    if (ev.key === "?" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && $("pager-modal").hidden) {
+      if ($("keys-modal").hidden) openKeys(); else $("keys-modal").hidden = true;
+      return;
+    }
     if (ev.key === "Escape" && !$("keys-modal").hidden) { $("keys-modal").hidden = true; }
   });
   $("needs-open").addEventListener("click", () => open("chat"));
@@ -834,6 +1391,34 @@ function wire() {
   $("win-max").addEventListener("click", () => win.toggleMaximize());
   $("win-close").addEventListener("click", () => win.close());
   $("blocked-close").addEventListener("click", () => win.close());
+  // The window has no frame, so its edges are the page's: a press on one
+  // asks the window manager to resize from that side (#70). Only the left
+  // button, and not when maximised (the strips are hidden then).
+  for (const h of document.querySelectorAll("[data-resize]")) {
+    h.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      win.startResizeDragging(h.dataset.resize);
+    });
+  }
+  // Tauri's GTK hook takes BORDERLESS_RESIZE_INSET (5) times GDK's integer
+  // scale as the edge, in the same logical pixels the page has; WebKitGTK's
+  // devicePixelRatio is that scale. The strips match it exactly.
+  const syncBand = () => document.documentElement.style.setProperty("--rz", resizeBand(window.devicePixelRatio) + "px");
+  syncBand();
+  // Moving to a display of another scale changes the ratio without a resize.
+  const watchScale = () => {
+    const q = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    if (q.addEventListener) q.addEventListener("change", () => { syncBand(); watchScale(); }, { once: true });
+  };
+  watchScale();
+  const syncMaximized = () => {
+    syncBand();
+    return win.isMaximized().then((m) => { document.body.classList.toggle("maximized", m); }, () => {});
+  };
+  syncMaximized();
+  win.onResized(syncMaximized);
   // Double-clicking the title bar maximises, as window managers do. Tauri
   // already does it on the drag regions themselves; toggling there too
   // undid it, so only the bits between them (the crumbs' text) come here.
@@ -859,18 +1444,62 @@ function wire() {
 document.addEventListener("DOMContentLoaded", () => {
   wire();
   tauri.event.listen("notice", (e) => toast(String(e.payload)));
+  loadKeys();
   // The TUI's /help, from search or typed: the shortcuts sheet.
-  tauri.event.listen("help", () => { $("keys-modal").hidden = false; });
+  tauri.event.listen("help", () => openKeys());
   // A file to edit, where the TUI would open $EDITOR.
+  // It stays open, with its text, until the controller says the save
+  // went through ("edit-saved"): a file changed or deleted since it was
+  // opened, or a write that fails, leaves the draft here to save again.
+  const editIdle = (label) => {
+    $("edit-ok").disabled = false;
+    $("edit-ok").textContent = label || "Save";
+  };
   tauri.event.listen("edit", (e) => {
     $("edit-title").textContent = "Edit " + e.payload.title;
     $("edit-path").textContent = e.payload.path;
     $("edit-text").value = e.payload.text;
+    $("edit-error").hidden = true;
+    $("edit-error").textContent = "";
+    editIdle();
     $("edit-modal").hidden = false;
     $("edit-text").focus();
   });
-  $("edit-ok").addEventListener("click", () => { $("edit-modal").hidden = true; call("edit_save", { text: $("edit-text").value }); });
-  $("edit-cancel").addEventListener("click", () => { $("edit-modal").hidden = true; call("edit_save", { text: null }); });
-  // Listen first, then ask: the answer is a "state" event.
-  tauri.event.listen("state", (e) => draw(e.payload)).then(() => invoke("hello"));
+  tauri.event.listen("edit-saved", (e) => {
+    const r = e.payload || {};
+    if (r.ok) {
+      $("edit-modal").hidden = true;
+      editIdle();
+      return;
+    }
+    $("edit-error").textContent = r.message || "Nothing was saved.";
+    $("edit-error").hidden = false;
+    editIdle(r.conflict ? "Save over it" : "Save");
+  });
+  $("edit-ok").addEventListener("click", () => {
+    if ($("edit-ok").disabled) return;
+    // One save at a time: a second click can't write over a conflict
+    // before its message is read.
+    $("edit-ok").disabled = true;
+    $("edit-ok").textContent = "Saving…";
+    invoke("edit_save", { text: $("edit-text").value }).catch((err) => {
+      $("edit-error").textContent = "Nothing was saved: " + String(err);
+      $("edit-error").hidden = false;
+      editIdle();
+    });
+  });
+  $("edit-cancel").addEventListener("click", () => {
+    $("edit-modal").hidden = true;
+    editIdle();
+    call("edit_save", { text: null });
+  });
+  // What was remembered (the lists' filters, the panes' widths) first, so
+  // the first draw has it; then listen, then ask: the answer is a "state"
+  // event. Nothing remembered, or no answer, starts as before.
+  Promise.resolve()
+    .then(() => invoke("remembered"))
+    .then((r) => applyRemembered(r))
+    .catch(() => {})
+    .then(() => tauri.event.listen("state", (e) => draw(e.payload)))
+    .then(() => invoke("hello"));
 });

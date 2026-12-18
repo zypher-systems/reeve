@@ -225,15 +225,15 @@ static NETRC: LazyLock<Regex> = LazyLock::new(|| {
 /// A `.pgpass` line: `host:port:database:user:password`, a `\:` or `\\`
 /// inside any field escaped (the host too: `\:\:1`), the host not a bare number (`10:30:45:…` is a
 /// time). As a line of its own (its number before it or not) the password
-/// is the rest of the line, spaces and tabs included (a passphrase), less
-/// whitespace at either end; a line with another unescaped `:` after it
+/// is the rest of the line, spaces and tabs included (a passphrase, which
+/// may start with one), less whitespace at its end; a line with another unescaped `:` after it
 /// has a field too many and isn't one. As a word among others (a log line
 /// quoting it) it ends at the next space.
 static PGPASS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?m)^(?:[ \t]*[0-9]+(?:  |\t|:))?[+\-]?",
         r"(?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*:(?:[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
-        r"((?:[^:\\\s]|\\[^\n])(?:(?:[^:\\\n]|\\[^\n])*(?:[^:\\\s]|\\[^\n]))?)[ \t]*\r?$",
+        r"([ \t]*(?:[^:\\\s]|\\[^\n])(?:(?:[^:\\\n]|\\[^\n])*(?:[^:\\\s]|\\[^\n]))?)[ \t]*\r?$",
         r"|[ \t](?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*:(?:[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
         r"((?:[^:\s\\]|\\.)+)(?:[ \t]|$)"
     ))
@@ -316,7 +316,9 @@ pub struct Masker {
     /// without that context: a placeholder in documentation (a quoted
     /// `"<your-api-key>"`), and a URL password of only letters that
     /// repeats its user name (`nginx:nginx@`, a service's default), which
-    /// the user name beside it discloses anyway.
+    /// the user name beside it discloses anyway. Also a span the
+    /// known-secret pass masked that wasn't an entry yet: pieces of known
+    /// secrets, which those find again.
     context_only: HashSet<usize>,
 }
 
@@ -344,10 +346,13 @@ struct Pattern {
     entry: usize,
     /// It counts only as a whole token.
     token: bool,
-    /// Only the first [`LONG_PREFIX`] bytes of a long secret, read on as
-    /// far as the text matches it (the secret's whole value is a pattern
-    /// too).
+    /// Only the first [`MIN_KNOWN`] characters of a long secret, read on
+    /// as far as the text matches it (the secret's whole value is a
+    /// pattern too).
     prefix: bool,
+    /// Only the last [`MIN_KNOWN`] characters of a long secret, read back
+    /// as far as the text before it matches the secret's end.
+    suffix: bool,
     /// Only its first (`Head`) or last (`Tail`) this many bytes: a read
     /// cut short shows part of a secret.
     part: Part,
@@ -361,13 +366,25 @@ enum Part {
     Tail(usize),
 }
 
+/// One finder of a [`Tier`]: values over [`LONG_KNOWN`] bytes in one, the
+/// rest (shorter values, and the starts and ends of all) in another. A
+/// short pattern beside a long periodic value (six backslashes beside
+/// twenty thousand) makes every state on the long one's path a match, and
+/// one finder of both took seconds to build.
+#[derive(Debug, Clone)]
+struct Finder {
+    finder: AhoCorasick,
+    /// What each of its patterns is.
+    ids: Vec<Pattern>,
+}
+
 /// Some of the known secrets, found all at once.
 #[derive(Debug, Clone)]
 struct Tier {
-    /// `None` if it couldn't be built: every text is then held back
+    /// `None` if they couldn't be built: every text is then held back
     /// rather than sent unchecked.
-    finder: Option<AhoCorasick>,
-    /// What each pattern is.
+    finders: Option<Vec<Finder>>,
+    /// Every pattern in it.
     ids: Vec<Pattern>,
     /// Their length in all.
     bytes: usize,
@@ -580,6 +597,17 @@ impl Masker {
                 if matches!(quote, Quote::Bare) {
                     self.bare_prefix(&real);
                 }
+                // A `.pgpass` password that starts with a space or tab is
+                // restored as written, and looked for without them too: a
+                // later read shows it at a line's start or after other
+                // punctuation, where the space isn't.
+                let bare = real.trim_start_matches([' ', '\t']);
+                if matches!(rule, Rule::Pgpass) && bare.len() < real.len() && !bare.is_empty() {
+                    let bare = bare.to_string();
+                    self.placeholder(Kind::Secret, &bare);
+                    // Its unescaped spellings too (`a\:b` read back as `a:b`).
+                    self.secret_forms(&bare, quote);
+                }
                 // Every credential a rule accepts is looked for later,
                 // a `.pgpass` passphrase with spaces included. Only a URL
                 // password of only letters that repeats its user name
@@ -743,43 +771,52 @@ impl Masker {
                 entry: i,
                 token,
                 prefix: false,
+                suffix: false,
                 part: Part::Whole,
             });
-            if e.real.len() > LONG_KNOWN {
-                fresh.push(Pattern {
-                    entry: i,
-                    token,
-                    prefix: true,
-                    part: Part::Whole,
-                });
-            } else {
-                // A read cut short (a capped read, a search's cut line, a
-                // shell's head and tail) shows a secret's start or end:
-                // each start and end of [`MIN_KNOWN`] characters or more
-                // is looked for too, but only where it stands as a whole
-                // token, where the cut was (`Kq7wZ2mXb9…`, `…mXb9TrLp`):
-                // inside a longer word it is another value that shares
-                // its start (`Zq0002901` beside `Zq0002999`).
-                let real = e.real.as_str();
-                let cuts: Vec<usize> = real.char_indices().map(|(b, _)| b).skip(1).collect();
-                for &b in &cuts {
-                    for (part, piece) in [
-                        (Part::Head(b), &real[..b]),
-                        (Part::Tail(real.len() - b), &real[b..]),
-                    ] {
-                        if piece.chars().count() < MIN_KNOWN {
-                            continue;
-                        }
-                        if matches!(known_mode(piece), Mode::Skip) {
-                            continue;
-                        }
-                        fresh.push(Pattern {
-                            entry: i,
-                            token: true,
-                            prefix: false,
-                            part,
-                        });
+            // A read cut short (a capped read, a search's cut line, a
+            // shell's head and tail) shows a secret's start or end: each
+            // start and end of [`MIN_KNOWN`] characters or more is looked
+            // for too, but only where it stands as a whole token, where
+            // the cut was (`Kq7wZ2mXb9…`, `…mXb9TrLp`): inside a longer
+            // word it is another value that shares its start (`Zq0002901`
+            // beside `Zq0002999`).
+            let real = e.real.as_str();
+            if real.len() > LONG_KNOWN {
+                // A long secret by its first and last [`MIN_KNOWN`]
+                // characters, read on (or back) as far as the text matches
+                // it: two patterns, not one per start and end, so what it
+                // adds stays the same however long it is.
+                for (prefix, suffix) in [(true, false), (false, true)] {
+                    fresh.push(Pattern {
+                        entry: i,
+                        token,
+                        prefix,
+                        suffix,
+                        part: Part::Whole,
+                    });
+                }
+                continue;
+            }
+            let cuts: Vec<usize> = real.char_indices().map(|(b, _)| b).skip(1).collect();
+            for &b in &cuts {
+                for (part, piece) in [
+                    (Part::Head(b), &real[..b]),
+                    (Part::Tail(real.len() - b), &real[b..]),
+                ] {
+                    if piece.chars().count() < MIN_KNOWN {
+                        continue;
                     }
+                    if matches!(known_mode(piece), Mode::Skip) {
+                        continue;
+                    }
+                    fresh.push(Pattern {
+                        entry: i,
+                        token: true,
+                        prefix: false,
+                        suffix: false,
+                        part,
+                    });
                 }
             }
         }
@@ -789,7 +826,7 @@ impl Masker {
         let bytes = fresh.iter().map(|&p| self.pattern(p).len()).sum();
         let tiers = &mut self.known.tiers;
         tiers.push(Tier {
-            finder: None,
+            finders: None,
             ids: fresh,
             bytes,
         });
@@ -804,11 +841,23 @@ impl Masker {
         // secret occurs is reported, so one that starts inside another is
         // never hidden by it. An NFA, not a DFA, which is slow to build for
         // a long periodic value.
-        tier.finder = AhoCorasick::builder()
-            .match_kind(MatchKind::Standard)
-            .kind(Some(AhoCorasickKind::ContiguousNFA))
-            .build(tier.ids.iter().map(|&p| pattern(&self.entries, p)))
-            .ok();
+        let entries = &self.entries;
+        let (long, short): (Vec<Pattern>, Vec<Pattern>) = tier
+            .ids
+            .iter()
+            .partition(|&&p| pattern(entries, p).len() > LONG_KNOWN);
+        tier.finders = [short, long]
+            .into_iter()
+            .filter(|ids| !ids.is_empty())
+            .map(|ids| {
+                AhoCorasick::builder()
+                    .match_kind(MatchKind::Standard)
+                    .kind(Some(AhoCorasickKind::ContiguousNFA))
+                    .build(ids.iter().map(|&p| pattern(entries, p)))
+                    .ok()
+                    .map(|finder| Finder { finder, ids })
+            })
+            .collect();
     }
 
     /// What `p` looks for.
@@ -831,15 +880,19 @@ impl Masker {
     /// own, so it restores exactly.
     ///
     /// A long secret's prefix match is read on as far as the text matches
-    /// it (a cut-short read); its whole value is matched on its own too,
-    /// so a prefix two secrets share never stands in for either.
+    /// it, and its suffix match read back as far as the text before it
+    /// matches its end (a cut-short read keeps its head, its tail, or
+    /// both). [`LONG_PREFIX`] bytes or more of it count anywhere, a
+    /// shorter part only as a whole token, as a short secret's starts and
+    /// ends do. Its whole value is matched on its own too, so a prefix two
+    /// secrets share never stands in for either.
     ///
-    /// Each match costs a fixed amount (and reading a prefix on, one per
-    /// 64 bytes), and a text is checked for at most [`KNOWN_MATCHES`] of
-    /// them or [`KNOWN_PER_BYTE`] per byte, whichever is more, so time
-    /// stays linear in its length. A text built to hold
-    /// more (many nested secrets repeated) fails closed: from where a match
-    /// could still be unresolved to its end, it is replaced by
+    /// Each match costs a fixed amount (and reading a prefix on or a
+    /// suffix back, one more per 64 bytes), and a text is checked for at
+    /// most [`KNOWN_MATCHES`] of them or [`KNOWN_PER_BYTE`] per byte,
+    /// whichever is more, so time stays linear in its length. A text built
+    /// to hold more (many nested secrets repeated) fails closed: from where
+    /// a match could still be unresolved to its end, it is replaced by
     /// [`HELD_BACK`], and no part of a known secret is sent.
     fn known_secrets(&mut self, text: &str) -> String {
         self.refresh_known();
@@ -849,14 +902,18 @@ impl Masker {
         }
         let Some(finders) = tiers
             .iter()
-            .map(|t| t.finder.as_ref())
+            .map(|t| t.finders.as_ref())
             .collect::<Option<Vec<_>>>()
+            .map(|f| f.into_iter().flatten().collect::<Vec<_>>())
         else {
             return HELD_BACK.to_string();
         };
+        // How far before its end a match can start. A long secret's end,
+        // read back, reaches no further than the secret is long, and its
+        // whole value is a pattern in the same tier.
         let longest = finders
             .iter()
-            .map(|f| f.max_pattern_len())
+            .map(|f| f.finder.max_pattern_len())
             .max()
             .unwrap_or(0);
         // The placeholders in the text, and where each run of adjacent
@@ -877,6 +934,11 @@ impl Masker {
             let k = holes.partition_point(|h| h.0 < at);
             (k > 0 && holes[k - 1].1 > at).then(|| holes[k - 1].0)
         };
+        // Where the placeholder that `at` falls strictly inside ends.
+        let hole_end = |at: usize| {
+            let k = holes.partition_point(|h| h.0 < at);
+            (k > 0 && holes[k - 1].1 > at).then(|| holes[k - 1].1)
+        };
         let splits = |at: usize| hole_at(at).is_some();
         // `text[s..e]` is only placeholders.
         let only_placeholders = |s: usize, e: usize| {
@@ -889,11 +951,11 @@ impl Masker {
         // Accepted matches, merged where they overlap: disjoint, in order.
         let mut spans: Vec<(usize, usize)> = Vec::new();
         let mut held = None;
-        // Each tier's matches come in order of where they end; the
+        // Each finder's matches come in order of where they end; the
         // earliest-ending of their next ones is taken, so all of them do.
         let mut each: Vec<_> = finders
             .iter()
-            .map(|f| f.find_overlapping_iter(text))
+            .map(|f| f.finder.find_overlapping_iter(text))
             .collect();
         let mut next: Vec<_> = each.iter_mut().map(|i| i.next()).collect();
         // Matches checked, and every 64 bytes a long secret's prefix is
@@ -922,18 +984,35 @@ impl Masker {
                 held = Some(from);
                 break;
             }
-            let p = tiers[k].ids[m.pattern().as_usize()];
-            let (s, mut e) = (m.start(), m.end());
+            let p = finders[k].ids[m.pattern().as_usize()];
+            let (mut s, mut e) = (m.start(), m.end());
+            let mut token = p.token;
             if p.prefix {
                 // As far as the text goes on matching it (a cut-short
                 // read shows only part of it); the whole of it is a
                 // pattern of its own.
-                let mut n = common_prefix(&bytes[s..], self.entries[p.entry].real.as_bytes());
+                let real = self.entries[p.entry].real.as_str();
+                let mut n = common_prefix(&bytes[s..], real.as_bytes());
                 while !text.is_char_boundary(s + n) {
                     n -= 1;
                 }
                 work += n / 64;
-                e = e.max(s + n);
+                e = s + n;
+                if n < long_head(real) || token {
+                    // Less than [`LONG_PREFIX`] of it, only as a whole
+                    // token: the longest start that ends where a word
+                    // does, as a shorter secret's starts are found.
+                    token = true;
+                    if e < bytes.len() && word(bytes[e]) {
+                        let shorter = (m.len()..n.min(long_head(real)))
+                            .rev()
+                            .find(|&b| !word(bytes[s + b]) && text.is_char_boundary(s + b));
+                        let Some(b) = shorter else {
+                            continue;
+                        };
+                        e = s + b;
+                    }
+                }
                 if let Some(at) = hole_at(e) {
                     e = at;
                 }
@@ -941,7 +1020,35 @@ impl Masker {
                     continue;
                 }
             }
-            let token = p.token;
+            if p.suffix {
+                // As far back as the text goes on matching its end, the
+                // same way.
+                let real = self.entries[p.entry].real.as_str();
+                let mut n = common_suffix(&bytes[..e], real.as_bytes());
+                while !text.is_char_boundary(e - n) {
+                    n -= 1;
+                }
+                work += n / 64;
+                s = e - n;
+                if n < long_tail(real) || token {
+                    token = true;
+                    if s > 0 && word(bytes[s - 1]) {
+                        let shorter = (m.len()..n.min(long_tail(real)))
+                            .rev()
+                            .find(|&k| !word(bytes[e - k - 1]) && text.is_char_boundary(e - k));
+                        let Some(k) = shorter else {
+                            continue;
+                        };
+                        s = e - k;
+                    }
+                }
+                if let Some(at) = hole_end(s) {
+                    s = at;
+                }
+                if e <= s {
+                    continue;
+                }
+            }
             if token && ((s > 0 && word(bytes[s - 1])) || (e < bytes.len() && word(bytes[e]))) {
                 continue;
             }
@@ -966,8 +1073,15 @@ impl Masker {
         for (s, e) in spans {
             out.push_str(&text[last..s]);
             // One secret's own value gets its placeholder; overlapping
-            // ones together are registered as one.
+            // ones together are registered as one. A span that is new (a
+            // start or end of one read cut short, or several together) is
+            // made only of known secrets, which find it again: it is not
+            // looked for on its own, or each piece of a long secret a
+            // text shows would add patterns of its own, as many bytes as
+            // the square of its length, to every later call.
+            let fresh = self.entries.len();
             let p = self.placeholder(Kind::Secret, &text[s..e]);
+            self.context_only.extend(fresh..self.entries.len());
             out.push_str(&p);
             last = e;
         }
@@ -1272,11 +1386,14 @@ const KNOWN_MATCHES: usize = 200_000;
 const KNOWN_PER_BYTE: usize = 8;
 
 /// A known secret longer than this, in bytes, is looked for by its first
-/// [`LONG_PREFIX`] bytes too, read on as far as the text matches it: a
-/// read that cuts it short still has what it shows of it masked.
+/// [`MIN_KNOWN`] characters too, read on as far as the text matches it,
+/// and by its last, read back the same way: a read that cuts it short,
+/// keeping its head, its tail or both, still has what it shows of it
+/// masked. A shorter secret is looked for by every start and end instead.
 const LONG_KNOWN: usize = 256;
 
-/// How much of a long secret starts a match on its own.
+/// How much of a long secret's start or end a read shows before it is
+/// masked wherever it is, not only as a whole token.
 const LONG_PREFIX: usize = 64;
 
 /// What replaces the rest of a text that holds too many known-secret
@@ -1551,8 +1668,9 @@ fn port_and_query(v: &str) -> bool {
     })
 }
 
-/// What a known-secret pattern looks for: a secret's whole value, or the
-/// first [`LONG_PREFIX`] bytes of a long one.
+/// What a known-secret pattern looks for: a secret's whole value, a start
+/// or end of it, or the first or last [`MIN_KNOWN`] characters of a long
+/// one.
 fn pattern(entries: &[Entry], p: Pattern) -> &str {
     let real = entries[p.entry].real.as_str();
     match p.part {
@@ -1560,14 +1678,42 @@ fn pattern(entries: &[Entry], p: Pattern) -> &str {
         Part::Tail(n) => return &real[real.len() - n..],
         Part::Whole => {}
     }
-    if !p.prefix {
-        return real;
+    if p.prefix {
+        let n = real
+            .char_indices()
+            .nth(MIN_KNOWN)
+            .map_or(real.len(), |(b, _)| b);
+        return &real[..n];
     }
-    let mut n = LONG_PREFIX;
+    if p.suffix {
+        let n = real
+            .char_indices()
+            .rev()
+            .nth(MIN_KNOWN - 1)
+            .map_or(0, |(b, _)| b);
+        return &real[n..];
+    }
+    real
+}
+
+/// How much of a long secret's start, in bytes, a `prefix` match reads on
+/// to before it counts anywhere: [`LONG_PREFIX`], fewer if that would cut
+/// a character.
+fn long_head(real: &str) -> usize {
+    let mut n = LONG_PREFIX.min(real.len());
     while !real.is_char_boundary(n) {
         n -= 1;
     }
-    &real[..n]
+    n
+}
+
+/// The same for its end and a `suffix` match.
+fn long_tail(real: &str) -> usize {
+    let mut n = LONG_PREFIX.min(real.len());
+    while !real.is_char_boundary(real.len() - n) {
+        n -= 1;
+    }
+    n
 }
 
 /// How many bytes `a` and `b` start with in common.
@@ -1578,6 +1724,20 @@ fn common_prefix(a: &[u8], b: &[u8]) -> usize {
         i += 64;
     }
     while i < n && a[i] == b[i] {
+        i += 1;
+    }
+    i
+}
+
+/// How many bytes `a` and `b` end with in common.
+fn common_suffix(a: &[u8], b: &[u8]) -> usize {
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[a.len() - n..], &b[b.len() - n..]);
+    let mut i = 0;
+    while i + 64 <= n && a[n - i - 64..n - i] == b[n - i - 64..n - i] {
+        i += 64;
+    }
+    while i < n && a[n - i - 1] == b[n - i - 1] {
         i += 1;
     }
     i
@@ -2452,6 +2612,9 @@ impl Provider for MaskingProvider {
 
 #[cfg(test)]
 mod tests {
+    // The timing tests below allow 30 s in a debug build: each takes a few
+    // seconds here, two or three times that on a CI runner busy with other
+    // jobs, and a quadratic slip would take minutes.
     use super::*;
     use crate::llm::{Message, ReplayProvider};
 
@@ -2860,7 +3023,7 @@ mod tests {
             &out[..200]
         );
         assert_eq!(m.unmask(&out, true), big);
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 
     /// A short `.netrc` or URL password that is a common word (`root`,
@@ -2923,18 +3086,24 @@ mod tests {
         }
     }
 
-    /// `grep -n` output and log lines shaped `file:N:word:word: text`
-    /// aren't `.pgpass` lines: a password doesn't start with a space.
+    /// A `.pgpass` password may start with a space, so `grep -n` output
+    /// shaped exactly `file:N:word:word: text` reads as a `.pgpass` line
+    /// and is masked: the safe mistake. Compiler messages
+    /// (`main.c:12:5: error: …`) and ordinary `grep -n` lines, whose
+    /// fields hold spaces, stay readable.
     #[test]
     fn a_grep_line_is_not_a_pgpass_line() {
         let mut m = masker(Level::Standard);
         for text in [
-            "notes.txt:3:TODO:fix: handle the timeout case quickly",
-            "src/main.rs:12:warning:unused: variable `x`",
+            "main.c:12:5: error: expected ';' before '}' token",
+            "src/main.rs:12:    let x: Foo = bar();",
+            "notes.txt:3: TODO: fix the timeout",
         ] {
             assert_eq!(m.mask(text), text);
         }
         assert!(m.entries().iter().all(|e| e.kind != Kind::Secret));
+        let out = m.mask("notes.txt:3:TODO:fix: handle the timeout case quickly");
+        assert_eq!(out, "notes.txt:3:TODO:fix:<secret1>");
     }
 
     /// A huge periodic value (`aaaa…`, `PASS=PASS=…`, a run of
@@ -2970,9 +3139,119 @@ mod tests {
         m.mask(&format!("PASSWORD={v}"));
         assert_eq!(m.mask(&format!("[{v}]")), "[<secret1>]");
         let took = t.elapsed();
-        // About 2 s in a debug build here and 6 s on a busy CI runner; a
-        // quadratic slip takes minutes.
-        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        // About 2 s in a debug build here and 6 s on a busy CI runner.
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+    }
+
+    /// A long, unpatterned secret of `n` letters and digits.
+    fn long_secret(n: usize) -> String {
+        const ABC: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                ABC[(x % ABC.len() as u64) as usize] as char
+            })
+            .collect()
+    }
+
+    /// No run of [`MIN_KNOWN`] characters of `secret` is in `out`.
+    fn none_of(secret: &str, out: &str) {
+        for i in 0..=secret.len() - MIN_KNOWN {
+            let piece = &secret[i..i + MIN_KNOWN];
+            assert!(!out.contains(piece), "`{piece}` (at {i}) is in {out}");
+        }
+    }
+
+    /// A secret over [`LONG_KNOWN`] bytes was looked for by its whole
+    /// value and its first [`LONG_PREFIX`] bytes only: a capped read that
+    /// kept its tail, or a start or end shorter than that, was sent.
+    #[test]
+    fn a_long_known_secret_cut_short_is_masked_at_both_ends() {
+        for n in [300, 1000] {
+            let v = long_secret(n);
+            let mut m = masker(Level::Standard);
+            assert_eq!(m.mask(&format!("DB_PASSWORD={v}")), "DB_PASSWORD=<secret1>");
+            let cut = "\n… [12 lines omitted] …\n";
+            for text in [
+                format!("{}{cut}done", &v[..100]),
+                format!("start{cut}{}", &v[n - 100..]),
+                format!("{}{cut}{}", &v[..100], &v[n - 100..]),
+                format!("{}{cut}{}\n", &v[..200], &v[n - 70..]),
+                cap_like(&format!("x={v}\nmore output\n"), 160),
+            ] {
+                let out = m.mask(&text);
+                none_of(&v, &out);
+                assert_eq!(m.unmask(&out, true), text, "{n}: it restores whole");
+                assert_eq!(m.mask(&out), out, "{n}: masking twice changes nothing");
+            }
+            for k in [10, 40] {
+                for piece in [&v[..k], &v[n - k..]] {
+                    let text = format!("got {piece} back\n");
+                    let out = m.mask(&text);
+                    none_of(&v, &out);
+                    assert_eq!(m.unmask(&out, true), text);
+                }
+            }
+            // A short start or end inside a longer word is another value.
+            let keep = format!("x{}y", &v[..10]);
+            assert_eq!(m.mask(&keep), keep);
+        }
+        // A start or end that stops at a dash in the secret, where the
+        // text goes on with another word, as a short secret's would.
+        let v = format!("Kq7wZ2-{}-mXb9TrLp", long_secret(300));
+        let mut m = masker(Level::Standard);
+        assert_eq!(m.mask(&format!("DB_PASSWORD={v}")), "DB_PASSWORD=<secret1>");
+        let out = m.mask("Kq7wZ2-other and other-mXb9TrLp");
+        assert_eq!(out, "<secret2>-other and other-<secret3>");
+    }
+
+    /// The bytes of every known-secret pattern.
+    fn pattern_bytes(m: &Masker) -> usize {
+        m.known.tiers.iter().map(|t| t.bytes).sum()
+    }
+
+    /// Each start and end of a secret a text showed became a known secret
+    /// of its own, and each of those up to [`LONG_KNOWN`] bytes added a
+    /// pattern for every start and end of it: a text of cut-short reads
+    /// made the next call take seconds and gigabytes. The pieces are
+    /// masked, restore, and add no patterns.
+    #[test]
+    fn pieces_of_a_known_secret_add_no_patterns() {
+        for n in [100, 600] {
+            let v = long_secret(n);
+            let mut m = masker(Level::Standard);
+            assert_eq!(m.mask(&format!("DB_PASSWORD={v}")), "DB_PASSWORD=<secret1>");
+            m.mask("hello world");
+            let before = pattern_bytes(&m);
+            let mut text = String::new();
+            for k in (MIN_KNOWN..n.min(257)).step_by(7) {
+                text.push_str(&format!("{}\n{}\n", &v[..k], &v[n - k..]));
+            }
+            let out = m.mask(&text);
+            none_of(&v, &out);
+            assert_eq!(m.unmask(&out, true), text);
+            assert_eq!(m.mask(&out), out);
+            assert_eq!(m.mask("hello world"), "hello world");
+            assert_eq!(pattern_bytes(&m), before, "{n}");
+            // Seen again, a piece gets the same placeholder.
+            let piece = format!("{}\n", &v[..20]);
+            let again = m.mask(&piece);
+            assert!(out.contains(&again), "{again}");
+        }
+    }
+
+    /// The head and tail of a long text, as a capped tool read keeps them.
+    fn cap_like(text: &str, max: usize) -> String {
+        let head = max * 2 / 3;
+        let tail = text.len() - max / 3;
+        format!(
+            "{}\n… [1 lines omitted] …\n{}",
+            &text[..head],
+            &text[tail..]
+        )
     }
 
     /// Nested known secrets (`a1a1a1`, `a1a1a1a1`, …) in a long run of
@@ -2992,7 +3271,7 @@ mod tests {
         let took = t.elapsed();
         assert!(!out.contains("a1a1a1"), "{}", &out[..200.min(out.len())]);
         assert!(out.ends_with(HELD_BACK), "{}", &out[..200.min(out.len())]);
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
         // A short run is masked as one secret, or held back too: the
         // starts and ends of 200 nested secrets are many matches. Either
         // way no part of one is sent.
@@ -3017,7 +3296,7 @@ mod tests {
             m.mask("Zq0000007xYw Zq0002999xYw"),
             "<secret8> <secret3000>"
         );
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 
     /// A large read of non-ASCII text (built to be slow to scan) is
@@ -3030,7 +3309,7 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(m.mask(&text), text);
         let took = t.elapsed();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 
     /// A default or dictionary password is still a credential: looked for
@@ -3145,7 +3424,7 @@ mod tests {
         assert_eq!(m.mask(&big), big);
         assert_eq!(m.mask("x \u{4E07}1x y"), "x <secret8> y");
         let took = t.elapsed();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 
     #[test]

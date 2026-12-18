@@ -41,6 +41,7 @@
         <div class="titlebar-right">
           <span class="pill pill-warn" id="yolo-pill" hidden title="Auto-approve is on: approvals are answered yes; receipts and snapshots are still taken, and the safeguard floor still asks">YOLO</span>
           <button class="chip chip-update" id="update-chip" type="button" hidden title="A newer Reeve: click for how to update"></button>
+          <span class="chip chip-plain" id="battery-chip" hidden></span>
           <button class="chip" id="spend-chip" type="button" title="Open spend"></button>
           <button type="button" class="winbtn help" id="help-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
           <div class="winbtns">
@@ -129,18 +130,36 @@
     <div class="modal-card keys-card">
       <h2 id="keys-title">Keyboard shortcuts</h2>
       <p class="modal-sub">Everything is a click away; these are for when your hands are on the keys.</p>
-      <dl class="keys">
-        <dt><kbd>F1</kbd>–<kbd>F8</kbd></dt><dd>Needs you, Health, Findings, Activity, Spend, Changed, Orders, Memory</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>B</kbd></dt><dd>The board</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>L</kbd></dt><dd>The chat, ready to type</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Search everything</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>N</kbd></dt><dd>New session</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>,</kbd></dt><dd>Settings</dd>
-        <dt><kbd>Enter</kbd></dt><dd>Send; <kbd>Shift</kbd> <kbd>Enter</kbd> for a new line</dd>
-        <dt><kbd>Esc</kbd></dt><dd>Close a menu; in the message box, stop Reeve</dd>
-        <dt><kbd>?</kbd></dt><dd>This sheet</dd>
-      </dl>
+      <!-- Built from reeve-app's table of keys (the TUI's /help draws the
+           same one): keysSheet in app.js. -->
+      <div class="keys-scroll" id="keys-list" tabindex="-1"></div>
       <div class="modal-buttons"><button type="button" class="btn btn-primary" id="keys-close">Close</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="pager-modal" hidden role="dialog" aria-modal="true" aria-labelledby="pager-title">
+    <div class="modal-card pager-card">
+      <div class="pager-head">
+        <h2 id="pager-title"></h2>
+        <span class="pager-pos mono" id="pager-pos"></span>
+      </div>
+      <form class="pager-search" id="pager-search" role="search">
+        <input type="search" id="pager-query" placeholder="Find in it" aria-label="Find in it" spellcheck="false">
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-find-prev" title="The one before (Shift+Enter)">Previous</button>
+        <button type="submit" class="btn btn-secondary btn-sm" id="pager-find-next" title="The next one (Enter)">Next</button>
+      </form>
+      <div class="pager-rows diff" id="pager-rows" tabindex="0" aria-label="The rows"></div>
+      <p class="modal-note warn" id="pager-note" role="status" hidden></p>
+      <div class="modal-buttons pager-buttons">
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-older" title="The step before this one">Older step</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-newer" title="The step after this one">Newer step</button>
+        <span class="fill"></span>
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-start">Start</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="pager-prev">Earlier rows</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="pager-next">Later rows</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-end">End</button>
+        <button type="button" class="btn btn-primary btn-sm" id="pager-close">Close</button>
+      </div>
     </div>
   </div>
 
@@ -150,6 +169,7 @@
       <p class="modal-sub mono" id="edit-path"></p>
       <textarea id="edit-text" spellcheck="false" aria-label="The file"></textarea>
       <p class="modal-note">Saved as you'd save it in an editor; Reeve checks it and writes a receipt.</p>
+      <p class="modal-note bad" id="edit-error" role="alert" hidden></p>
       <div class="modal-buttons">
         <button type="button" class="btn btn-ghost" id="edit-cancel">Cancel</button>
         <button type="button" class="btn btn-primary" id="edit-ok">Save</button>
@@ -166,6 +186,19 @@
       <p id="blocked-why"></p>
       <button type="button" class="btn btn-ghost" id="blocked-close">Close</button>
     </div>
+  </div>
+
+  <!-- The window draws no frame of its own (decorations: false), so these
+       thin strips along its edges and corners resize it (#70). -->
+  <div class="resize-edges" aria-hidden="true">
+    <div class="rz rz-n" data-resize="North"></div>
+    <div class="rz rz-s" data-resize="South"></div>
+    <div class="rz rz-w" data-resize="West"></div>
+    <div class="rz rz-e" data-resize="East"></div>
+    <div class="rz rz-nw" data-resize="NorthWest"></div>
+    <div class="rz rz-ne" data-resize="NorthEast"></div>
+    <div class="rz rz-sw" data-resize="SouthWest"></div>
+    <div class="rz rz-se" data-resize="SouthEast"></div>
   </div>
 
   <script src="app.js"></script>

@@ -24,37 +24,67 @@ use reeve_core::config::Config;
 use reeve_observer::Sampler;
 
 use crate::draw::draw;
+use crate::mouse::Mouse;
 use crate::theme::{ColorMode, Theme};
-use crate::view::{Screen, Speaker, View};
+use crate::view::View;
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
 /// Run the TUI until the user quits.
 pub fn run(cfg: Config, home: PathBuf) -> io::Result<()> {
     let mode = ColorMode::detect(&cfg.ui.colors, |k| std::env::var(k).ok());
-    let mut theme_source = crate::theme::ThemeSource::new(
-        &cfg.ui.theme,
-        mode,
-        &home,
-        reeve_core::update::user_home().as_deref(),
-    );
-    let mut theme = theme_source
-        .changed()
-        .unwrap_or_else(|| Theme::named(&cfg.ui.theme, mode));
     let (mut app, mut view, ui_rx) = App::start(cfg, home, "tui").map_err(io::Error::other)?;
+    let mut shown = Shown::new(&view, mode);
 
-    let mouse = app.cfg.ui.mouse;
+    let mut mouse = app.cfg.ui.mouse;
     let mut term = setup(mouse)?;
     let result = event_loop(
-        &mut term,
-        &mut view,
-        &mut theme,
-        &mut theme_source,
-        &ui_rx,
-        &mut app,
+        &mut term, &mut view, &mut shown, &mut mouse, &ui_rx, &mut app,
     );
     restore(mouse);
+    // A filter picked in the last half second is still waiting to be saved.
+    app.remember.flush();
     result
+}
+
+/// The theme on screen, made again only when what it's made from changes:
+/// the setting (Omarchy's current theme, a custom file), or the pick in
+/// `/appearance`, which the screen previews while it's open.
+pub(crate) struct Shown {
+    mode: ColorMode,
+    look: reeve_app::ui::Look,
+    pub(crate) theme: Theme,
+}
+
+impl Shown {
+    pub(crate) fn new(view: &View, mode: ColorMode) -> Self {
+        let look = wanted(view).clone();
+        Self {
+            mode,
+            theme: Theme::for_look(&look, mode),
+            look,
+        }
+    }
+
+    /// In step with `view`.
+    pub(crate) fn update(&mut self, view: &View) {
+        let want = wanted(view);
+        if *want != self.look {
+            self.look = want.clone();
+            self.theme = Theme::for_look(want, self.mode);
+        }
+    }
+}
+
+/// The look to draw: the theme picked on `/settings`'s Appearance section
+/// while it's on top, else the one in use.
+pub(crate) fn wanted(view: &View) -> &reeve_app::ui::Look {
+    match view.overlays.last() {
+        Some(reeve_app::overlay::Overlay::Settings(p)) => {
+            p.preview().map_or(&view.appearance.look, |c| &c.look)
+        }
+        _ => &view.appearance.look,
+    }
 }
 
 fn setup(mouse: bool) -> io::Result<Term> {
@@ -73,7 +103,11 @@ fn setup(mouse: bool) -> io::Result<Term> {
 /// Take the terminal: raw mode, alternate screen, paste, mouse.
 fn enter(mouse: bool) -> io::Result<()> {
     enable_raw_mode()?;
-    let mut out = io::stdout();
+    modes_on(&mut io::stdout(), mouse)
+}
+
+/// The alternate screen, paste, and the mouse only when `[ui] mouse` is on.
+pub(crate) fn modes_on(out: &mut impl io::Write, mouse: bool) -> io::Result<()> {
     out.execute(EnterAlternateScreen)?;
     out.execute(EnableBracketedPaste)?;
     if mouse {
@@ -82,22 +116,39 @@ fn enter(mouse: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Turn terminal mouse capture on or off when `[ui] mouse` changed.
+pub(crate) fn mouse_follows(out: &mut impl io::Write, mouse: &mut bool, want: bool) {
+    if want == *mouse {
+        return;
+    }
+    *mouse = want;
+    let _ = if want {
+        out.execute(EnableMouseCapture).map(|_| ())
+    } else {
+        out.execute(DisableMouseCapture).map(|_| ())
+    };
+}
+
 fn restore(mouse: bool) {
-    let mut out = io::stdout();
+    modes_off(&mut io::stdout(), mouse);
+    let _ = disable_raw_mode();
+    let _ = io::stdout().execute(crossterm::cursor::Show);
+}
+
+/// Undo [`modes_on`].
+pub(crate) fn modes_off(out: &mut impl io::Write, mouse: bool) {
     if mouse {
         let _ = out.execute(DisableMouseCapture);
     }
     let _ = out.execute(DisableBracketedPaste);
     let _ = out.execute(LeaveAlternateScreen);
-    let _ = disable_raw_mode();
-    let _ = out.execute(crossterm::cursor::Show);
 }
 
 fn event_loop(
     term: &mut Term,
     view: &mut View,
-    theme: &mut Theme,
-    theme_source: &mut crate::theme::ThemeSource,
+    shown: &mut Shown,
+    mouse: &mut bool,
     ui_rx: &Receiver<UiMsg>,
     app: &mut App,
 ) -> io::Result<()> {
@@ -115,15 +166,28 @@ fn event_loop(
             // A few small files: cheap enough every second.
             app.poll_observer(view);
             app.refresh_board(view);
-            // omarchy-theme-set, or an edited theme file.
-            if let Some(t) = theme_source.changed() {
-                *theme = t;
+            // /settings shows what's saved now (config.toml edited, or
+            // `reeve tray off` run, since it opened).
+            if view
+                .overlays
+                .iter()
+                .any(|o| matches!(o, reeve_app::overlay::Overlay::Settings(_)))
+            {
+                app.reload_settings(view);
             }
+            // omarchy-theme-set, or an edited theme file.
+            app.refresh_appearance(view);
         }
+        shown.update(view);
+        let theme = &shown.theme;
         if std::mem::take(&mut view.redraw) {
             term.clear()?;
         }
         term.draw(|f| draw(f, view, theme))?;
+        // A resize the pager hadn't seen: fitted to the new size, drawn again.
+        if crate::pager::refit(view) {
+            term.draw(|f| draw(f, view, theme))?;
+        }
         view.frame = view.frame.wrapping_add(1);
 
         if event::poll(tick)? {
@@ -131,30 +195,18 @@ fn event_loop(
             loop {
                 match event::read()? {
                     Event::Key(k) if k.kind != KeyEventKind::Release => app.on_key(view, key(k)),
-                    Event::Paste(s) => {
-                        let s = s.replace("\r\n", "\n").replace('\r', "\n");
-                        match view.overlays.last_mut() {
-                            Some(o) => o.on_paste(&s),
-                            None => view.insert(&s),
-                        }
-                    }
-                    Event::Mouse(m) if view.overlays.iter().all(|o| o.tile().is_some()) => {
-                        let chat = view.screen() == Screen::Chat;
-                        match m.kind {
-                            MouseEventKind::Down(event::MouseButton::Left) => {
-                                let size = term.size()?;
-                                let area =
-                                    ratatui::layout::Rect::new(0, 0, size.width, size.height);
-                                if let Some(tile) = crate::draw::click(area, view, m.column, m.row)
-                                {
-                                    app.open_tile(view, tile);
-                                }
-                            }
-                            MouseEventKind::ScrollUp if chat => view.scroll += 3,
-                            MouseEventKind::ScrollDown if chat => {
-                                view.scroll = view.scroll.saturating_sub(3);
-                            }
-                            _ => {}
+                    // Where the keys go: see `App::on_paste`.
+                    Event::Paste(s) => app.on_paste(view, &s),
+                    // Clicks and the wheel, on the last frame's map.
+                    Event::Mouse(m) => {
+                        let what = match m.kind {
+                            MouseEventKind::Down(event::MouseButton::Left) => Some(Mouse::Click),
+                            MouseEventKind::ScrollUp => Some(Mouse::WheelUp),
+                            MouseEventKind::ScrollDown => Some(Mouse::WheelDown),
+                            _ => None,
+                        };
+                        if let Some(what) = what {
+                            crate::mouse::on_mouse(app, view, what, m.column, m.row);
                         }
                     }
                     _ => {}
@@ -164,47 +216,25 @@ fn event_loop(
                 }
             }
         }
-        if let Some(path) = view.edit_file.take() {
-            let before = std::fs::read(&path).ok();
-            restore(app.cfg.ui.mouse);
-            let editor = std::env::var("VISUAL")
-                .or_else(|_| std::env::var("EDITOR"))
-                .unwrap_or_else(|_| "nano".into());
-            let status = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(format!("{editor} \"$1\""))
-                .arg("sh")
-                .arg(&path)
-                .status();
-            enter(app.cfg.ui.mouse)?;
-            term.clear()?;
-            match status {
-                Ok(_) if path.starts_with(reeve_core::skills::Skills::new(&app.home).dir()) => {
-                    app.skill_edited(view, &path, before);
-                }
-                Ok(_) => app.order_edited(view, &path, before),
-                Err(e) => view.push(Speaker::Error, format!("couldn't run {editor}: {e}")),
-            }
+        // `[ui] mouse` changed in /appearance: from now on.
+        mouse_follows(&mut io::stdout(), mouse, app.cfg.ui.mouse);
+        // "Copy the target": OSC 52, and the text stays on screen for
+        // terminals that block it.
+        if let Some(text) = view.copy.take() {
+            let _ = crate::mouse::osc52(&mut io::stdout(), &text);
         }
-        if let Some((layer, id)) = view.edit_request.take() {
-            let path = app.memory.path(layer, &id);
-            let before = std::fs::read_to_string(&path).ok();
+        // `$EDITOR` gets the terminal, on a copy; the copy is saved only
+        // over what was opened (see `crate::edit`).
+        while crate::edit::wanted(view) {
             restore(app.cfg.ui.mouse);
-            let editor = std::env::var("VISUAL")
-                .or_else(|_| std::env::var("EDITOR"))
-                .unwrap_or_else(|_| "nano".into());
-            let status = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(format!("{editor} \"$1\""))
-                .arg("sh")
-                .arg(&path)
-                .status();
+            crate::edit::edit(
+                app,
+                view,
+                &mut crate::edit::run_editor,
+                &mut crate::edit::ask_terminal,
+            );
             enter(app.cfg.ui.mouse)?;
             term.clear()?;
-            match status {
-                Ok(_) => app.edited(view, layer, &id, before),
-                Err(e) => view.push(Speaker::Error, format!("couldn't run {editor}: {e}")),
-            }
         }
         if view.quit {
             return Ok(());
@@ -253,6 +283,20 @@ fn key(k: crossterm::event::KeyEvent) -> KeyEvent {
 mod tests {
     use super::*;
     use crossterm::event::{KeyCode as C, KeyModifiers as M};
+
+    #[test]
+    fn the_mouse_setting_takes_effect_at_once() {
+        let mut mouse = true;
+        let mut out = Vec::new();
+        mouse_follows(&mut out, &mut mouse, true);
+        assert!(out.is_empty(), "unchanged: nothing sent");
+        mouse_follows(&mut out, &mut mouse, false);
+        assert!(!mouse);
+        assert!(String::from_utf8_lossy(&out).contains("?1000l"), "{out:?}");
+        out.clear();
+        mouse_follows(&mut out, &mut mouse, true);
+        assert!(mouse && String::from_utf8_lossy(&out).contains("?1000h"));
+    }
 
     #[test]
     fn crossterm_keys_reach_the_controller_unchanged() {

@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ╭ settings ──────────────────────────────────────────────────────────────╮
+  ▗│                                                                        │▖
+   │  Connections Approvals Spend Privacy Observer  Appearance  Updates     │
+   │                                                                        │
+   │  The screen shows the pick. ⏎ uses it; esc puts back the one in use.   │
+  ▝│                                                                        │▘
+ ▝▀│   ▸ ● Auto             Omarchy's current theme when present; else Sl…  │▀▘
+ ▗▄│     ○ Slate            cool near-black, sky accents                    │▄▖
+   │     ○ Ink              warm charcoal, the ledger's                     │
+   │     ○ Brass            deep navy and brass, the original               │
+   │     ○ Light            dark text on a light ground                     │
+   │     ○ High contrast    the strongest contrast; emphasis by weight      │
+   │     ○ Omarchy          Omarchy's current theme, followed live          │
+   │                                                                        │
+   │     ● mouse  on        m · off lets the terminal select text           │
+   │     ● animate  on      a · the approval pulse, the YOLO badge          │
+   │                                                                        │
+ ▝▀│  Saved in ~/.reeve/settings.toml. Your own: ~/.reeve/themes/<name>.t…  │▀▘
+ ▗▄│   tab  section   ↑↓  pick   ⏎  use   m a  mouse, animate   esc  close  │▄▖
+   ╰────────────────────────────────────────────────────────────────────────╯
+   › Reeve is working…                                              esc  stop
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

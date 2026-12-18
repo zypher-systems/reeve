@@ -4,7 +4,7 @@ An **operator harness**: an agent that runs on your computer and manages it for 
 coding agent. It keeps the machine healthy, tidy, and configured. It gives receipts for everything
 it does, and it learns how your system behaves.
 
-> **Status: 0.16 (Fedora, Arch, and Debian; in a terminal or a desktop window; standing orders; skills; signed releases; OpenRouter, Anthropic, any OpenAI-compatible model, or one on this machine).** Reeve manages this machine with you:
+> **Status: 0.18 (Fedora, Arch, and Debian; in a terminal or a desktop window; standing orders; skills; signed releases; OpenRouter, Anthropic, any OpenAI-compatible model, or one on this machine).** Reeve manages this machine with you:
 > - files anywhere, including root-owned ones
 > - packages, services, logs, and processes
 > - shell, with `sudo` through its own password prompt
@@ -140,20 +140,28 @@ The composer is always at the bottom. On an open tile it knows what's selected: 
 | `ctrl+k` | search everything: drafted fixes, findings, orders, memory, receipts, tiles, commands. `tab` asks Reeve instead |
 | `$` | the spend statement (from an empty composer) |
 | `/` | commands: `/providers`, `/model`, `/findings`, `/orders`, `/spend`, `/system`, `/memory`, `/report`, `/privacy`, `/observer`, `/reflect`, `/receipts`, `/new`, `/yolo`, `/help`, `/quit` |
-| `^p` / `^r` | `/providers` / activity (`u` undo, `v` verify) |
+| `^p` / `^r` | `/providers` / activity (`u` undo, `c` copy the target, `v` verify) |
 | `^n` | a fresh session (`/new`): the chat clears and Reeve forgets the conversation; receipts, memory, findings, and the board stay. For leaving Reeve open as a dashboard between tasks |
 | `⏎` `a` `s` `n` | on an approval: approve · yes to the rest of this request (or of the verified change) · this kind of change all session · deny |
 | `^y` | YOLO: auto-approve T0–T2 actions. The safeguard floor still asks. |
 | `pgup` / `pgdn`, mouse wheel | scroll the chat |
+| the mouse | a click opens a tile, picks a row or a tab, and presses any key shown as a key (` u  undo`); the wheel scrolls the chat, a list or a detail pane. `[ui] mouse = false` turns it off |
 | `^c` | stop, clear, then quit |
 | `ctrl+l` | redraw the screen (if the terminal cleared it: Konsole's ctrl+shift+k does) |
 
 The default theme is `auto`: on Omarchy, Reeve takes Omarchy's current theme and follows
-`omarchy-theme-set` while it runs; elsewhere it's **slate** (cool near-black, filled tiles).
-`[ui] theme = "ink"` is the warm charcoal of 0.2.0, and `"brass"` the original navy and brass. A theme
-of your own goes in `~/.reeve/themes/<name>.toml` with the keys of Omarchy's `colors.toml`
-(`background`, `foreground`, `accent`, `red`, `green`, …), so any Omarchy theme's file works as it is:
-`theme = "<name>"`. With 16 colors or none, tiles get borders instead of fills.
+`omarchy-theme-set` while it runs; elsewhere it's **slate** (cool near-black, filled tiles) in the
+terminal, and slate or **light** in the window, as the desktop prefers. Appearance in `/settings` (`/appearance`
+opens it there; in the window, Settings → Appearance) picks from the same list in both, previewing as you move: `slate`, `ink` (the
+warm charcoal of 0.2.0), `brass` (the original navy and brass), `light`, `high-contrast` (the
+terminal's own 16 colors with emphasis by weight, so it reads without color too; in the window, text
+that passes WCAG AAA), `omarchy`, and your own. A theme of your own goes in
+`~/.reeve/themes/<name>.toml` with the keys of Omarchy's `colors.toml` (`background`, `foreground`,
+`accent`, `red`, `green`, …), so any Omarchy theme's file works as it is: `theme = "custom:<name>"`.
+A name neither front end knows shows as `auto`, and says so. Appearance also turns animation off (in
+the window, as the desktop's reduced-motion setting does) and the terminal's mouse capture off. The
+choices go in `~/.reeve/settings.toml`; `config.toml` is never rewritten. With 16 colors or none,
+tiles get borders instead of fills.
 
 ## The window
 
@@ -303,7 +311,11 @@ Each session keeps `~/.reeve/sessions/<id>/report.md`: what you asked, what was 
 and what it cost.
 
 Configuration lives in `~/.reeve/config.toml` (see [`config.example.toml`](config.example.toml)). Reeve never
-rewrites that file. Choices made in the TUI go to `~/.reeve/settings.toml`, which is layered on top.
+rewrites that file. Choices made in Reeve (`/settings` in the terminal, Settings in the window) go to
+`~/.reeve/settings.toml`, which is layered on top, a value at a time: spend caps (raising one asks
+first, with today's spend), approvals, privacy terms, notifications and thresholds, snapshots,
+survey and reflection, update checks, reasoning effort, prices, the tray icon, and connections'
+addresses. Keys never go there, and neither does YOLO, which is for one session only.
 Set `REEVE_HOME` to use a different state directory.
 
 ## Standing orders

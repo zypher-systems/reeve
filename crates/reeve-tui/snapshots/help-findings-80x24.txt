@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+ ▗╭ help ────────────────────────────────────────────────────────────────────╮▖
+  │                                                                          │
+  │  F3 findings                                                             │
+  │  ↑ ↓                move                                                 │
+  │  pgup pgdn          scroll what's selected                               │
+  │  f                  change the filter                                    │
+  │  s                  search by words (esc ends the typing)                │
+ ▝│  ⏎ d                diagnose it                                          │▘
+ ▗│  p                  use the drafted fix                                  │▖
+  │  a x o              acknowledge, dismiss, open again                     │
+  │                                                                          │
+  │  F4 activity                                                             │
+  │  ↑ ↓ pgup pgdn      move                                                 │
+  │  home end                                                                │
+  │  f                  change the filter                                    │
+  │  s                  search by words (esc ends the typing)                │
+  │  u                  undo the selected change                             │
+  │  c                  copy the selected change's target                    │
+ ▝│  v                  verify the chain of receipts                         │▘
+ ▗│                                                                          │▖
+  │   ↑↓ pgup pgdn  scroll   tab  next section   esc ?  close  68–82 of 185  │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
