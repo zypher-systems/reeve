@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.16.2
+Version:        0.16.3
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.3-1
+- Terminal: a paste lands in the field being typed; a tile question waits out a busy turn or a missing model.
+- Spend CSV quotes text cells and defuses formulas.
+- REEVE_HOME is quoted in reeved's unit and the tray drop-in; quick reeved restarts no longer stop the tray icon; install.sh quotes --prefix.
+- Notifications, skill notes and the order prompt use wording that fits both front ends; the why-slow skill names real tools.
+
 * Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.2-1
 - Search opens the exact receipt, finding, order or note picked (on its own memory layer), and the window never sends a half-typed query.
 - Activity never offers Undo or chat context for a receipt it doesn't show, and an undo is never left selected for a second undo.
