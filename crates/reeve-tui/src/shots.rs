@@ -1430,9 +1430,14 @@ fn the_safety_facts_read_as_the_shared_words() {
     r.undo = None;
     r.outcome.status = Status::Ok;
     r.outcome.summary = "installed htop".into();
-    r.ts = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
-        .unwrap()
-        .into();
+    // An hour ago: the list shows a receipt's time within 20 hours and its
+    // date after, and a fixed date stops matching the snapshot a day later.
+    // On the minute, as the snapshot's `hh:mm:00` has it.
+    r.ts = chrono::DurationRound::duration_trunc(
+        chrono::Utc::now() - chrono::Duration::hours(1),
+        chrono::Duration::minutes(1),
+    )
+    .unwrap();
     let facts = ReceiptFacts::of(&r);
     let mut v = ledger();
     v.overlays
