@@ -1234,4 +1234,45 @@ mod tests {
         };
         assert!(o.form.unwrap().closed);
     }
+
+    #[test]
+    fn the_orders_note_drops_its_promise_with_the_draft() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        app.open_tile(&mut view, reeve_app::view::Tile::Orders);
+        app.clear_overlays(&mut view);
+        app.open_tile(&mut view, reeve_app::view::Tile::Orders);
+        act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
+        let base = drawn(&view);
+        let mut v = base.clone();
+        v["name"] = json!("Tidy the journal");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": v, "base": base}),
+        )
+        .unwrap();
+        let note = |view: &View| {
+            let Some(crate::area::Area::Orders(o)) = crate::area::of(view) else {
+                panic!("orders isn't showing");
+            };
+            serde_json::to_string(&o.note).unwrap()
+        };
+        // Cancel once: kept, and the list above says New order brings it back.
+        act(&mut app, &mut view, &json!({"do": "close"})).unwrap();
+        let n = note(&view);
+        assert!(n.contains("New order brings it back"), "{n}");
+        // New order brings it back; Cancel, then "Throw it away".
+        act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
+        assert_eq!(drawn(&view)["name"], json!("Tidy the journal"));
+        act(&mut app, &mut view, &json!({"do": "close"})).unwrap();
+        let n = note(&view);
+        assert!(
+            n.contains("thrown away") && !n.contains("brings it back"),
+            "{n}"
+        );
+        act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
+        assert_eq!(drawn(&view)["name"], json!(""));
+    }
 }

@@ -773,20 +773,32 @@ impl App {
                     p.note = Some(note);
                 }
             }
-            Action::Close => match view.overlays.pop() {
-                Some(Overlay::Password(_)) => {
-                    if let Some(r) = self.pw_reply.take() {
-                        let _ = r.send(None);
+            Action::Close => {
+                let before = self.drafts_note();
+                let mut dropped = None;
+                match view.overlays.pop() {
+                    Some(Overlay::Password(_)) => {
+                        if let Some(r) = self.pw_reply.take() {
+                            let _ = r.send(None);
+                        }
                     }
+                    // Closed with changes: kept, in case that was a slip. A
+                    // draft closed again is thrown away.
+                    Some(Overlay::OrderForm(mut f)) if f.dirty && !f.closed => {
+                        f.closed = true;
+                        self.order_drafts.insert(f.editing.clone(), f);
+                    }
+                    Some(Overlay::OrderForm(f)) if f.dirty => dropped = Some(f.editing),
+                    _ => {}
                 }
-                // Closed with changes: kept, in case that was a slip. A
-                // draft closed again is thrown away.
-                Some(Overlay::OrderForm(mut f)) if f.dirty && !f.closed => {
-                    f.closed = true;
-                    self.order_drafts.insert(f.editing.clone(), f);
-                }
-                _ => {}
-            },
+                // Orders, underneath, mustn't go on promising a draft that
+                // is gone (or keep quiet about one just put aside).
+                let gone = dropped.map(|id| match id {
+                    None => "the new order you didn't save was thrown away".to_string(),
+                    Some(id) => format!("your unsaved changes to {id} were thrown away"),
+                });
+                self.refresh_drafts_note(view, before, gone);
+            }
             Action::Password(answer) => {
                 view.overlays.retain(|o| !matches!(o, Overlay::Password(_)));
                 let pw = answer.map(|(secret, remember)| Answer { secret, remember });
@@ -1000,7 +1012,9 @@ impl App {
                 view.edit_file = Some(reeve_core::orders::Orders::new(&self.home).path(&id));
             }
             Action::OrderForm(id) if self.order_drafts.contains_key(&id) => {
+                let before = self.drafts_note();
                 if let Some(mut f) = self.order_drafts.remove(&id) {
+                    self.refresh_drafts_note(view, before, None);
                     f.restored = true;
                     f.error = None;
                     f.note = Some("picked up where you left off".into());
@@ -1556,6 +1570,60 @@ impl App {
         self.memory_note(view, msg);
     }
 
+    /// What Orders says about the drafts put aside (closed, or left for
+    /// elsewhere), if any are.
+    fn drafts_note(&self) -> Option<String> {
+        if self.order_drafts.is_empty() {
+            return None;
+        }
+        let new = self.order_drafts.contains_key(&None);
+        let edits = self.order_drafts.len() - usize::from(new);
+        let what = match (new, edits) {
+            (true, 0) => self.hint(
+                "a new order you didn't save is kept: n brings it back",
+                "a new order you didn't save is kept: New order brings it back",
+            ),
+            (false, _) => self.hint(
+                "unsaved changes to an order are kept: e on it brings them back",
+                "unsaved changes to an order are kept: Change it brings them back",
+            ),
+            (true, _) => self.hint(
+                "unsaved orders are kept: n (or e on the order) brings them back",
+                "unsaved orders are kept: New order (or Change it) brings them back",
+            ),
+        };
+        Some(format!("{what}, until Reeve quits"))
+    }
+
+    /// After the drafts changed: Orders' note says what is kept now.
+    /// `before` is what it said about drafts before the change; a note
+    /// about anything else (a save, a mistake) is left alone, unless a
+    /// draft was thrown away (`gone`), which is always said.
+    fn refresh_drafts_note(&self, view: &mut View, before: Option<String>, gone: Option<String>) {
+        let now = self.drafts_note();
+        let Some(Overlay::Orders(p)) = view
+            .overlays
+            .iter_mut()
+            .rev()
+            .find(|o| matches!(o, Overlay::Orders(_)))
+        else {
+            return;
+        };
+        let stale = match (&p.note, &before) {
+            (None, _) => true,
+            (Some(Ok(n)), Some(b)) => n == b,
+            _ => false,
+        };
+        if let Some(gone) = gone {
+            p.note = Some(Ok(match now {
+                Some(kept) => format!("{gone}; {kept}"),
+                None => gone,
+            }));
+        } else if stale {
+            p.note = now.map(Ok);
+        }
+    }
+
     pub fn orders_note(&self, view: &mut View, note: Result<String, String>) {
         let orders = reeve_core::orders::Orders::new(&self.home);
         if let Some(Overlay::Orders(p)) = view
@@ -1755,25 +1823,8 @@ impl App {
                     p.note = Some(Ok(format!(
                         "wrote {seeded} example orders to start from; all are off until you turn them on"
                     )));
-                } else if !self.order_drafts.is_empty() {
-                    // Put aside unsaved (closed, or left for elsewhere).
-                    let new = self.order_drafts.contains_key(&None);
-                    let edits = self.order_drafts.len() - usize::from(new);
-                    let what = match (new, edits) {
-                        (true, 0) => self.hint(
-                            "a new order you didn't save is kept: n brings it back",
-                            "a new order you didn't save is kept: New order brings it back",
-                        ),
-                        (false, _) => self.hint(
-                            "unsaved changes to an order are kept: e on it brings them back",
-                            "unsaved changes to an order are kept: Change it brings them back",
-                        ),
-                        (true, _) => self.hint(
-                            "unsaved orders are kept: n (or e on the order) brings them back",
-                            "unsaved orders are kept: New order (or Change it) brings them back",
-                        ),
-                    };
-                    p.note = Some(Ok(format!("{what}, until Reeve quits")));
+                } else if let Some(kept) = self.drafts_note() {
+                    p.note = Some(Ok(kept));
                 }
                 view.overlays.push(Overlay::Orders(p));
             }
@@ -2750,5 +2801,76 @@ mod tests {
         };
         let note = p.note.clone().unwrap().unwrap();
         assert!(note.contains("kept") && note.contains("n "), "{note}");
+    }
+
+    fn orders_note_now(view: &View) -> Option<Result<String, String>> {
+        view.overlays.iter().rev().find_map(|o| match o {
+            Overlay::Orders(p) => Some(p.note.clone()),
+            _ => None,
+        })?
+    }
+
+    #[test]
+    fn orders_stops_promising_a_draft_once_it_is_gone() {
+        for front in ["tui", "gui"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, _work) = app(dir.path());
+            app.front = front.into();
+            let mut view = View::new(reeve_observer::HostInfo::default());
+            // Past the first visit's note about the examples.
+            app.open_tile(&mut view, Tile::Orders);
+            app.clear_overlays(&mut view);
+            form_with_changes(&mut app, &mut view);
+            // First close: kept, and Orders (underneath) says so at once.
+            app.perform(&mut view, Action::Close);
+            let note = orders_note_now(&view).expect("a note").unwrap();
+            assert!(note.contains("is kept"), "{front}: {note}");
+            // Reopened from Orders: it says the same.
+            app.clear_overlays(&mut view);
+            app.open_tile(&mut view, Tile::Orders);
+            let note = orders_note_now(&view).expect("a note").unwrap();
+            assert!(note.contains("is kept"), "{front}: {note}");
+            // Brought back: nothing is waiting any more.
+            app.perform(&mut view, Action::OrderForm(None));
+            assert!(app.order_drafts.is_empty());
+            assert_eq!(orders_note_now(&view), None, "{front}");
+            // Closed a second time: thrown away, and Orders says that,
+            // not that it's kept.
+            app.perform(&mut view, Action::Close);
+            assert!(app.order_drafts.is_empty());
+            let note = orders_note_now(&view).expect("a note").unwrap();
+            assert!(note.contains("thrown away"), "{front}: {note}");
+            assert!(!note.contains("kept"), "{front}: {note}");
+            // And n / New order really does give a blank form.
+            app.perform(&mut view, Action::OrderForm(None));
+            assert!(top_form(&mut view).unwrap().name.s.is_empty());
+        }
+    }
+
+    #[test]
+    fn orders_note_about_drafts_leaves_other_news_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        form_with_changes(&mut app, &mut view);
+        app.orders_note(&mut view, Err("something else went wrong".into()));
+        app.perform(&mut view, Action::Close);
+        assert_eq!(
+            orders_note_now(&view),
+            Some(Err("something else went wrong".into()))
+        );
+        // Two drafts waiting, one brought back and thrown away: the note
+        // says both what went and what is still kept.
+        app.order_drafts.insert(
+            Some("other".into()),
+            Box::new(crate::orderform::OrderForm::new()),
+        );
+        app.perform(&mut view, Action::OrderForm(None));
+        app.perform(&mut view, Action::Close);
+        let note = orders_note_now(&view).expect("a note").unwrap();
+        assert!(
+            note.contains("thrown away") && note.contains("e on it brings them back"),
+            "{note}"
+        );
     }
 }
