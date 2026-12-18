@@ -112,6 +112,9 @@ pub struct ReceiptItem {
     pub undoes: Option<u64>,
     /// A snapshot pair was taken around it.
     pub snapshot: bool,
+    /// snapper covers `/` but the snapshot before it failed: why. Shown
+    /// in place of "none", which would read as "none expected".
+    pub snapshot_failed: Option<String>,
     pub session: String,
 }
 
@@ -774,6 +777,7 @@ pub fn of(v: &View) -> Option<Area> {
                         undone,
                         undoes: r.undoes,
                         snapshot: r.snapshot.is_some(),
+                        snapshot_failed: r.snapshot_failure().map(|w| cut(&w, 300)),
                         session: r.session.clone(),
                     }
                 })
@@ -1134,6 +1138,48 @@ mod tests {
         };
         assert_eq!(s.focus, "observer");
         assert!(s.drafter_models.is_some() && s.models.is_none());
+    }
+
+    #[test]
+    fn a_failed_snapshot_reaches_the_page() {
+        let mut r = reeve_core::receipts::Receipt::draft(
+            "s",
+            "shell",
+            serde_json::json!({"command": "sudo dnf install htop"}),
+            reeve_core::policy::Tier::T2,
+        );
+        r.seq = 1;
+        r.snapshot_failed = Some("Creating snapshot failed.".into());
+        let mut plain = r.clone();
+        plain.seq = 2;
+        plain.snapshot_failed = None;
+        let mut blank = r.clone();
+        blank.seq = 3;
+        blank.snapshot_failed = Some("\x07".into());
+        let mut v = View::new(HostInfo::default());
+        v.overlays
+            .push(Overlay::Receipts(ReceiptsPanel::new(vec![plain, r, blank])));
+        let Some(Area::Activity(a)) = of(&v) else {
+            panic!("activity")
+        };
+        let failed = a.receipts.iter().find(|r| r.seq == 1).unwrap();
+        assert!(!failed.snapshot);
+        assert_eq!(
+            failed.snapshot_failed.as_deref(),
+            Some("Creating snapshot failed.")
+        );
+        let plain = a.receipts.iter().find(|r| r.seq == 2).unwrap();
+        assert_eq!(plain.snapshot_failed, None);
+        // A stored reason that cleans to nothing still reaches the page
+        // as a failure, never as an empty (falsy) string.
+        let blank = a.receipts.iter().find(|r| r.seq == 3).unwrap();
+        assert_eq!(
+            blank.snapshot_failed.as_deref(),
+            Some("snapper gave no reason")
+        );
+        // The page reads it by this name.
+        let json = serde_json::to_value(failed).unwrap();
+        assert_eq!(json["snapshot_failed"], "Creating snapshot failed.");
     }
 
     #[test]

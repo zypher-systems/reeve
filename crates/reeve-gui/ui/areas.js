@@ -190,7 +190,11 @@ function receiptDetail(r) {
       el("span", {}, "Result"), el("span", { class: (STATUS[r.status] || ["", ""])[1] }, (STATUS[r.status] || [r.status])[0]),
       el("span", {}, "Approved"), el("span", {}, r.approved_by || "—"),
       r.why ? el("span", {}, "Why") : null, r.why ? el("span", {}, r.why) : null,
-      el("span", {}, "Snapshot"), el("span", {}, r.snapshot ? "taken before and after" : "none"),
+      el("span", {}, "Snapshot"), r.snapshot
+        ? el("span", {}, "taken before and after")
+        : r.snapshot_failed != null
+          ? el("span", { class: "warn" }, `snapshot failed: ${r.snapshot_failed}`)
+          : el("span", {}, "none"),
       r.undoes !== null ? el("span", {}, "Undoes") : null, r.undoes !== null ? undoesLink(r.undoes) : null,
       el("span", {}, "Session"), el("span", { class: "mono small" }, r.session)),
     r.summary ? el("pre", { class: "tool-result" }, r.summary) : null,

@@ -760,6 +760,8 @@ impl Agent {
         draft.reasons = a.reasons.clone();
         draft.why = plan.why.clone();
         let mut executed = false;
+        // snapper covers `/` but took no snapshot before this action.
+        let mut snap_note: Option<String> = None;
 
         let (output, diff) = if let Some(why) = a.deny.clone() {
             draft.outcome = outcome(Status::Refused, format!("refused: {why}"));
@@ -807,10 +809,19 @@ impl Agent {
                                     None
                                 };
                                 match mark {
-                                    Some(mark) => Some(Snap::SnapPac(c, mark)),
-                                    None => crate::snapshots::pre(&self.tools, &c, &plan.summary)
-                                        .await
-                                        .map(|n| Snap::Own(c, n)),
+                                    Some(mark) => Some(RootSnap::SnapPac(c, mark)),
+                                    None => {
+                                        match crate::snapshots::pre(&self.tools, &c, &plan.summary)
+                                            .await
+                                        {
+                                            crate::snapshots::Pre::Taken(n) => {
+                                                Some(RootSnap::Own(c, n))
+                                            }
+                                            crate::snapshots::Pre::Failed(why) => {
+                                                Some(RootSnap::Failed(why))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             None => None,
@@ -820,15 +831,18 @@ impl Agent {
                     };
                     let ex = tools::execute(&self.tools, &plan).await;
                     match snap {
-                        Some(Snap::Own(config, pre)) => {
+                        Some(RootSnap::Own(config, pre)) => {
                             let post =
                                 crate::snapshots::post(&self.tools, &config, pre, &plan.summary)
                                     .await;
                             draft.snapshot = Some(crate::snapshots::SnapPair { config, pre, post });
                         }
-                        Some(Snap::SnapPac(config, mark)) => {
+                        Some(RootSnap::SnapPac(config, mark)) => {
                             draft.snapshot =
                                 crate::snapshots::snap_pac_pair(&self.tools, &config, mark).await;
+                        }
+                        Some(RootSnap::Failed(why)) => {
+                            snap_note = Some(snapshot_failed(&mut draft, why))
                         }
                         None => {}
                     }
@@ -857,6 +871,10 @@ impl Agent {
             ),
             (None, true) => format!("\n(receipt #{}, can be undone)", sealed.seq),
             (None, false) => format!("\n(receipt #{})", sealed.seq),
+        };
+        let tag = match snap_note {
+            Some(note) => format!("{tag}\n{note}"),
+            None => tag,
         };
         emit(AgentEvent::ToolFinished {
             id: call.id.clone(),
@@ -1472,11 +1490,28 @@ Machine:\n{machine_profile}\n\n\
 }
 
 /// The snapshots around one root action.
-enum Snap {
+enum RootSnap {
     /// Reeve's own pre snapshot (config, number); the post follows.
     Own(String, u64),
     /// snap-pac takes the pair; this is the newest number before it.
     SnapPac(String, u64),
+    /// snapper covers `/`, but the pre snapshot failed: why.
+    Failed(String),
+}
+
+/// Put a failed pre snapshot on the receipt, and word the note for the
+/// tool result, so neither the owner nor the model reads its absence as
+/// "no snapshot was expected".
+fn snapshot_failed(draft: &mut crate::receipts::Receipt, why: String) -> String {
+    // snapper's messages end in a full stop already; don't double it.
+    let said = why.trim_end().trim_end_matches('.');
+    let note = format!(
+        "(no snapper snapshot was taken before this, though snapper covers /: {said}. \
+         `snapper undochange` can't roll this one back; tell the owner.)"
+    );
+    draft.snapshot = None;
+    draft.snapshot_failed = Some(why);
+    note
 }
 
 /// Whether a step gets a snapper pair (when snapper covers `/`): a root
@@ -1963,6 +1998,27 @@ mod tests {
             assert_eq!(p.tier, Tier::T2, "{cmd}");
             assert!(!p.owner_only, "{cmd}");
         }
+    }
+
+    #[test]
+    fn a_failed_snapshot_goes_on_the_receipt_and_to_the_model() {
+        let mut draft = crate::receipts::Receipt::draft(
+            "s",
+            "shell",
+            serde_json::json!({"command": "sudo dnf install htop"}),
+            Tier::T2,
+        );
+        let note = snapshot_failed(&mut draft, "Creating snapshot failed.".into());
+        assert_eq!(draft.snapshot, None);
+        assert_eq!(
+            draft.snapshot_failed.as_deref(),
+            Some("Creating snapshot failed.")
+        );
+        assert!(note.contains("no snapper snapshot was taken"), "{note}");
+        assert!(note.contains("Creating snapshot failed."), "{note}");
+        assert!(!note.contains(".."), "{note}");
+        let note = snapshot_failed(&mut draft, "snapper exited with status 1".into());
+        assert!(note.contains("status 1. `snapper undochange`"), "{note}");
     }
 
     #[test]

@@ -1178,6 +1178,50 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_snapshot_shows_on_the_receipt() {
+        use reeve_core::policy::Tier;
+        use reeve_core::receipts::Receipt;
+        let receipt = |failed: Option<&str>| {
+            let mut r = Receipt::draft(
+                "s",
+                "shell",
+                serde_json::json!({"command": "sudo dnf install htop"}),
+                Tier::T2,
+            );
+            r.seq = 1;
+            r.snapshot_failed = failed.map(str::to_string);
+            r
+        };
+        let mut v = View::new(HostInfo::default());
+        v.overlays
+            .push(Overlay::Receipts(crate::overlay::ReceiptsPanel::new(vec![
+                receipt(Some("Creating snapshot failed.")),
+            ])));
+        let s = render(&v);
+        assert!(
+            s.contains("snapshot failed: Creating snapshot failed."),
+            "{s}"
+        );
+
+        // A stored reason that cleans to nothing still says it failed.
+        let mut v = View::new(HostInfo::default());
+        v.overlays
+            .push(Overlay::Receipts(crate::overlay::ReceiptsPanel::new(vec![
+                receipt(Some("\x07")),
+            ])));
+        let s = render(&v);
+        assert!(s.contains("snapshot failed: snapper gave no reason"), "{s}");
+
+        // No snapper, nothing tried: no snapshot line at all.
+        let mut v = View::new(HostInfo::default());
+        v.overlays
+            .push(Overlay::Receipts(crate::overlay::ReceiptsPanel::new(vec![
+                receipt(None),
+            ])));
+        assert!(!render(&v).contains("snapshot failed"));
+    }
+
+    #[test]
     fn the_key_panel_shows_dots_not_the_key() {
         let mut v = View::new(HostInfo::default());
         let mut k = KeyEntry::new("openrouter", true);
