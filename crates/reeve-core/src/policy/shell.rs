@@ -2170,6 +2170,15 @@ fn assess_words(
         "rpm-ostree"
         | "nix"
         | "nix-env"
+        | "nix-store"
+        | "nix-collect-garbage"
+        | "nix-channel"
+        | "nix-build"
+        | "nix-shell"
+        | "nix-instantiate"
+        | "nix-copy-closure"
+        | "nix-prefetch-url"
+        | "nix-daemon"
         | "zypper"
         | "transactional-update"
         | "apk"
@@ -3435,6 +3444,67 @@ fn assess_other_pkg(ctx: &PathCtx, prog: &str, args: &[String], a: &mut Assessme
                         || (w.starts_with('-') && !w.starts_with("--") && w.contains('q'))
                 })
         }
+        "nix-store" => {
+            // The operation is an option too. A read queries the store
+            // (`-q`, without `--force-realise`), prints a build log, verifies
+            // without `--repair`, or dumps what's registered; every other
+            // operation (`--gc`, `--delete`, `--realise`, `--add`,
+            // `--import`, `--optimise`, `--repair-path` …) changes the store.
+            const FLAGS: &[&str] = &[
+                "-q",
+                "--query",
+                "-l",
+                "--read-log",
+                "--verify",
+                "--check-contents",
+                "--print-env",
+                "--dump-db",
+                "--outputs",
+                "--requisites",
+                "-R",
+                "--references",
+                "--referrers",
+                "--referrers-closure",
+                "--deriver",
+                "--valid-derivers",
+                "--graph",
+                "--graphml",
+                "--tree",
+                "--binding",
+                "--hash",
+                "--size",
+                "--roots",
+                "--include-outputs",
+                "--use-output",
+                "-u",
+                "-v",
+                "--verbose",
+            ];
+            only_known_options(args, FLAGS, &[])
+                && args.iter().any(|w| {
+                    matches!(
+                        w.as_str(),
+                        "--query" | "--read-log" | "--verify" | "--print-env" | "--dump-db"
+                    ) || (w.starts_with('-')
+                        && !w.starts_with("--")
+                        && (w.contains('q') || w.contains('l')))
+                })
+        }
+        "nix-channel" => {
+            // A read lists the channels or their generations; `--add`,
+            // `--remove`, `--update` and `--rollback` change where packages
+            // come from.
+            !args.is_empty()
+                && args
+                    .iter()
+                    .all(|w| matches!(w.as_str(), "--list" | "--list-generations"))
+        }
+        // nix-collect-garbage deletes from the store, and with `-d` every
+        // old generation of your profiles; some Nix releases deleted the
+        // generations even under `--dry-run`, so no form is a read.
+        // nix-build, nix-shell, nix-instantiate, nix-copy-closure,
+        // nix-prefetch-url and nix-daemon build into or add to the store,
+        // or run what they build, as `nix build` and `nix shell` do.
         "zypper" => {
             // Global options come before the command; these take no value.
             const FLAGS: &[&str] = &[
@@ -3556,7 +3626,9 @@ fn assess_other_pkg(ctx: &PathCtx, prog: &str, args: &[String], a: &mut Assessme
             "rpm-ostree" | "transactional-update" => {
                 format!("changes the system image or what it boots ({prog})")
             }
-            "nix" | "nix-env" => format!("changes Nix profiles or the Nix store ({prog})"),
+            p if p == "nix" || p.starts_with("nix-") => {
+                format!("changes Nix profiles, channels or the Nix store ({prog})")
+            }
             _ => format!("changes installed packages ({prog})"),
         };
         a.raise(Tier::T2, what);
@@ -5527,6 +5599,17 @@ mod tests {
         "nix-env --query --installed",
         "nix-env -q --json",
         "nix-env --list-generations",
+        "nix-store -q --references /nix/store/x",
+        "nix-store -qR /nix/store/x",
+        "nix-store --query --roots /nix/store/x",
+        "nix-store -q --tree /run/current-system",
+        "nix-store -l /nix/store/x.drv",
+        "nix-store --read-log /nix/store/x.drv",
+        "nix-store --verify",
+        "nix-store --verify --check-contents",
+        "nix-store --dump-db",
+        "nix-channel --list",
+        "nix-channel --list-generations",
         "zypper search htop",
         "zypper se htop",
         "zypper info htop",
@@ -5614,6 +5697,45 @@ mod tests {
         "nix build nixpkgs#hello",
         "nix shell nixpkgs#hello",
         "nix store gc",
+        "nix-store --gc",
+        "nix-store --gc --print-dead",
+        "nix-store --delete /nix/store/x",
+        "nix-store -r /nix/store/x.drv",
+        "nix-store --realise /nix/store/x.drv",
+        "nix-store -q --force-realise /nix/store/x",
+        "nix-store -qf /nix/store/x",
+        "nix-store --verify --repair",
+        "nix-store --repair-path /nix/store/x",
+        "nix-store --optimise",
+        "nix-store --add ./x",
+        "nix-store --import",
+        "nix-store --load-db",
+        "nix-store --add-root /tmp/r -r /nix/store/x.drv",
+        "nix-store --store /mnt -q --references /nix/store/x",
+        "nix-store",
+        "nix-store /nix/store/x",
+        "nix-collect-garbage",
+        "nix-collect-garbage -d",
+        "nix-collect-garbage --delete-old",
+        "nix-collect-garbage --delete-older-than 30d",
+        "nix-collect-garbage -d --dry-run",
+        "nix-collect-garbage --dry-run",
+        "nix-channel --update",
+        "nix-channel --add https://nixos.org/channels/nixos-unstable nixos",
+        "nix-channel --remove nixos",
+        "nix-channel --rollback",
+        "nix-channel --list --update",
+        "nix-channel",
+        "nix-build '<nixpkgs>' -A hello",
+        "nix-shell -p hello",
+        "nix-shell -p hello --run hello",
+        "nix-instantiate '<nixpkgs>' -A hello",
+        "nix-copy-closure --to host /nix/store/x",
+        "nix-prefetch-url https://example.com/x.tar.gz",
+        "nix-daemon",
+        "env nix-collect-garbage -d",
+        "command nix-store --gc",
+        "/run/current-system/sw/bin/nix-store --gc",
         "nix --option post-build-hook /tmp/x search nixpkgs hello",
         "nix search nixpkgs hello --option post-build-hook /tmp/x",
         "nix --store /mnt profile list",

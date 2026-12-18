@@ -1911,18 +1911,57 @@ mod tests {
                         "shell",
                         serde_json::json!({"command": "/nonexistent-reeve-test/zypper -n in htop"}),
                     ),
+                    call(
+                        "shell",
+                        serde_json::json!({"command": "/nonexistent-reeve-test/nix-collect-garbage -d"}),
+                    ),
+                    call(
+                        "shell",
+                        serde_json::json!({"command": "/nonexistent-reeve-test/nix-collect-garbage -d"}),
+                    ),
                     done("ok"),
                 ],
                 approver.clone(),
             );
             run(&mut a).await;
             let asked = approver.asked.lock().unwrap();
-            assert_eq!(asked.len(), 3, "{asked:?}");
+            assert_eq!(asked.len(), 5, "{asked:?}");
             for req in asked.iter() {
                 assert_eq!(req.tier, Tier::T2);
                 assert!(!req.can_allow_session && !req.can_allow_turn, "{req:?}");
                 assert!(!req.sudo, "{req:?}");
             }
+        }
+    }
+
+    /// YOLO answers T0–T2 (DECISIONS 2026-09-27: T2 asks every time, and
+    /// session YOLO is the one exception), so it covers these changes as it
+    /// covers `sudo dnf install`. Only `owner_only` steps (reboots, AUR
+    /// builds, orders) are beyond it, and these aren't among them.
+    #[tokio::test]
+    async fn yolo_covers_another_systems_package_change_as_it_covers_dnf() {
+        let approver = fixed(Decision::Deny(None), true);
+        let (_home, mut a) = agent(
+            vec![
+                call(
+                    "shell",
+                    serde_json::json!({"command": "/nonexistent-reeve-test/rpm-ostree install htop"}),
+                ),
+                call(
+                    "shell",
+                    serde_json::json!({"command": "/nonexistent-reeve-test/nix-collect-garbage -d"}),
+                ),
+                done("ok"),
+            ],
+            approver.clone(),
+        );
+        run(&mut a).await;
+        assert!(approver.asked.lock().unwrap().is_empty());
+        let ctx = crate::policy::PathCtx::for_tests();
+        for cmd in ["rpm-ostree install htop", "nix-collect-garbage -d"] {
+            let p = crate::policy::shell::assess(&ctx, cmd);
+            assert_eq!(p.tier, Tier::T2, "{cmd}");
+            assert!(!p.owner_only, "{cmd}");
         }
     }
 
@@ -1936,6 +1975,9 @@ mod tests {
             "transactional-update dup",
             "nix-env -iA nixpkgs.hello",
             "nix profile install nixpkgs#hello",
+            "nix-collect-garbage -d",
+            "nix-store --gc",
+            "nix-channel --update",
             "zypper -n in htop",
             "apk add htop",
             "xbps-install -Su",
