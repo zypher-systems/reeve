@@ -482,7 +482,7 @@ impl OrderState {
     /// limit before anything happens, so a slow run isn't started twice and
     /// one that never comes back still counted.
     pub fn claim(&mut self, now: DateTime<Utc>) {
-        self.last_run = Some(now);
+        self.started(now);
         let local = now.with_timezone(&Local);
         self.today = Some(DayCount {
             date: local.date_naive(),
@@ -490,12 +490,29 @@ impl OrderState {
         });
     }
 
-    /// Record a run in the history.
+    /// Note a start at `ts`. The last start only moves forward: runs can
+    /// overlap (the CLI and reeved on one order) and finish in any order,
+    /// and one that started earlier and finished later mustn't shorten
+    /// the cooldown or bring the schedule's next run forward.
+    fn started(&mut self, ts: DateTime<Utc>) {
+        self.last_run = Some(self.last_run.map_or(ts, |l| l.max(ts)));
+    }
+
+    /// Record a run in the history, in start order: a run that finishes
+    /// after one that started later goes before it, so the newest start
+    /// is still last.
     pub fn push(&mut self, run: Run) {
         if run.status != "skipped" {
-            self.last_run = Some(run.ts);
+            self.started(run.ts);
         }
-        self.runs.push(run);
+        // Scanned from the newest end, so the usual case appends, and a
+        // history an older Reeve wrote out of order is still taken as is.
+        let at = self
+            .runs
+            .iter()
+            .rposition(|r| r.ts <= run.ts)
+            .map_or(0, |i| i + 1);
+        self.runs.insert(at, run);
         let n = self.runs.len();
         if n > 20 {
             self.runs.drain(..n - 20);
@@ -1943,6 +1960,55 @@ paths = ["~/.cache/**"]
         assert_eq!(st.runs_today(), 0);
         st.claim(now);
         assert_eq!(st.runs_today(), 1);
+    }
+
+    #[test]
+    fn overlapping_runs_finishing_out_of_order_keep_the_latest_start() {
+        // The CLI and reeved can both run an order: one starts at 11:00,
+        // another at 11:30, and the 11:00 one finishes last.
+        let mut o = order(JOURNAL);
+        o.budget.runs_per_day = 10;
+        o.budget.cooldown_hours = 1.0;
+        o.trigger.schedule = Some("hourly".into());
+        let at = |h: u32, m: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, 17, h, m, 0)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let (first, second) = (at(11, 0), at(11, 30));
+        let mut st = OrderState::default();
+        st.claim(first);
+        st.claim(second);
+        st.push(run_at(second, "done"));
+        st.push(run_at(first, "failed"));
+        assert_eq!(st.last_run, Some(second), "the latest start stands");
+        assert_eq!(st.runs.len(), 2, "both runs are in the history");
+        assert_eq!(
+            st.runs.iter().map(|r| r.ts).collect::<Vec<_>>(),
+            vec![first, second],
+            "the history stays in start order, newest last"
+        );
+        assert_eq!(st.runs.last().map(|r| r.ts), Some(second));
+        assert_eq!(st.runs_on(at(12, 5).with_timezone(&Local)), 2);
+        assert_eq!(st.today.as_ref().map(|d| d.runs), Some(2));
+        // The cooldown counts from 11:30, so 12:05 is still too soon,
+        // and an hourly schedule isn't due off the 11:00 start either.
+        let why = o.can_run(&st, at(12, 5)).unwrap_err();
+        assert!(why.contains("cooling"), "{why}");
+        assert!(!o.schedule_due(&st, at(12, 5)));
+        assert!(o.can_run(&st, at(12, 31)).is_ok());
+
+        // A late claim with an older clock doesn't move it back either.
+        st.claim(first);
+        assert_eq!(st.last_run, Some(second));
+        // Nor does a skipped attempt, or a run finishing in the right order.
+        st.push(run_at(at(12, 5), "skipped"));
+        assert_eq!(st.last_run, Some(second));
+        st.claim(at(12, 40));
+        st.push(run_at(at(12, 40), "done"));
+        assert_eq!(st.last_run, Some(at(12, 40)));
+        assert_eq!(st.runs.last().map(|r| r.ts), Some(at(12, 40)));
     }
 
     #[test]
