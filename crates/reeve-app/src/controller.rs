@@ -1512,8 +1512,9 @@ impl App {
             .append(r)
             .map_err(|e| e.to_string())?;
         Ok(format!(
-            "deleted skill {id} · receipt #{} undoes it (F4 activity)",
-            r.seq
+            "deleted skill {id} · receipt #{} undoes it {}",
+            r.seq,
+            self.hint("(F4 activity)", "in Activity")
         ))
     }
 
@@ -1555,7 +1556,11 @@ impl App {
                     .map_err(|e| e.to_string())
             });
         let undo = match &receipt {
-            Ok(r) => format!(" · receipt #{} undoes it (F4 activity)", r.seq),
+            Ok(r) => format!(
+                " · receipt #{} undoes it {}",
+                r.seq,
+                self.hint("(F4 activity)", "in Activity")
+            ),
             Err(e) => format!(" · no receipt: {e}"),
         };
         let msg = match after {
@@ -2721,6 +2726,42 @@ mod tests {
             rx.try_recv().is_err(),
             "the reply is dropped, which the agent reads as no"
         );
+    }
+
+    #[test]
+    fn a_skill_note_names_the_front_ends_own_way_to_undo() {
+        // The window's Memory › Skills draws these notes too: no F-keys there.
+        for (front, want) in [("tui", "(F4 activity)"), ("gui", "in Activity")] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, _work) = app(dir.path());
+            app.front = front.into();
+            let mut view = View::new(reeve_observer::HostInfo::default());
+            let skills = reeve_core::skills::Skills::new(dir.path());
+            std::fs::create_dir_all(skills.dir()).unwrap();
+            let text = reeve_core::skills::render("Tidy", "tidy up", "1. look");
+            std::fs::write(skills.path("tidy").unwrap(), &text).unwrap();
+            let note = app.delete_skill(&view, "tidy").unwrap();
+            assert!(
+                note.ends_with(&format!("undoes it {want}")),
+                "{front}: {note}"
+            );
+
+            app.open_tile(&mut view, Tile::Memory);
+            let path = skills.path("tidy").unwrap();
+            std::fs::write(&path, &text).unwrap();
+            app.skill_edited(&mut view, &path, None);
+            let Some(Overlay::Memory(p)) = view.overlays.first() else {
+                panic!("memory is open");
+            };
+            let note = p.note.clone().unwrap().unwrap();
+            assert!(
+                note.ends_with(&format!("undoes it {want}")),
+                "{front}: {note}"
+            );
+            if front == "gui" {
+                assert!(!note.contains("F4"), "{note}");
+            }
+        }
     }
 
     #[test]
