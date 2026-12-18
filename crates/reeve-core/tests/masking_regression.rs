@@ -857,7 +857,7 @@ fn a_long_bare_word_of_quotes_and_redirects_is_masked_promptly() {
     }
     let took = t.elapsed();
     assert!(
-        took < std::time::Duration::from_secs(10),
+        took < std::time::Duration::from_secs(30),
         "MASKING-REGRESSION: long bare words took {took:?}"
     );
 }
@@ -1102,7 +1102,7 @@ fn overlapping_known_secrets_are_both_masked() {
     }
     let took = t.elapsed();
     assert!(
-        took < std::time::Duration::from_secs(20),
+        took < std::time::Duration::from_secs(30),
         "MASKING-REGRESSION: overlapping secrets took {took:?}"
     );
 }
@@ -1128,7 +1128,7 @@ fn too_many_nested_secrets_fail_closed() {
     }
     let took = t.elapsed();
     assert!(
-        took < std::time::Duration::from_secs(20),
+        took < std::time::Duration::from_secs(30),
         "MASKING-REGRESSION: nested secrets took {took:?}"
     );
 }
@@ -1152,7 +1152,7 @@ fn many_known_secrets_in_a_large_read_are_masked_promptly() {
     let took = t.elapsed();
     check("one of many known secrets", "xYw", &out);
     assert!(
-        took < std::time::Duration::from_secs(20),
+        took < std::time::Duration::from_secs(30),
         "MASKING-REGRESSION: a large read took {took:?}"
     );
 }

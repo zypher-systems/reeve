@@ -2452,6 +2452,9 @@ impl Provider for MaskingProvider {
 
 #[cfg(test)]
 mod tests {
+    // The timing tests below allow 30 s in a debug build: each takes a few
+    // seconds here, two or three times that on a CI runner busy with other
+    // jobs, and a quadratic slip would take minutes.
     use super::*;
     use crate::llm::{Message, ReplayProvider};
 
@@ -2860,7 +2863,7 @@ mod tests {
             &out[..200]
         );
         assert_eq!(m.unmask(&out, true), big);
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 
     /// A short `.netrc` or URL password that is a common word (`root`,
@@ -2970,9 +2973,8 @@ mod tests {
         m.mask(&format!("PASSWORD={v}"));
         assert_eq!(m.mask(&format!("[{v}]")), "[<secret1>]");
         let took = t.elapsed();
-        // About 2 s in a debug build here and 6 s on a busy CI runner; a
-        // quadratic slip takes minutes.
-        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        // About 2 s in a debug build here and 6 s on a busy CI runner.
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 
     /// Nested known secrets (`a1a1a1`, `a1a1a1a1`, …) in a long run of
@@ -2992,7 +2994,7 @@ mod tests {
         let took = t.elapsed();
         assert!(!out.contains("a1a1a1"), "{}", &out[..200.min(out.len())]);
         assert!(out.ends_with(HELD_BACK), "{}", &out[..200.min(out.len())]);
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
         // A short run is masked as one secret, or held back too: the
         // starts and ends of 200 nested secrets are many matches. Either
         // way no part of one is sent.
@@ -3017,7 +3019,7 @@ mod tests {
             m.mask("Zq0000007xYw Zq0002999xYw"),
             "<secret8> <secret3000>"
         );
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 
     /// A large read of non-ASCII text (built to be slow to scan) is
@@ -3030,7 +3032,7 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(m.mask(&text), text);
         let took = t.elapsed();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 
     /// A default or dictionary password is still a credential: looked for
@@ -3145,7 +3147,7 @@ mod tests {
         assert_eq!(m.mask(&big), big);
         assert_eq!(m.mask("x \u{4E07}1x y"), "x <secret8> y");
         let took = t.elapsed();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     }
 
     #[test]
