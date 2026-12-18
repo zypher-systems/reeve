@@ -131,13 +131,8 @@ fn event_loop(
             loop {
                 match event::read()? {
                     Event::Key(k) if k.kind != KeyEventKind::Release => app.on_key(view, key(k)),
-                    Event::Paste(s) => {
-                        let s = s.replace("\r\n", "\n").replace('\r', "\n");
-                        match view.overlays.last_mut() {
-                            Some(o) => o.on_paste(&s),
-                            None => view.insert(&s),
-                        }
-                    }
+                    // Where the keys go: see `App::on_paste`.
+                    Event::Paste(s) => app.on_paste(view, &s),
                     Event::Mouse(m) if view.overlays.iter().all(|o| o.tile().is_some()) => {
                         let chat = view.screen() == Screen::Chat;
                         match m.kind {

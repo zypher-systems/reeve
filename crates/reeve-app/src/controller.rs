@@ -31,6 +31,9 @@ use crate::overlay::{
 use crate::view::{Caps, Pending, RAIL_RECEIPTS, Screen, Speaker, Tile, View};
 use crate::worker::*;
 
+/// The longest reason a denial takes, in characters, typed or pasted.
+const REASON_MAX: usize = 300;
+
 /// UI-side state that isn't drawn.
 pub struct App {
     pub cfg: Config,
@@ -432,8 +435,9 @@ impl App {
                 }
             }
         }
-        // A question about the tile on screen.
-        if view.composing {
+        // A question about the tile on screen (unless a panel opened over
+        // it, /providers say, which takes the keys until it closes).
+        if view.composing_here() {
             match k.code {
                 KeyCode::Esc => {
                     view.composing = false;
@@ -542,6 +546,31 @@ impl App {
         self.composer_key(view, k);
     }
 
+    /// Pasted text (a terminal's bracketed paste). It goes where typed
+    /// keys go (see [`App::on_key`]): a question on a tile, a denial's
+    /// reason, a list's filter, the panel on top, else the composer.
+    pub fn on_paste(&mut self, view: &mut View, s: &str) {
+        let s = s.replace("\r\n", "\n").replace('\r', "\n");
+        if view.composing_here() {
+            view.insert(&s);
+            return;
+        }
+        // The card's reason, where its keys go: the chat (or the board)
+        // with nothing open, or F1 on the approval's row.
+        let on_card = view.overlays.is_empty()
+            || matches!(view.overlays.last(), Some(Overlay::Needs(p)) if p.on_approval());
+        if on_card {
+            if let Some(reason) = view.approval.as_mut().and_then(|p| p.reason.as_mut()) {
+                crate::overlay::paste_line(reason, &s, REASON_MAX);
+                return;
+            }
+        }
+        match view.overlays.last_mut() {
+            Some(o) => o.on_paste(&s),
+            None => view.insert(&s),
+        }
+    }
+
     /// Take every panel off the screen. An order form with changes is
     /// put aside as its draft, as closing it would, so going elsewhere (or
     /// a question from Reeve) loses nothing: `n` (or `e`) brings it back.
@@ -577,7 +606,23 @@ impl App {
     }
 
     /// Send what was typed on a tile's screen, with what it's about.
+    /// Until it's sent, the question stays in its box and the tile stays
+    /// open on what's selected: mid-turn it waits, as the chat's composer
+    /// does, and with no model /providers opens over the tile.
     pub fn ask_about(&mut self, view: &mut View) {
+        if view.input.trim().is_empty() {
+            view.composing = false;
+            return;
+        }
+        if view.busy {
+            view.enter_while_busy();
+            return;
+        }
+        if !view.ready {
+            view.push_transient("Reeve isn't connected to a model yet. Opening /providers.");
+            self.command(view, "/providers");
+            return;
+        }
         let Some(text) = view.take_input() else {
             view.composing = false;
             return;
@@ -1272,7 +1317,7 @@ impl App {
             Action::OpenModels(connection) => self.open_models(view, connection),
             Action::ChooseModel { connection, model } => {
                 // Picking a model is the end of setup: back to the chat.
-                self.clear_overlays(view);
+                self.end_setup(view);
                 self.edit_settings(view, |s| {
                     s.models.insert(connection.clone(), model.clone());
                     s.default_connection = Some(connection.clone());
@@ -1338,8 +1383,28 @@ impl App {
             // No model yet: choose one first; choosing it connects.
             self.open_models(view, name);
         } else {
-            self.clear_overlays(view);
+            self.end_setup(view);
             self.connect(view);
+        }
+    }
+
+    /// Setup is done: close its panels. A question waiting on a tile for
+    /// a model goes back to its tile (and what's selected there);
+    /// otherwise every panel closes, which shows the chat.
+    fn end_setup(&mut self, view: &mut View) {
+        let waiting = view.composing
+            && view.overlays.first().is_some_and(|o| o.tile().is_some())
+            && !view.input.trim().is_empty();
+        if !waiting {
+            self.clear_overlays(view);
+            return;
+        }
+        while view.overlays.last().is_some_and(|o| o.tile().is_none()) {
+            if let Some(Overlay::OrderForm(f)) = view.overlays.pop() {
+                if f.dirty {
+                    self.order_drafts.insert(f.editing.clone(), f);
+                }
+            }
         }
     }
 
@@ -2235,7 +2300,7 @@ impl App {
                     reason.pop();
                 }
                 KeyCode::Char(c) if !ctrl => {
-                    if reason.chars().count() < 300 {
+                    if reason.chars().count() < REASON_MAX {
                         reason.push(c);
                     }
                 }
@@ -3515,5 +3580,208 @@ mod tests {
                 .is_none()
         });
         assert!(stopped);
+    }
+
+    fn type_in(app: &mut App, view: &mut View, text: &str) {
+        for c in text.chars() {
+            app.on_key(view, KeyEvent::from(KeyCode::Char(c)));
+        }
+    }
+
+    /// No `Send` is queued for the worker.
+    fn nothing_sent(work: &mut tokio::sync::mpsc::UnboundedReceiver<Work>) -> bool {
+        while let Ok(w) = work.try_recv() {
+            if matches!(w, Work::Send { .. }) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A question typed on a tile mid-turn waits in its box, on the tile,
+    /// as the chat's composer does; ⏎ once the turn ends sends it, about
+    /// what's selected, once. It used to be taken, the tile closed, and
+    /// "ask again" said over nothing to ask with.
+    #[test]
+    fn a_tile_question_waits_out_a_busy_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.ready = true;
+        app.send_message(&mut view, "first".into()).unwrap();
+        next_send(&mut work);
+        assert!(view.busy);
+        app.open_tile(&mut view, Tile::Health);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('?')));
+        type_in(&mut app, &mut view, "and memory?");
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        assert!(nothing_sent(&mut work));
+        assert_eq!(view.input, "and memory?");
+        assert!(view.composing, "still typing the question");
+        assert!(view.busy_hinted, "the box says it waits");
+        assert_eq!(view.screen(), Screen::Tile(Tile::Health));
+        app.receive(
+            &mut view,
+            UiMsg::Agent(AgentEvent::TurnDone { truncated: false }),
+        );
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        let sent = "About this machine's health: and memory?";
+        assert_eq!(next_send(&mut work).1, sent);
+        assert_eq!(asked(&view, sent), 1);
+        assert!(view.input.is_empty() && !view.composing);
+        assert_eq!(view.screen(), Screen::Chat);
+    }
+
+    /// With no model, ⏎ on a tile question opens /providers over the tile
+    /// and keeps the question: the panel takes the keys, closing it goes
+    /// back to the question, and choosing a model goes back to the tile.
+    #[test]
+    fn a_tile_question_waits_for_a_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.open_tile(&mut view, Tile::Health);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('?')));
+        type_in(&mut app, &mut view, "and memory?");
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        assert!(nothing_sent(&mut work));
+        assert!(matches!(view.overlays.last(), Some(Overlay::Providers(_))));
+        assert_eq!(view.screen(), Screen::Tile(Tile::Health));
+        assert_eq!(view.input, "and memory?");
+        // The panel's keys are its own, not the question's.
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Down));
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('v')));
+        assert_eq!(view.input, "and memory?");
+        app.on_paste(&mut view, "pasted");
+        assert_eq!(view.input, "and memory?");
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Esc));
+        assert_eq!(view.screen(), Screen::Tile(Tile::Health));
+        assert!(view.composing && view.input == "and memory?");
+        // Again, this time through to a model: back on the tile.
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(view.overlays.last(), Some(Overlay::Providers(_))));
+        app.perform(
+            &mut view,
+            Action::ChooseModel {
+                connection: "openrouter".into(),
+                model: "some/model".into(),
+            },
+        );
+        assert_eq!(view.overlays.len(), 1);
+        assert_eq!(view.screen(), Screen::Tile(Tile::Health));
+        assert!(view.composing && view.input == "and memory?");
+        assert!(nothing_sent(&mut work));
+        view.ready = true;
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        let sent = "About this machine's health: and memory?";
+        assert_eq!(next_send(&mut work).1, sent);
+        assert_eq!(asked(&view, sent), 1);
+        assert!(view.input.is_empty() && !view.composing);
+    }
+
+    /// Choosing a model with no question waiting still ends setup in the
+    /// chat.
+    #[test]
+    fn choosing_a_model_otherwise_goes_to_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.open_tile(&mut view, Tile::Health);
+        app.command(&mut view, "/providers");
+        app.perform(
+            &mut view,
+            Action::ChooseModel {
+                connection: "openrouter".into(),
+                model: "some/model".into(),
+            },
+        );
+        assert!(view.overlays.is_empty());
+    }
+
+    /// A paste goes where the keys go: the question on a tile, a list's
+    /// filter, a denial's reason. Other text is left as it was.
+    #[test]
+    fn a_paste_lands_in_the_field_being_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let key = |c| KeyEvent::from(c);
+
+        // A question on a tile (Activity).
+        app.open_tile(&mut view, Tile::Activity);
+        app.on_key(&mut view, key(KeyCode::Char('?')));
+        type_in(&mut app, &mut view, "why ");
+        app.on_paste(&mut view, "this\r\nreceipt?");
+        assert_eq!(view.input, "why this\nreceipt?");
+        assert_eq!(view.cursor, view.input.len());
+        let Some(Overlay::Receipts(p)) = view.overlays.last() else {
+            panic!("Activity is open");
+        };
+        assert!(p.list.query.is_empty(), "not the filter");
+        app.on_key(&mut view, key(KeyCode::Esc));
+        app.go(&mut view, Screen::Board);
+
+        // The filters, with a draft in the composer left alone.
+        for tile in [Tile::Activity, Tile::Findings] {
+            view.input = "my draft".into();
+            view.cursor = 3;
+            app.open_tile(&mut view, tile);
+            app.on_key(&mut view, key(KeyCode::Char('s')));
+            app.on_paste(&mut view, "apt\r\nupgrade\t\u{1b}[31m");
+            let q = match view.overlays.last() {
+                Some(Overlay::Receipts(p)) => &p.list.query,
+                Some(Overlay::Findings(p)) => &p.list.query,
+                _ => panic!("{tile:?} is open"),
+            };
+            assert_eq!(q, "apt upgrade [31m", "{tile:?}");
+            assert_eq!(view.input, "my draft", "{tile:?}");
+            assert_eq!(view.cursor, 3, "{tile:?}");
+            // As long as typed: at most 80.
+            app.on_paste(&mut view, &"x".repeat(200));
+            let q = match view.overlays.last() {
+                Some(Overlay::Receipts(p)) => &p.list.query,
+                Some(Overlay::Findings(p)) => &p.list.query,
+                _ => unreachable!(),
+            };
+            assert_eq!(q.chars().count(), 80, "{tile:?}");
+            app.go(&mut view, Screen::Board);
+        }
+
+        // A reason, in the chat and on F1's approval row.
+        for on_needs in [false, true] {
+            view.input = "my draft".into();
+            view.cursor = 8;
+            let mut rx = wait_for(&mut view, &mut app, Tier::T1);
+            if on_needs {
+                app.open_tile(&mut view, Tile::Needs);
+            } else {
+                app.go(&mut view, Screen::Chat);
+            }
+            app.on_key(&mut view, key(KeyCode::Tab));
+            assert_eq!(view.approval.as_ref().unwrap().reason.as_deref(), Some(""));
+            app.on_paste(&mut view, "not\r\nnow");
+            assert_eq!(view.input, "my draft", "needs: {on_needs}");
+            app.on_key(&mut view, key(KeyCode::Enter));
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                Decision::Deny(Some("not now".into())),
+                "needs: {on_needs}"
+            );
+            app.go(&mut view, Screen::Board);
+        }
+        // As long as typed: at most 300.
+        let _rx = wait_for(&mut view, &mut app, Tier::T1);
+        app.go(&mut view, Screen::Chat);
+        app.on_key(&mut view, key(KeyCode::Tab));
+        app.on_paste(&mut view, &"y".repeat(400));
+        let reason = view.approval.as_ref().unwrap().reason.clone().unwrap();
+        assert_eq!(reason.chars().count(), 300);
+        view.approval = None;
+
+        // Nothing being typed: the composer, as before.
+        view.input.clear();
+        view.cursor = 0;
+        app.on_paste(&mut view, "a\r\nb");
+        assert_eq!(view.input, "a\nb");
     }
 }

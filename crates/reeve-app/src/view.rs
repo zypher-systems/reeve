@@ -742,6 +742,13 @@ impl View {
         self.streaming = false;
     }
 
+    /// A question is being typed on a tile, with no panel open over it
+    /// (`/providers`, opened for want of a model, takes the keys until
+    /// it closes).
+    pub fn composing_here(&self) -> bool {
+        self.composing && self.overlays.iter().all(|o| o.tile().is_some())
+    }
+
     /// Insert text at the cursor.
     pub fn insert(&mut self, s: &str) {
         self.input.insert_str(self.cursor, s);

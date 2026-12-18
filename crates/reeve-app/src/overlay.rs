@@ -393,8 +393,37 @@ impl Overlay {
                     f.push_str(line);
                 }
             }
+            // A filter being typed (after `s`).
+            Self::Findings(f) if f.list.typing => {
+                paste_line(&mut f.list.query, s, FILTER_MAX);
+                f.sel = settle(&f.shown(), f.sel);
+                f.scroll = 0;
+            }
+            Self::Receipts(r) if r.list.typing => {
+                paste_line(&mut r.list.query, s, FILTER_MAX);
+                r.sel = settle(&r.shown(), r.sel);
+            }
             _ => {}
         }
+    }
+}
+
+/// Paste into a one-line field as its keys would type it: line breaks and
+/// tabs become spaces, other control characters are dropped, and it
+/// stops at `max` characters.
+pub fn paste_line(field: &mut String, s: &str, max: usize) {
+    let mut n = field.chars().count();
+    for c in s.chars() {
+        if n >= max {
+            break;
+        }
+        let c = match c {
+            '\n' | '\t' => ' ',
+            c if c.is_control() => continue,
+            c => c,
+        };
+        field.push(c);
+        n += 1;
     }
 }
 
@@ -491,6 +520,9 @@ impl Providers {
 
 // ── filtering a list ────────────────────────────────────────────────────────
 
+/// The longest filter, in characters, typed or pasted.
+const FILTER_MAX: usize = 80;
+
 /// A list's filter: one of a few kinds, and words typed after `s`. The
 /// window has the same filters as buttons and a search box.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -526,7 +558,7 @@ impl ListFilter {
             }
             KeyCode::Backspace => self.query.pop().is_some(),
             KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
-                if self.query.chars().count() < 80 {
+                if self.query.chars().count() < FILTER_MAX {
                     self.query.push(c);
                 }
                 true
