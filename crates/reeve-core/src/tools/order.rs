@@ -307,6 +307,10 @@ pub(super) fn details(p: &Planned) -> Vec<String> {
     }
 }
 
+/// Where the owner finds an order Reeve wrote. The model passes this on in
+/// either front end, so it names the area both have, not a key.
+const SEE_IT: &str = "The owner can see and change it in Standing orders; the receipt undoes this.";
+
 /// Write it.
 pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
     let orders = Orders::new(&ctx.paths.reeve_home);
@@ -360,9 +364,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
             "reeved isn't running, so nothing will run it until it is: tell the owner to start it in /observer (or `reeve daemon install`).\n"
         });
     }
-    output.push_str(
-        "The owner can see and change it in Orders (F7); u there, or the receipt, undoes this.",
-    );
+    output.push_str(SEE_IT);
     Executed {
         output,
         outcome: Outcome {
@@ -381,6 +383,14 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn where_to_find_an_order_reads_the_same_in_both_front_ends() {
+        assert!(SEE_IT.contains("Standing orders"), "{SEE_IT}");
+        for bad in ["(F", " u there", "`u`"] {
+            assert!(!SEE_IT.contains(bad), "{bad:?}");
+        }
+    }
 
     fn args(v: serde_json::Value) -> SaveArgs {
         serde_json::from_value(v).unwrap()

@@ -507,16 +507,9 @@ impl Observer {
             // or failed one only if the order asks for it.
             let proposal = status == "blocked" || status == "rolled_back";
             if cfg.observer.notify && (proposal || order.notify == "after") {
-                let title = match status.as_str() {
-                    "done" => format!("Reeve did: {}", order.name),
-                    "blocked" | "rolled_back" => format!("Reeve has a proposal: {}", order.name),
-                    _ => format!("Reeve couldn't: {}", order.name),
-                };
-                notify::plain(
-                    &title,
-                    &format!("{summary_line}\n{receipts} receipts · /orders to review"),
-                    status != "done",
-                );
+                let (title, body) =
+                    notify::order_ran_text(&order.name, &status, &summary_line, receipts);
+                notify::plain(&title, &body, status != "done");
             }
             running.store(false, std::sync::atomic::Ordering::SeqCst);
         });
@@ -647,21 +640,9 @@ impl Observer {
                 self.status.last_error = None;
                 if cfg.observer.notify {
                     if let Some(f) = self.store.get(&id) {
-                        let first = f
-                            .proposal
-                            .as_ref()
-                            .and_then(|p| {
-                                p.text
-                                    .lines()
-                                    .find(|l| !l.trim().is_empty())
-                                    .map(str::to_string)
-                            })
-                            .unwrap_or_default();
-                        notify::plain(
-                            &format!("Reeve has a fix ready: {}", f.title),
-                            &format!("{first}\nOpen Reeve: /findings, then p to use it."),
-                            false,
-                        );
+                        let plan = f.proposal.as_ref().map_or("", |p| p.text.as_str());
+                        let (summary, body) = notify::fix_ready_text(&f.title, plan);
+                        notify::plain(&summary, &body, false);
                     }
                 }
             }

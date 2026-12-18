@@ -208,7 +208,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
                     (
                         format!("{verb} skill “{name}”"),
                         format!(
-                            "{verb} skill `{id}`. The owner runs it with /{id}, and it's listed in Memory (F8). The receipt undoes this."
+                            "{verb} skill `{id}`. The owner runs it with /{id}, and it's listed under Skills in Memory. The receipt undoes this."
                         ),
                     )
                 }
@@ -267,6 +267,12 @@ mod tests {
 
         let done = execute(&ctx, &plan).await;
         assert_eq!(done.outcome.status, Status::Ok, "{}", done.output);
+        // What the model passes on reads the same in the window: no F-key.
+        assert!(
+            done.output.contains("listed under Skills in Memory") && !done.output.contains("(F"),
+            "{}",
+            done.output
+        );
         assert!(matches!(done.undo, Some(Undo::Files { .. })));
         let skills = Skills::new(&ctx.paths.reeve_home);
         assert_eq!(

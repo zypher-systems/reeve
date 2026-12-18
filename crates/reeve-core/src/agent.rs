@@ -1461,8 +1461,8 @@ When the owner wants something done regularly or whenever something happens (\"e
 rather than doing it once. reeved, the background observer, runs it from then on. Look first, \
 so the order's task and scope are exact: its task is written for you running with nobody there, \
 and its commands and files are all it may change. The owner approves each order once, reading \
-it in plain words, so don't ask them to confirm it in chat first. Say what it will do and how \
-to change it (Orders, F7). Change an order with order_save and its id; pause one with enabled \
+it in plain words, so don't ask them to confirm it in chat first. Say what it will do, and that \
+the owner can change it in Standing orders. Change an order with order_save and its id; pause one with enabled \
 false; order_delete removes it. Root commands in an order need a sudoers rule the owner adds \
 (Orders shows it); say so when an order uses sudo.\n\n\
 ## Skills\n\
@@ -1998,6 +1998,22 @@ mod tests {
             assert_eq!(p.tier, Tier::T2, "{cmd}");
             assert!(!p.owner_only, "{cmd}");
         }
+    }
+
+    #[test]
+    fn the_prompt_names_no_terminal_keys() {
+        // The model passes the prompt's directions on to the owner, in the
+        // terminal or the window; only the terminal has F-keys and slash
+        // commands like /findings.
+        let p = system_prompt("", "", "");
+        for word in p.split(|c: char| !c.is_ascii_alphanumeric() && c != '/') {
+            let fkey = word.len() >= 2
+                && word.starts_with('F')
+                && word[1..].chars().all(|c| c.is_ascii_digit());
+            assert!(!fkey, "{word} in the prompt");
+        }
+        assert!(!p.contains("/findings"));
+        assert!(p.contains("change it in Standing orders"));
     }
 
     #[test]
