@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 use reeve_app::App;
+use reeve_app::editsave::{EditSaved, Editing};
 use reeve_app::overlay::Action;
 use reeve_app::view::View;
 use reeve_core::agent::Decision;
@@ -119,15 +120,6 @@ fn settle_settings(app: &mut App, view: &mut View) {
     }
 }
 
-/// A file opened in the window's editor, where the TUI would use $EDITOR.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Editing {
-    /// An order or skill file: what it held when opened.
-    File(PathBuf, Option<Vec<u8>>),
-    /// A memory note.
-    Note(reeve_core::memory::Layer, String, Option<String>),
-}
-
 /// What the editor shows.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct EditOpen {
@@ -136,56 +128,77 @@ pub struct EditOpen {
     pub text: String,
 }
 
-/// Take a file the controller wants edited, read it, and say what to show.
-fn edit_request(app: &App, view: &mut View) -> Option<(Editing, EditOpen)> {
-    if let Some(path) = view.edit_file.take() {
-        let before = std::fs::read(&path).ok();
-        let text = before
-            .as_deref()
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .unwrap_or_default();
-        let open = EditOpen {
-            title: path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            path: path.display().to_string(),
-            text,
-        };
-        return Some((Editing::File(path, before), open));
-    }
-    if let Some((layer, id)) = view.edit_request.take() {
-        let path = app.memory.path(layer, &id);
-        let before = std::fs::read_to_string(&path).ok();
-        let open = EditOpen {
-            title: id.clone(),
-            path: path.display().to_string(),
-            text: before.clone().unwrap_or_default(),
-        };
-        return Some((Editing::Note(layer, id, before), open));
-    }
-    None
+/// The event that answers a save from the window's editor.
+pub const EDIT_SAVED_EVENT: &str = "edit-saved";
+
+/// How a save from the window's editor went. Only `ok` closes the editor;
+/// otherwise it keeps the draft and shows `message`. After a `conflict`
+/// the next save writes over the version the conflict saw.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct EditResult {
+    pub ok: bool,
+    pub conflict: bool,
+    pub message: Option<String>,
 }
 
-/// Write what the editor holds, then let the controller check and receipt
-/// it, as it does after $EDITOR closes.
-fn edit_save(app: &mut App, view: &mut View, editing: Editing, text: &str) -> Result<(), String> {
-    match editing {
-        Editing::File(path, before) => {
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-            if path.starts_with(reeve_core::skills::Skills::new(&app.home).dir()) {
-                app.skill_edited(view, &path, before);
-            } else {
-                app.order_edited(view, &path, before);
+/// Take a file the controller wants edited, read it, and say what to show.
+fn edit_request(app: &App, view: &mut View) -> Option<Result<(Editing, EditOpen), String>> {
+    Some(app.edit_open(view)?.map(|o| {
+        let open = EditOpen {
+            title: o.title,
+            path: o.path.display().to_string(),
+            text: o.text,
+        };
+        (o.editing, open)
+    }))
+}
+
+/// A save (`Some(text)`) or a close (`None`) from the window's editor.
+/// The file is written only over what was opened (see
+/// `reeve_app::editsave`); on any refusal `editing` stays, for a retry.
+fn edit_save(
+    app: &App,
+    view: &mut View,
+    editing: &mut Option<Editing>,
+    text: Option<String>,
+) -> Option<EditResult> {
+    let Some(text) = text else {
+        *editing = None;
+        return None;
+    };
+    let Some(e) = editing.as_mut() else {
+        // Nothing behind this editor (it was replaced, or the controller
+        // restarted): say so, and keep the text where it is.
+        return Some(EditResult {
+            ok: false,
+            conflict: false,
+            message: Some(
+                "This file isn't open any more, so nothing was saved. Copy your text, \
+                 then Cancel and open it again."
+                    .into(),
+            ),
+        });
+    };
+    Some(match app.edit_save(view, e, &text) {
+        EditSaved::Saved => {
+            *editing = None;
+            EditResult {
+                ok: true,
+                conflict: false,
+                message: None,
             }
         }
-        Editing::Note(layer, id, before) => {
-            let path = app.memory.path(layer, &id);
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-            app.edited(view, layer, &id, before);
-        }
-    }
-    Ok(())
+        EditSaved::Conflict(why) => EditResult {
+            ok: false,
+            conflict: true,
+            message: Some(why),
+        },
+        EditSaved::Failed(why) => EditResult {
+            ok: false,
+            conflict: false,
+            message: Some(format!("Nothing was saved: {why}")),
+        },
+    })
 }
 
 /// The event that carries search results.
@@ -269,9 +282,15 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
             let _ = handle.emit(HELP_EVENT, ());
         }
         // Where the TUI hands a file to $EDITOR, the window opens its own.
-        if let Some((e, open)) = edit_request(&app, &mut view) {
-            editing = Some(e);
-            let _ = handle.emit(EDIT_EVENT, open);
+        match edit_request(&app, &mut view) {
+            Some(Ok((e, open))) => {
+                editing = Some(e);
+                let _ = handle.emit(EDIT_EVENT, open);
+            }
+            Some(Err(why)) => {
+                let _ = handle.emit(NOTICE_EVENT, why);
+            }
+            None => {}
         }
 
         let now = state::of(&view);
@@ -312,10 +331,8 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
                 None => {}
             },
             Ok(Cmd::EditSave(text)) => {
-                if let (Some(e), Some(text)) = (editing.take(), text) {
-                    if let Err(why) = edit_save(&mut app, &mut view, e, &text) {
-                        let _ = handle.emit(NOTICE_EVENT, why);
-                    }
+                if let Some(r) = edit_save(&app, &mut view, &mut editing, text) {
+                    let _ = handle.emit(EDIT_SAVED_EVENT, r);
                 }
             }
             Ok(cmd) => match handle_cmd(&mut app, &mut view, cmd) {
@@ -799,6 +816,67 @@ fn blocked(why: String, handle: &AppHandle, cmds: &Receiver<Cmd>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_editor_keeps_its_draft_until_a_save_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, mut view, _rx) =
+            App::start(Config::default(), dir.path().to_path_buf(), "gui").unwrap();
+        let orders = reeve_core::orders::Orders::new(dir.path());
+        std::fs::create_dir_all(orders.dir()).unwrap();
+        let path = orders.path("nightly");
+        std::fs::write(&path, "opened").unwrap();
+        view.edit_file = Some(path.clone());
+        let (e, open) = edit_request(&app, &mut view).unwrap().unwrap();
+        assert_eq!(open.text, "opened");
+        let mut editing = Some(e);
+
+        // Changed meanwhile: a conflict, the file untouched, still open.
+        std::fs::write(&path, "theirs").unwrap();
+        let r = edit_save(&app, &mut view, &mut editing, Some("mine".into())).unwrap();
+        assert!(!r.ok && r.conflict, "{r:?}");
+        assert!(r.message.unwrap().contains("changed since you opened it"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+        assert!(editing.is_some(), "the draft can still be saved");
+
+        // A write that fails: not ok, not a conflict, still open.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let r = edit_save(&app, &mut view, &mut editing, Some("mine".into())).unwrap();
+        assert!(!r.ok && !r.conflict, "{r:?}");
+        assert!(editing.is_some());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "theirs").unwrap();
+
+        // Saved over the version the conflict showed: closes.
+        let r = edit_save(&app, &mut view, &mut editing, Some("mine".into())).unwrap();
+        assert!(r.ok, "{r:?}");
+        assert!(editing.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+
+        // A save with nothing open is refused, not dropped.
+        let r = edit_save(&app, &mut view, &mut editing, Some("x".into())).unwrap();
+        assert!(!r.ok && r.message.is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+
+        // Cancel closes, writing nothing.
+        view.edit_file = Some(path.clone());
+        let mut editing = Some(edit_request(&app, &mut view).unwrap().unwrap().0);
+        assert_eq!(edit_save(&app, &mut view, &mut editing, None), None);
+        assert!(editing.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn an_unreadable_file_isnt_opened_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, mut view, _rx) =
+            App::start(Config::default(), dir.path().to_path_buf(), "gui").unwrap();
+        let orders = reeve_core::orders::Orders::new(dir.path());
+        std::fs::create_dir_all(orders.path("odd")).unwrap();
+        view.edit_file = Some(orders.path("odd"));
+        assert!(matches!(edit_request(&app, &mut view), Some(Err(_))));
+    }
 
     #[test]
     fn a_button_maps_to_its_action_and_nothing_else() {
