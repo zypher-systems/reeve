@@ -179,6 +179,23 @@ impl Settings {
         Ok(s)
     }
 
+    /// [`Settings::modify`] where `f` decides, under the lock, whether
+    /// anything is written: `Ok` writes, `Err` leaves the file as it was.
+    /// For a change that has to be checked against what's saved now, not
+    /// against what this process loaded earlier.
+    pub fn try_modify<T, E>(
+        home: &Path,
+        f: impl FnOnce(&mut Self) -> std::result::Result<T, E>,
+    ) -> Result<std::result::Result<T, E>> {
+        let _lock = crate::lockfile::hold(&home.join(".settings.lock"))?;
+        let mut s = Self::load(home)?;
+        let out = f(&mut s);
+        if out.is_ok() {
+            s.save(home)?;
+        }
+        Ok(out)
+    }
+
     /// Write atomically (temp file, then rename). Never holds a key: keys
     /// live in `keys/`. [`Settings::modify`] changes what's there.
     pub fn save(&self, home: &Path) -> Result<()> {
@@ -515,6 +532,35 @@ output_per_million = 4.0
         assert!(!cfg.connections.contains_key("openai"));
         assert!(cfg.connections.contains_key("anthropic"));
         assert!(cfg.route().is_ok());
+    }
+
+    #[test]
+    fn try_modify_writes_only_what_it_accepts() {
+        let home = tempfile::tempdir().unwrap();
+        Settings::modify(home.path(), |s| s.spend.daily_usd = Some(1.0)).unwrap();
+        // Refused: the file stays as it was, and the closure saw what's saved.
+        let out = Settings::try_modify(home.path(), |s| {
+            let seen = s.spend.daily_usd;
+            s.spend.daily_usd = Some(9.0);
+            Err::<(), _>(seen)
+        })
+        .unwrap();
+        assert_eq!(out, Err(Some(1.0)));
+        assert_eq!(
+            Settings::load(home.path()).unwrap().spend.daily_usd,
+            Some(1.0)
+        );
+        // Accepted: written.
+        let out = Settings::try_modify(home.path(), |s| {
+            s.spend.daily_usd = Some(2.0);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(out, Ok(()));
+        assert_eq!(
+            Settings::load(home.path()).unwrap().spend.daily_usd,
+            Some(2.0)
+        );
     }
 
     #[test]

@@ -209,6 +209,8 @@ fn settle_settings(app: &mut App, view: &mut View) {
     if !view.overlays.iter().any(crate::area::is_settings) {
         return;
     }
+    // The page shows what's saved now, not what was loaded when it opened.
+    app.reload_settings(view);
     let has = |view: &View, f: fn(&Overlay) -> bool| view.overlays.iter().any(f);
     let missing: Vec<&str> = [
         (
@@ -1545,6 +1547,7 @@ mod tests {
             report_at: None,
             order_drafts: Default::default(),
             front_lock: reeve_app::frontlock::take(home, "gui").unwrap(),
+            settings_stamp: None,
             front: "gui".into(),
         };
         (app, View::new(reeve_observer::HostInfo::default()))
@@ -1569,6 +1572,68 @@ mod tests {
             Some(crate::area::Area::Settings(s)) => s.form.expect("the form is there"),
             _ => panic!("settings isn't showing"),
         }
+    }
+
+    #[test]
+    fn the_settings_page_checks_against_what_is_saved_now() {
+        use reeve_core::settings::Settings;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let h = dir.path();
+        std::fs::write(h.join("config.toml"), "[spend]\ndaily_usd = 5.0\n").unwrap();
+        let (mut app, mut view) = test_app(h);
+        app.reload(&mut view);
+        app.open_settings(&mut view);
+        app.command(&mut view, "/providers");
+        // Lowered elsewhere (`reeve` from a shell, a hand edit) to $1.
+        Settings::modify(h, |s| s.spend.daily_usd = Some(1.0)).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(2);
+        std::fs::File::options()
+            .write(true)
+            .open(Settings::path(h))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        // What the page's tick (settle_settings) does: shows the $1.
+        app.reload_settings(&mut view);
+        let daily = |view: &View| {
+            settings_form(view)
+                .fields
+                .iter()
+                .find(|x| x.key == "spend.daily_usd")
+                .unwrap()
+                .value
+                .clone()
+        };
+        assert_eq!(daily(&view), "1");
+        // $4 is a raise from what's saved, and asks.
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "set", "key": "spend.daily_usd", "value": "4"}),
+        )
+        .unwrap();
+        let c = settings_form(&view).confirm.expect("asks");
+        assert!(c.question.contains("from $1.00 to $4.00"), "{}", c.question);
+        assert_eq!(app.cfg.spend.daily_usd, 1.0);
+        act(&mut app, &mut view, &json!({"do": "settings_cancel"})).unwrap();
+        // A connection a standing order uses stays, saying which order.
+        std::fs::create_dir_all(h.join("orders")).unwrap();
+        std::fs::write(
+            h.join("orders/nightly.toml"),
+            "task = \"tidy\"\nconnection = \"openai\"\n[trigger]\nschedule = \"daily 03:00\"\n",
+        )
+        .unwrap();
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "remove_connection", "connection": "openai"}),
+        )
+        .unwrap();
+        let n = settings_form(&view).note.expect("says why");
+        assert!(!n.ok && n.text.contains("nightly"), "{n:?}");
+        assert!(settings_form(&view).confirm.is_none());
+        assert!(app.cfg.connections.contains_key("openai"));
     }
 
     #[test]

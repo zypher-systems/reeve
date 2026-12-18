@@ -75,6 +75,20 @@ pub struct App {
     /// Which front end runs (`tui`, `gui`): notes name its keys, or its
     /// buttons.
     pub front: String,
+    /// config.toml's and settings.toml's modification times at the last
+    /// load (see [`App::reload_settings`]).
+    pub settings_stamp: Option<SettingsStamp>,
+}
+
+/// When config.toml and settings.toml were last changed (`None`: missing).
+pub type SettingsStamp = [Option<std::time::SystemTime>; 2];
+
+fn settings_stamp(home: &std::path::Path) -> SettingsStamp {
+    let at = |p: std::path::PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    [
+        at(home.join("config.toml")),
+        at(reeve_core::settings::Settings::path(home)),
+    ]
 }
 
 /// What the wheel turned over (see [`App::wheel`]).
@@ -163,6 +177,7 @@ impl App {
             report_at: None,
             order_drafts: HashMap::new(),
             front_lock,
+            settings_stamp: None,
             front: front.to_string(),
         };
         view.memory = app.memory.counts();
@@ -1507,6 +1522,7 @@ impl App {
     }
 
     pub fn reload(&mut self, view: &mut View) {
+        self.settings_stamp = Some(settings_stamp(&self.home));
         match config::load_at(&self.home) {
             Ok(cfg) => self.cfg = cfg,
             Err(e) => view.push(Speaker::Error, e.to_string()),
@@ -1527,11 +1543,23 @@ impl App {
         self.refresh_providers(view);
     }
 
-    /// `/settings`: every setting config.toml has, by section.
-    pub fn open_settings(&self, view: &mut View) {
+    /// `/settings`: every setting config.toml has, by section. Read
+    /// again first: the other front end may have saved since.
+    pub fn open_settings(&mut self, view: &mut View) {
+        self.reload_settings(view);
         view.overlays.push(Overlay::Settings(Box::new(
             crate::settings::SettingsPanel::new(crate::settings::fields(&self.cfg)),
         )));
+    }
+
+    /// Reload when config.toml or settings.toml changed on disk since the
+    /// last load (another Reeve saved, or config.toml was edited), so the
+    /// forms don't show stale values. Cheap: two stats when nothing did.
+    pub fn reload_settings(&mut self, view: &mut View) {
+        let stamp = settings_stamp(&self.home);
+        if self.settings_stamp.as_ref() != Some(&stamp) {
+            self.reload(view);
+        }
     }
 
     /// Say how a change in `/settings` went: on its panel, or in the chat
@@ -1550,18 +1578,31 @@ impl App {
     /// same check for both front ends) and kept in `settings.toml`. A
     /// raised spend cap is asked about first, with what's been spent.
     pub fn set_setting(&mut self, view: &mut View, key: &str, value: &str, confirmed: bool) {
-        use crate::settings::{Change, Confirm};
-        let change = match crate::settings::validate(&self.cfg, key, value) {
-            Ok(c) => c,
-            Err(e) => return self.settings_note(view, Err(e)),
-        };
+        use crate::settings::{Change, Confirm, Refused};
         // A yes counts only for the question on screen: the same cap, the
-        // same value (so no front end can raise a cap without asking).
+        // same value (so no front end can raise a cap without asking), and
+        // only from the level it showed.
         let asked = settings_panel(view).and_then(|p| p.confirm.clone());
-        let confirmed = confirmed
-            && matches!(&asked, Some(Confirm::Raise { key: k, value: v, .. }) if k == key && v == value);
-        if !confirmed {
-            if let Some((cap, from, to)) = change.raise(&self.cfg) {
+        let agreed_from = match &asked {
+            Some(Confirm::Raise {
+                key: k,
+                value: v,
+                from,
+                ..
+            }) if confirmed && k == key && v == value => Some(*from),
+            _ => None,
+        };
+        // Checked and saved against what settings.toml holds now, under
+        // its lock: the other front end may have changed it since.
+        let change = match crate::settings::save_setting(&self.home, key, value, agreed_from) {
+            Ok(Ok(c)) => c,
+            Ok(Err(Refused::Invalid(e))) => {
+                self.reload(view);
+                return self.settings_note(view, Err(e));
+            }
+            Ok(Err(Refused::Raise(cap, from, to))) => {
+                // Show what's saved now, the cap included.
+                self.reload(view);
                 let ask = Confirm::Raise {
                     key: key.to_string(),
                     value: value.to_string(),
@@ -1585,11 +1626,8 @@ impl App {
                 }
                 return;
             }
-        }
-        let cfg = self.cfg.clone();
-        if let Err(e) = Settings::modify(&self.home, |s| change.apply(s, &cfg)) {
-            return self.settings_note(view, Err(format!("couldn't save settings: {e}")));
-        }
+            Err(e) => return self.settings_note(view, Err(format!("couldn't save settings: {e}"))),
+        };
         self.reload(view);
         // The agent reads it: rebuilt for the next request.
         if change.reconnects() && view.ready {
@@ -1608,7 +1646,9 @@ impl App {
     /// Remove a connection (not the one in use, nor the drafter's), and
     /// its stored key. Asks first unless `confirmed`.
     pub fn remove_connection(&mut self, view: &mut View, name: &str, confirmed: bool) {
-        if let Err(e) = crate::settings::check_removal(&self.cfg, name) {
+        self.reload_settings(view);
+        let orders = reeve_core::orders::Orders::new(&self.home).load().0;
+        if let Err(e) = crate::settings::check_removal(&self.cfg, &orders, name) {
             return self.settings_note(view, Err(e));
         }
         let confirmed = confirmed
@@ -1629,10 +1669,21 @@ impl App {
             }
             return;
         }
-        if let Err(e) = Settings::modify(&self.home, |s| {
-            crate::settings::remove_connection(s, name);
-        }) {
-            return self.settings_note(view, Err(format!("couldn't save settings: {e}")));
+        // Checked again under the lock, against what's saved now.
+        match crate::settings::save_removal(&self.home, name) {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => {
+                self.reload(view);
+                if let Some(p) = settings_panel(view) {
+                    p.confirm = None;
+                }
+                let why = match why {
+                    crate::settings::Refused::Invalid(e) => e,
+                    crate::settings::Refused::Raise(..) => unreachable!("not a cap"),
+                };
+                return self.settings_note(view, Err(why));
+            }
+            Err(e) => return self.settings_note(view, Err(format!("couldn't save settings: {e}"))),
         }
         let key = match config::remove_secret_at(&self.home, name) {
             Ok(true) => " and its stored key",
@@ -2973,6 +3024,7 @@ mod tests {
             report_at: None,
             order_drafts: HashMap::new(),
             front_lock: crate::frontlock::take(home, "test").unwrap(),
+            settings_stamp: None,
             front: "tui".into(),
         };
         (app, rx)
@@ -5256,6 +5308,154 @@ mod tests {
         set(&mut app, &mut view, "spend.monthly_usd", "10");
         assert!(panel(&view).confirm.is_none());
         assert_eq!(app.cfg.spend.monthly_usd, 10.0);
+    }
+
+    /// Another Reeve (`reeve tray`, a hand edit) saving while this one runs.
+    fn saved_elsewhere(dir: &std::path::Path, f: impl FnOnce(&mut Settings)) {
+        Settings::modify(dir, f).unwrap();
+        // Past the file system's time resolution, so the stamp moves.
+        let later = std::time::SystemTime::now() + Duration::from_secs(2);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(Settings::path(dir))
+            .unwrap();
+        file.set_modified(later).unwrap();
+    }
+
+    #[test]
+    fn a_raise_counts_from_what_is_saved_now_not_what_was_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = settings_app(dir.path());
+        assert_eq!(app.cfg.spend.daily_usd, 5.0);
+        // Lowered elsewhere to $1: $4 here is a raise, and asks.
+        saved_elsewhere(dir.path(), |s| s.spend.daily_usd = Some(1.0));
+        view.totals.today.usd = 0.5;
+        set(&mut app, &mut view, "spend.daily_usd", "4");
+        let q = panel(&view).confirm.as_ref().expect("asks").question();
+        assert!(
+            q.contains("from $1.00 to $4.00") && q.contains("$0.50 today"),
+            "{q}"
+        );
+        assert_eq!(app.cfg.spend.daily_usd, 1.0, "not yet, and the $1 is shown");
+        // A yes given for one level doesn't carry to another: lowered
+        // again elsewhere before the yes, it asks again.
+        saved_elsewhere(dir.path(), |s| s.spend.daily_usd = Some(0.5));
+        app.on_key(
+            &mut view,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
+        let q = panel(&view)
+            .confirm
+            .as_ref()
+            .expect("asks again")
+            .question();
+        assert!(q.contains("from $0.50 to $4.00"), "{q}");
+        assert_eq!(app.cfg.spend.daily_usd, 0.5);
+        app.on_key(
+            &mut view,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
+        assert_eq!(app.cfg.spend.daily_usd, 4.0);
+        assert_eq!(
+            Settings::load(dir.path()).unwrap().spend.daily_usd,
+            Some(4.0)
+        );
+    }
+
+    #[test]
+    fn the_form_shows_what_is_saved_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = settings_app(dir.path());
+        let shown = |view: &View, key: &str| {
+            panel(view)
+                .fields
+                .iter()
+                .find(|f| f.key == key)
+                .map(|f| f.value.clone())
+                .unwrap()
+        };
+        assert_eq!(shown(&view, "spend.monthly_usd"), "50");
+        saved_elsewhere(dir.path(), |s| s.spend.monthly_usd = Some(2.0));
+        // Opened again: read again.
+        app.perform(&mut view, Action::Close);
+        app.command(&mut view, "/settings");
+        assert_eq!(shown(&view, "spend.monthly_usd"), "2");
+        assert_eq!(view.caps.monthly, 2.0);
+        // Left open: the front ends' ticks reload it when the files change.
+        saved_elsewhere(dir.path(), |s| s.spend.monthly_usd = Some(3.0));
+        app.reload_settings(&mut view);
+        assert_eq!(shown(&view, "spend.monthly_usd"), "3");
+    }
+
+    #[test]
+    fn new_terms_keep_the_privacy_saved_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = settings_app(dir.path());
+        assert_eq!(app.cfg.privacy.level, "standard");
+        let mut strict = app.cfg.privacy.clone();
+        strict.level = "strict".into();
+        saved_elsewhere(dir.path(), |s| s.privacy = Some(strict));
+        set(&mut app, &mut view, "privacy.terms", "acme");
+        assert_eq!(app.cfg.privacy.terms, ["acme"]);
+        assert_eq!(app.cfg.privacy.level, "strict", "not put back");
+        assert!(
+            !std::fs::read_to_string(dir.path().join("config.toml"))
+                .unwrap()
+                .contains("acme")
+        );
+    }
+
+    #[test]
+    fn a_connection_a_standing_order_uses_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = settings_app(dir.path());
+        let orders = dir.path().join("orders");
+        std::fs::create_dir_all(&orders).unwrap();
+        std::fs::write(
+            orders.join("nightly.toml"),
+            "name = \"Nightly tidy\"\ntask = \"tidy\"\nconnection = \"openai\"\n[trigger]\nschedule = \"daily 03:00\"\n",
+        )
+        .unwrap();
+        for confirmed in [false, true] {
+            app.perform(
+                &mut view,
+                Action::RemoveConnection {
+                    name: "openai".into(),
+                    confirmed,
+                },
+            );
+            assert!(
+                matches!(&panel(&view).note, Some(Err(e)) if e.contains("Nightly tidy")),
+                "{:?}",
+                panel(&view).note
+            );
+            assert!(panel(&view).confirm.is_none());
+        }
+        assert!(app.cfg.connections.contains_key("openai"));
+        // An order written after the question was asked still keeps it.
+        std::fs::remove_file(orders.join("nightly.toml")).unwrap();
+        app.perform(
+            &mut view,
+            Action::RemoveConnection {
+                name: "openai".into(),
+                confirmed: false,
+            },
+        );
+        assert!(panel(&view).confirm.is_some());
+        std::fs::write(
+            orders.join("nightly.toml"),
+            "task = \"tidy\"\nconnection = \"openai\"\n[trigger]\nschedule = \"daily 03:00\"\n",
+        )
+        .unwrap();
+        app.perform(
+            &mut view,
+            Action::RemoveConnection {
+                name: "openai".into(),
+                confirmed: true,
+            },
+        );
+        assert!(app.cfg.connections.contains_key("openai"));
+        assert!(matches!(&panel(&view).note, Some(Err(e)) if e.contains("nightly")));
     }
 
     #[test]

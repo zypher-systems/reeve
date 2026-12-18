@@ -17,7 +17,9 @@
 use crate::key::{KeyCode, KeyEvent, KeyModifiers};
 use crate::overlay::Action;
 use reeve_core::config::{Config, PriceOverride};
+use reeve_core::orders::Order;
 use reeve_core::settings::Settings;
+use std::path::Path;
 
 /// The sections of `/settings` and of the window's Settings page, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -609,8 +611,9 @@ pub fn check_address(cfg: &Config, name: &str, url: &str) -> Result<String, Stri
 }
 
 /// Whether a connection may be removed: it exists, and isn't the one in
-/// use or the drafter's.
-pub fn check_removal(cfg: &Config, name: &str) -> Result<(), String> {
+/// use, the drafter's, or one a standing order names (whose runs would
+/// otherwise quietly do nothing).
+pub fn check_removal(cfg: &Config, orders: &[Order], name: &str) -> Result<(), String> {
     if !cfg.connections.contains_key(name) {
         return Err(format!("there's no connection called {name}"));
     }
@@ -624,7 +627,68 @@ pub fn check_removal(cfg: &Config, name: &str) -> Result<(), String> {
             "the drafter uses {name}: give the drafter another connection first"
         ));
     }
+    if let Some(o) = orders
+        .iter()
+        .find(|o| o.connection.as_deref() == Some(name))
+    {
+        let label = if o.name.is_empty() { &o.id } else { &o.name };
+        return Err(format!(
+            "the standing order {label} uses {name}: give it another connection first"
+        ));
+    }
     Ok(())
+}
+
+/// Why [`save_setting`] or [`save_removal`] wrote nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refused {
+    /// The value doesn't pass [`validate`] (or [`check_removal`]), or
+    /// the saved settings couldn't be read.
+    Invalid(String),
+    /// It raises a cap from what's saved now: asked about first.
+    Raise(Cap, f64, f64),
+}
+
+/// The saved settings as they are under the lock: config.toml, then
+/// `s` (what `settings.toml` holds now) over it.
+fn saved_config(home: &Path) -> Result<Config, Refused> {
+    reeve_core::config::load_at(home).map_err(|e| Refused::Invalid(e.to_string()))
+}
+
+/// Check `key = text` and save it, both under `settings.toml`'s lock and
+/// against what's saved now, not against what this process loaded
+/// earlier: another Reeve (the terminal beside the window) may have
+/// changed it since. A raise from what's saved is refused unless
+/// `agreed_from` is the level the user agreed to raise from.
+pub fn save_setting(
+    home: &Path,
+    key: &str,
+    text: &str,
+    agreed_from: Option<f64>,
+) -> reeve_core::Result<Result<Change, Refused>> {
+    Settings::try_modify(home, |s| {
+        let cfg = saved_config(home)?;
+        let change = validate(&cfg, key, text).map_err(Refused::Invalid)?;
+        if let Some((cap, from, to)) = change.raise(&cfg) {
+            if agreed_from != Some(from) {
+                return Err(Refused::Raise(cap, from, to));
+            }
+        }
+        change.apply(s, &cfg);
+        Ok(change)
+    })
+}
+
+/// [`check_removal`] and [`remove_connection`] under the lock, against
+/// what's saved now and the standing orders as they are.
+pub fn save_removal(home: &Path, name: &str) -> reeve_core::Result<Result<(), Refused>> {
+    Settings::try_modify(home, |s| {
+        let cfg = saved_config(home)?;
+        let orders = reeve_core::orders::Orders::new(home).load().0;
+        check_removal(&cfg, &orders, name).map_err(Refused::Invalid)?;
+        remove_connection(s, name);
+        Ok(())
+    })
 }
 
 /// Take a connection away in `s` (its address change and model go too).
@@ -752,7 +816,9 @@ pub fn validate(cfg: &Config, key: &str, text: &str) -> Result<Change, String> {
 }
 
 impl Change {
-    /// Put it in `settings.toml`'s values. `cfg` is what's in effect now.
+    /// Put it in `settings.toml`'s values. `cfg` is what's in effect now:
+    /// load it under the lock (see [`save_setting`]), or a value saved by
+    /// another Reeve meanwhile is put back.
     pub fn apply(&self, s: &mut Settings, cfg: &Config) {
         match self.clone() {
             Change::Cap(Cap::Session, x) => s.spend.session_usd = Some(x),
@@ -760,7 +826,8 @@ impl Change {
             Change::Cap(Cap::Monthly, x) => s.spend.monthly_usd = Some(x),
             Change::Warn(x) => s.spend.warn_usd = Some(x),
             Change::Terms(t) => {
-                let mut p = cfg.privacy.clone();
+                // Only the terms: the rest as settings.toml has it now.
+                let mut p = s.privacy.clone().unwrap_or_else(|| cfg.privacy.clone());
                 p.terms = t;
                 s.privacy = Some(p);
             }
@@ -1244,11 +1311,73 @@ mod tests {
     #[test]
     fn the_connection_in_use_and_the_drafters_cannot_be_removed() {
         let mut cfg = cfg();
-        assert!(check_removal(&cfg, "openrouter").is_err(), "in use");
-        assert!(check_removal(&cfg, "openai").is_ok());
+        assert!(check_removal(&cfg, &[], "openrouter").is_err(), "in use");
+        assert!(check_removal(&cfg, &[], "openai").is_ok());
         cfg.observer.drafter.connection = Some("openai".into());
-        assert!(check_removal(&cfg, "openai").is_err(), "the drafter's");
-        assert!(check_removal(&cfg, "nope").is_err());
+        assert!(check_removal(&cfg, &[], "openai").is_err(), "the drafter's");
+        assert!(check_removal(&cfg, &[], "nope").is_err());
+        // A standing order that names it would quietly stop running.
+        let order = reeve_core::orders::parse(
+            "nightly",
+            "name = \"Nightly tidy\"\ntask = \"tidy\"\nconnection = \"anthropic\"\n[trigger]\nschedule = \"daily 03:00\"\n",
+        )
+        .unwrap();
+        let e = check_removal(&cfg, &[order], "anthropic").unwrap_err();
+        assert!(e.contains("Nightly tidy"), "{e}");
+    }
+
+    #[test]
+    fn saving_checks_against_what_is_saved_under_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        std::fs::write(h.join("config.toml"), "[spend]\ndaily_usd = 5.0\n").unwrap();
+        // Lowered by someone else after this process loaded $5.
+        Settings::modify(h, |s| s.spend.daily_usd = Some(1.0)).unwrap();
+        let out = save_setting(h, "spend.daily_usd", "4", None).unwrap();
+        assert_eq!(out, Err(Refused::Raise(Cap::Daily, 1.0, 4.0)));
+        assert_eq!(Settings::load(h).unwrap().spend.daily_usd, Some(1.0));
+        // A yes from another level isn't this one's.
+        let out = save_setting(h, "spend.daily_usd", "4", Some(5.0)).unwrap();
+        assert!(matches!(out, Err(Refused::Raise(..))), "{out:?}");
+        let out = save_setting(h, "spend.daily_usd", "4", Some(1.0)).unwrap();
+        assert_eq!(out, Ok(Change::Cap(Cap::Daily, 4.0)));
+        assert_eq!(Settings::load(h).unwrap().spend.daily_usd, Some(4.0));
+        // Refused values write nothing.
+        let before = std::fs::read(Settings::path(h)).unwrap();
+        let out = save_setting(h, "spend.daily_usd", "lots", None).unwrap();
+        assert!(matches!(out, Err(Refused::Invalid(_))), "{out:?}");
+        assert_eq!(std::fs::read(Settings::path(h)).unwrap(), before);
+        // config.toml is never written.
+        assert_eq!(
+            std::fs::read_to_string(h.join("config.toml")).unwrap(),
+            "[spend]\ndaily_usd = 5.0\n"
+        );
+    }
+
+    #[test]
+    fn removal_checks_the_standing_orders_under_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        std::fs::create_dir_all(h.join("orders")).unwrap();
+        std::fs::write(
+            h.join("orders/nightly.toml"),
+            "task = \"tidy\"\nconnection = \"openai\"\n[trigger]\nschedule = \"daily 03:00\"\n",
+        )
+        .unwrap();
+        let out = save_removal(h, "openai").unwrap();
+        assert!(
+            matches!(&out, Err(Refused::Invalid(e)) if e.contains("nightly")),
+            "{out:?}"
+        );
+        assert!(!Settings::path(h).exists(), "nothing written");
+        std::fs::remove_file(h.join("orders/nightly.toml")).unwrap();
+        assert_eq!(save_removal(h, "openai").unwrap(), Ok(()));
+        assert!(
+            Settings::load(h)
+                .unwrap()
+                .removed_connections
+                .contains("openai")
+        );
     }
 
     #[test]
