@@ -2457,9 +2457,9 @@ pub fn export_spend(
         csv.push_str(&format!(
             "{},{},{},{},{},{},{},{},{:.6},{}\n",
             l.first.to_rfc3339(),
-            l.session,
-            l.role,
-            l.model,
+            csv_text(&l.session),
+            csv_text(&l.role),
+            csv_text(&l.model),
             l.calls,
             l.usage.input_tokens,
             l.usage.cached_tokens,
@@ -2470,6 +2470,26 @@ pub fn export_spend(
     }
     std::fs::write(&path, csv).map_err(|e| e.to_string())?;
     Ok(format!("wrote {}", path.display()))
+}
+
+/// One text cell of the spend CSV (RFC 4180). A cell holding a comma, a
+/// quote or a line break is quoted, its quotes doubled, so a model id like
+/// `local,small` stays in its own column. A cell a spreadsheet would run as
+/// a formula (it starts with `=`, `+`, `-`, `@`, a tab or a CR) gets a
+/// leading apostrophe first, the usual defence, so opening the export never
+/// runs anything a session, role or model name carried.
+fn csv_text(s: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let s: Cow<'_, str> = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        Cow::Owned(format!("'{s}"))
+    } else {
+        Cow::Borrowed(s)
+    };
+    if s.contains([',', '"', '\n', '\r']) {
+        Cow::Owned(format!("\"{}\"", s.replace('"', "\"\"")))
+    } else {
+        s
+    }
 }
 
 #[cfg(test)]
@@ -3515,5 +3535,154 @@ mod tests {
                 .is_none()
         });
         assert!(stopped);
+    }
+
+    /// A strict RFC 4180 reader: quoted fields may hold commas, quotes
+    /// (doubled) and line breaks; a bare quote inside an unquoted field, or
+    /// anything after a closing quote but a comma or the record's end, is
+    /// an error. Records end in `\n` or `\r\n`.
+    fn rfc4180(text: &str) -> Result<Vec<Vec<String>>, String> {
+        let mut rows = Vec::new();
+        let mut row = Vec::new();
+        let mut field = String::new();
+        let mut chars = text.chars().peekable();
+        let mut at_start = true;
+        while let Some(c) = chars.next() {
+            match c {
+                '"' if at_start && field.is_empty() => {
+                    loop {
+                        match chars.next() {
+                            None => return Err("unterminated quoted field".into()),
+                            Some('"') if chars.peek() == Some(&'"') => {
+                                chars.next();
+                                field.push('"');
+                            }
+                            Some('"') => break,
+                            Some(c) => field.push(c),
+                        }
+                    }
+                    match chars.peek() {
+                        Some(',' | '\n' | '\r') | None => {}
+                        Some(c) => return Err(format!("{c:?} after a closing quote")),
+                    }
+                    at_start = false;
+                }
+                '"' => return Err("bare quote in an unquoted field".into()),
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                    at_start = true;
+                }
+                '\r' if chars.peek() == Some(&'\n') => {}
+                '\r' => return Err("bare CR in an unquoted field".into()),
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                    at_start = true;
+                }
+                c => {
+                    field.push(c);
+                    at_start = false;
+                }
+            }
+        }
+        if !field.is_empty() || !row.is_empty() {
+            return Err("last record has no line ending".into());
+        }
+        Ok(rows)
+    }
+
+    /// #150: the spend CSV quotes what needs quoting, so a model, session
+    /// or role holding a comma, a quote or a line break stays in its own
+    /// column; text that a spreadsheet would run as a formula is defused.
+    #[test]
+    fn spend_csv_escapes_text_cells() {
+        use reeve_core::ledger::SpendRecord;
+        use reeve_core::spend::Usage;
+        let dir = tempfile::tempdir().unwrap();
+        let t0 = chrono::Utc::now() - chrono::Duration::minutes(30);
+        let rec = |mins: i64, session: &str, role: Option<&str>, model: &str, usd: Option<f64>| {
+            SpendRecord {
+                ts: t0 + chrono::Duration::minutes(mins),
+                session: session.into(),
+                connection: "local".into(),
+                model: model.into(),
+                usage: Usage {
+                    input_tokens: 1000 + mins as u64,
+                    output_tokens: 20 + mins as u64,
+                    cached_tokens: 3 + mins as u64,
+                    cache_write_tokens: 0,
+                },
+                usd,
+                priced_by: None,
+                role: role.map(String::from),
+            }
+        };
+        let p = crate::overlay::SpendPanel {
+            records: vec![
+                rec(1, "s1", None, "local,small", Some(0.25)),
+                rec(2, "s2", None, "say \"hi\"", None),
+                rec(3, "s3", Some("re,flect"), "two\nlines", Some(1.5)),
+                rec(4, "s4", None, "cr\r\nlf", Some(0.0)),
+                rec(5, "=1+2", Some("@SUM(A1)"), "+cmd", Some(0.5)),
+                rec(6, "-2", Some("\tx"), "plain", Some(0.125)),
+                rec(7, " pad ", None, "\"", Some(2.0)),
+            ],
+            ..Default::default()
+        };
+        let note = export_spend(dir.path(), &p).unwrap();
+        let path = note.strip_prefix("wrote ").unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        let rows = rfc4180(&text).unwrap_or_else(|e| panic!("{e}:\n{text}"));
+        assert_eq!(rows.len(), 1 + p.records.len(), "{text}");
+        for r in &rows {
+            assert_eq!(r.len(), 10, "{r:?} in\n{text}");
+        }
+        assert_eq!(
+            rows[0],
+            [
+                "first_call",
+                "session",
+                "role",
+                "model",
+                "calls",
+                "input_tokens",
+                "cached_tokens",
+                "output_tokens",
+                "usd",
+                "unpriced"
+            ]
+        );
+        let text_cells: Vec<[&str; 3]> = rows[1..]
+            .iter()
+            .map(|r| [r[1].as_str(), r[2].as_str(), r[3].as_str()])
+            .collect();
+        assert_eq!(
+            text_cells,
+            [
+                ["s1", "chat", "local,small"],
+                ["s2", "chat", "say \"hi\""],
+                ["s3", "re,flect", "two\nlines"],
+                ["s4", "chat", "cr\r\nlf"],
+                // A leading = + - @ tab or CR would make a spreadsheet
+                // run the cell; a leading apostrophe keeps it text.
+                ["'=1+2", "'@SUM(A1)", "'+cmd"],
+                ["'-2", "'\tx", "plain"],
+                [" pad ", "chat", "\""],
+            ]
+        );
+        let usd = [
+            "0.250000", "0.000000", "1.500000", "0.000000", "0.500000", "0.125000", "2.000000",
+        ];
+        for (i, r) in rows[1..].iter().enumerate() {
+            let m = i as u64 + 1;
+            let first = chrono::DateTime::parse_from_rfc3339(&r[0]).unwrap();
+            assert_eq!(first, t0 + chrono::Duration::minutes(m as i64));
+            assert_eq!(r[4], "1");
+            assert_eq!(r[5], (1000 + m).to_string());
+            assert_eq!(r[6], (3 + m).to_string());
+            assert_eq!(r[7], (20 + m).to_string());
+            assert_eq!(r[8], usd[i]);
+            assert_eq!(r[9], if i == 1 { "1" } else { "0" });
+        }
     }
 }
