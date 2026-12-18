@@ -490,7 +490,7 @@ fn findings(r: &Report) -> String {
         "Findings",
         &format!("{} open · {} resolved", r.findings.len(), r.resolved),
         &format!(
-            r#"<table class="findings"><colgroup><col class="sev"><col><col class="n"><col class="t"><col class="t"></colgroup><thead><tr><th></th><th>what</th><th class="num">seen</th><th>first</th><th>last</th></tr></thead><tbody>{rows}</tbody></table><p class="note">Open <code>/findings</code> in Reeve to look into one or use its drafted fix.</p>"#
+            r#"<table class="findings"><colgroup><col class="sev"><col><col class="n"><col class="t"><col class="t"></colgroup><thead><tr><th></th><th>what</th><th class="num">seen</th><th>first</th><th>last</th></tr></thead><tbody>{rows}</tbody></table><p class="note">Open Findings in Reeve to look into one or use its drafted fix.</p>"#
         ),
     )
 }
@@ -1010,6 +1010,16 @@ mod tests {
             page.matches("<script>").count(),
             1,
             "only Reeve's own script"
+        );
+        // The note under the findings names the place both front ends
+        // have, not the terminal's command for it.
+        assert!(
+            page.contains("Open Findings in Reeve to look into one or use its drafted fix."),
+            "the note"
+        );
+        assert!(
+            !page.contains("/findings"),
+            "a command only one front end shows"
         );
     }
 }

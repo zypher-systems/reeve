@@ -177,7 +177,11 @@ impl Skills {
     }
 
     /// Write the starter skills, once: ones the owner deleted stay deleted.
+    ///
+    /// Each time, a starter skill still exactly as an older Reeve wrote it
+    /// is brought up to date (`RETIRED_EXAMPLES`); an edited one is left be.
     pub fn seed_examples_once(&self) -> Result<usize> {
+        self.refresh_unchanged_examples();
         let mark = self.dir.join(".examples");
         if mark.exists() {
             return Ok(0);
@@ -196,6 +200,28 @@ impl Skills {
             "Reeve wrote its starter skills once. Delete this file to get them back.\n",
         )?;
         Ok(n)
+    }
+}
+
+impl Skills {
+    /// Rewrite each starter skill whose file still holds, byte for byte, a
+    /// text Reeve shipped before, with today's. The write expects that
+    /// exact text (by hash), so an edit made meanwhile is never replaced,
+    /// and the old text is kept in the undo store. Best effort: a file that
+    /// can't be read or written is left as it is.
+    fn refresh_unchanged_examples(&self) {
+        for (id, old) in RETIRED_EXAMPLES {
+            let Some((_, now)) = EXAMPLES.iter().find(|(i, _)| i == id) else {
+                continue;
+            };
+            let Ok(path) = self.path(id) else { continue };
+            let Ok(bytes) = fs::read(&path) else { continue };
+            if bytes != old.as_bytes() {
+                continue;
+            }
+            let sha = crate::undo::sha256_hex(old.as_bytes());
+            let _ = self.write_file(id, Some(now.as_bytes()), &Expect::Sha(sha));
+        }
     }
 }
 
@@ -336,6 +362,28 @@ description: Find out why the machine feels slow right now, without changing any
 Look only; change nothing.\n\n\
 1. Read the load, memory, swap, and temperatures (sys_info), then the busiest processes by CPU and by memory (proc_list).\n\
 2. If swap is busy or memory is nearly full, name the processes holding it.\n\
+3. If the load is high while the CPU is idle, look for disk waits (`iostat -x 1 3` when it's installed) and for a full disk: the disks in sys_info (df), then the biggest folders on a full one with `du -xh --max-depth=1 <mount> | sort -h | tail` (shell).\n\
+4. Read the journal's last 15 minutes at warning and above (logs_query), and the failed units (svc_list).\n\
+5. Search memory for a runbook that matches what you found (memory_search).\n\
+6. Say what the cause most likely is, what the evidence is, and what you would do about it. Ask before doing any of it.\n",
+    ),
+];
+
+/// Starter skills as Reeve once shipped them, by id, oldest first. A file
+/// that still holds one of these byte for byte is one the owner never
+/// changed, so it is brought up to the current text; anything else is the
+/// owner's and is never written over.
+pub const RETIRED_EXAMPLES: &[(&str, &str)] = &[
+    // 0.14.0 to 0.16.2: named a disk tool, sys_disk, that Reeve never had.
+    (
+        "why-slow",
+        "---\n\
+name: Why is it slow\n\
+description: Find out why the machine feels slow right now, without changing anything\n\
+---\n\
+Look only; change nothing.\n\n\
+1. Read the load, memory, swap, and temperatures (sys_info), then the busiest processes by CPU and by memory (proc_list).\n\
+2. If swap is busy or memory is nearly full, name the processes holding it.\n\
 3. If the load is high while the CPU is idle, look for disk waits (`iostat -x 1 3` when it's installed) and for a full disk (sys_disk).\n\
 4. Read the journal's last 15 minutes at warning and above (logs_query), and the failed units (svc_list).\n\
 5. Search memory for a runbook that matches what you found (memory_search).\n\
@@ -433,6 +481,93 @@ mod tests {
         fs::remove_file(skills.path("why-slow").unwrap()).unwrap();
         assert_eq!(skills.seed_examples_once().unwrap(), 0);
         assert_eq!(skills.load().0.len(), EXAMPLES.len() - 1);
+    }
+
+    /// Every tool a starter skill names (a word with an underscore, or the
+    /// shell it runs commands through) is one Reeve has: a skill that names
+    /// a tool that isn't there sends the model looking for it.
+    #[test]
+    fn every_tool_a_starter_skill_names_exists() {
+        let tools: Vec<String> = crate::tools::specs().into_iter().map(|t| t.name).collect();
+        for (id, text) in EXAMPLES {
+            let named: Vec<&str> = text
+                .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+                .filter(|w| w.contains('_'))
+                .collect();
+            for w in named {
+                assert!(
+                    tools.iter().any(|t| t == w),
+                    "{id} names {w}, which isn't a tool"
+                );
+            }
+        }
+        // A command in backticks runs through the shell tool, which exists.
+        assert!(tools.iter().any(|t| t == "shell"));
+        let why = EXAMPLES.iter().find(|(id, _)| *id == "why-slow").unwrap().1;
+        assert!(why.contains("(shell)") && why.contains("du "), "{why}");
+    }
+
+    /// A starter skill Reeve shipped and later corrected is brought up to
+    /// date where the owner left it as shipped, and only there: an edited
+    /// copy, a deleted one, and an unrelated file are left alone.
+    #[test]
+    fn an_unchanged_starter_skill_is_updated_and_an_edited_one_is_not() {
+        let current = |id: &str| EXAMPLES.iter().find(|(i, _)| *i == id).unwrap().1;
+        for (id, old) in RETIRED_EXAMPLES {
+            assert_ne!(*old, current(id), "{id}: retired text is still shipped");
+            // As shipped: updated, every time it is seen.
+            let d = tempfile::tempdir().unwrap();
+            let skills = Skills::new(d.path());
+            skills.seed_examples_once().unwrap();
+            fs::write(skills.path(id).unwrap(), old).unwrap();
+            skills.seed_examples_once().unwrap();
+            assert_eq!(
+                fs::read_to_string(skills.path(id).unwrap()).unwrap(),
+                current(id)
+            );
+            // Edited by the owner, even by one character or a trailing
+            // newline: left as it is.
+            for edited in [
+                old.replacen("Look only", "Look only!", 1),
+                format!("{old}\n"),
+                old.trim_end().to_string(),
+                old.replace('\n', "\r\n"),
+            ] {
+                fs::write(skills.path(id).unwrap(), &edited).unwrap();
+                skills.seed_examples_once().unwrap();
+                assert_eq!(
+                    fs::read_to_string(skills.path(id).unwrap()).unwrap(),
+                    edited
+                );
+            }
+            // A link to a file holding the shipped text is the owner's
+            // doing: the link stays a link.
+            #[cfg(unix)]
+            {
+                let elsewhere = d.path().join("mine.md");
+                fs::write(&elsewhere, old).unwrap();
+                fs::remove_file(skills.path(id).unwrap()).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, skills.path(id).unwrap()).unwrap();
+                skills.seed_examples_once().unwrap();
+                let p = skills.path(id).unwrap();
+                assert!(fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
+                assert_eq!(fs::read_to_string(&elsewhere).unwrap(), *old);
+            }
+            // Deleted: stays deleted.
+            fs::remove_file(skills.path(id).unwrap()).unwrap();
+            skills.seed_examples_once().unwrap();
+            assert!(!skills.path(id).unwrap().exists());
+            // A folder with no mark yet (first run) gets the current text.
+            let d = tempfile::tempdir().unwrap();
+            let skills = Skills::new(d.path());
+            fs::create_dir_all(skills.dir()).unwrap();
+            fs::write(skills.path(id).unwrap(), old).unwrap();
+            skills.seed_examples_once().unwrap();
+            assert_eq!(
+                fs::read_to_string(skills.path(id).unwrap()).unwrap(),
+                current(id)
+            );
+        }
     }
 
     #[test]
