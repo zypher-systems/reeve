@@ -551,7 +551,7 @@ fn headlines(r: &Report, cfg: &reeve_core::config::Config) -> Vec<Headline> {
         say(Tone::Bad, f.title.clone());
     }
     for d in &r.disks {
-        if d.now >= cfg.observer.disk_warn {
+        if d.now >= cfg.observer.disk_warn_for(&d.mount) {
             say(
                 Tone::Bad,
                 format!("{} is {:.0}% full", d.mount, d.now * 100.0),

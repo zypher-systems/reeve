@@ -1608,3 +1608,59 @@ fn help_scrolls_to_the_end_at_80x24() {
     assert_eq!(key(o, KeyCode::Esc), crate::overlay::Action::Close);
     finish(failed);
 }
+
+/// `/settings` at 80×24 and 100×30: a section's rows, a value being
+/// typed, a refusal, and the question a raised cap asks.
+#[test]
+fn settings_fit_80x24() {
+    use reeve_app::settings::{Cap, Confirm, Section, SettingsPanel, fields};
+    let t = Theme::slate();
+    let mut failed = Vec::new();
+    let mut cfg = reeve_core::config::Config::default();
+    cfg.spend.daily_usd = 5.0;
+    cfg.observer.disk_warn_mounts.insert("/home".into(), 0.95);
+    cfg.pricing.insert(
+        "my/model".into(),
+        reeve_core::config::PriceOverride {
+            input_per_million: Some(0.5),
+            output_per_million: Some(1.5),
+            ..Default::default()
+        },
+    );
+    let shot = |name: &str, p: SettingsPanel, (w, h): (u16, u16), failed: &mut Vec<String>| {
+        let mut v = base();
+        v.overlays.push(Overlay::Settings(Box::new(p)));
+        check(name, &text(&frame(&v, &t, w, h)), failed);
+    };
+    let fresh = || SettingsPanel::new(fields(&cfg));
+
+    shot("settings-connections-80x24", fresh(), SMALL, &mut failed);
+
+    let mut p = fresh();
+    p.show(Section::Spend);
+    p.row = 1;
+    p.confirm = Some(Confirm::Raise {
+        key: "spend.daily_usd".into(),
+        value: "20".into(),
+        cap: Cap::Daily,
+        from: 5.0,
+        to: 20.0,
+        today: 1.25,
+        month: 9.5,
+        session: 0.1,
+    });
+    shot("settings-raise-80x24", p, SMALL, &mut failed);
+
+    let mut p = fresh();
+    p.show(Section::Observer);
+    p.row = 5;
+    p.edit = Some("/var 9".into());
+    p.note = Some(Err("the disk warning must be between 50 and 99 %".into()));
+    shot("settings-observer-100x30", p, (100, 30), &mut failed);
+
+    let mut p = fresh();
+    p.show(Section::Observer);
+    p.row = 9;
+    shot("settings-observer-scrolled-80x24", p, SMALL, &mut failed);
+    finish(failed);
+}

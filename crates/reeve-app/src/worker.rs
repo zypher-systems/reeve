@@ -227,7 +227,7 @@ pub(crate) fn spawn_worker(
                     let _ = tx.send(UiMsg::Notice(
                         Speaker::Error,
                         format!(
-                            "connection {name:?} is kind = \"local\" but its URL points at {host}: nothing sent there is masked, and it's counted as free. Fix [connections.{name}] in config.toml."
+                            "connection {name:?} is kind = \"local\" but its URL points at {host}: nothing sent there is masked, and it's counted as free. Fix its address in /settings (Settings in the window) or [connections.{name}] in config.toml."
                         ),
                     ));
                 }

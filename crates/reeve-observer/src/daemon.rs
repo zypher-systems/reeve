@@ -279,11 +279,7 @@ impl Observer {
 
         let s = self.last.clone();
         let mut signals: Vec<Signal> = Vec::new();
-        signals.extend(detect::disks(
-            &s.disks,
-            &self.baselines,
-            cfg.observer.disk_warn,
-        ));
+        signals.extend(detect::disks(&s.disks, &self.baselines, &cfg.observer));
         let mem_ratio = if s.mem_total > 0 {
             s.mem_used as f64 / s.mem_total as f64
         } else {

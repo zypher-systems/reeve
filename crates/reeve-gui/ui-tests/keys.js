@@ -364,6 +364,14 @@ const KEYS = [
         ]
       },
       {
+        "about": "spend caps, approvals, notifications, thresholds, updates",
+        "keys": [
+          [
+            "/settings"
+          ]
+        ]
+      },
+      {
         "about": "what Reeve knows: facts, runbooks, preferences",
         "keys": [
           [

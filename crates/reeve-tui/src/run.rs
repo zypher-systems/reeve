@@ -124,6 +124,15 @@ fn event_loop(
             // A few small files: cheap enough every second.
             app.poll_observer(view);
             app.refresh_board(view);
+            // /settings shows what's saved now (config.toml edited, or
+            // `reeve tray off` run, since it opened).
+            if view
+                .overlays
+                .iter()
+                .any(|o| matches!(o, reeve_app::overlay::Overlay::Settings(_)))
+            {
+                app.reload_settings(view);
+            }
             // omarchy-theme-set, or an edited theme file.
             if let Some(t) = theme_source.changed() {
                 *theme = t;

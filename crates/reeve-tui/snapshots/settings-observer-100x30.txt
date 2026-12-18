@@ -1,0 +1,30 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h                        grok-4.7   tiered   reeved ●   hh:mm
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ╭ settings ──────────────────────────────────────────────────────────────────────────────────╮
+   │                                                                                            │
+   │   Connections   Approvals   Spend   Privacy   Observer   Updates                           │
+   │                                                                                            │
+   │     Notify when a fix is ready               ● on                                          │
+   │     Notify for findings too                  ○ off                                         │
+ ▝▀│     At most one findings notification every  5 min                                         │▀▘
+ ▗▄│     Disk warning at                          90 %                                          │▄▖
+   │     Disk warning for /home                   95 %                                          │
+   │   ▸ A mount's own level                      /var 9                                        │
+   │       A mount point and a percentage                                                       │
+   │     CPU temperature warning at               90 °C                                         │
+   │     Survey this machine                      ● on                                          │
+   │     Learn from each session                  ● on                                          │
+   │     Tray icon                                ● on                                          │
+   │                                                                                            │
+   │                                                                                            │
+ ▝▀│                                                                                            │▀▘
+ ▗▄│                                                                                            │▄▖
+   │                                                                                            │
+   │                                                                                            │
+   │   ✗ the disk warning must be between 50 and 99 %                                           │
+   │                                                                                            │
+   │                                                                                            │
+ ▝▀│   ⏎  save   esc  drop it   ^u  clear                                                       │▀▘
+ ▗▄╰────────────────────────────────────────────────────────────────────────────────────────────╯▄▖
+   › ask Reeve anything · / commands            F1–F8  open a tile   ↑  the chat   ctrl+k  search
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

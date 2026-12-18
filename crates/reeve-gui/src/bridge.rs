@@ -167,8 +167,20 @@ pub const HELP_EVENT: &str = "help";
 /// privacy, each the panel the TUI shows for it. `focus` is the section
 /// to bring into view.
 pub fn open_settings(app: &mut App, view: &mut View, focus: &str) {
+    use reeve_app::settings::Section;
     app.clear_overlays(view);
     // The panel pushed last is the one in focus (see `area::section`).
+    // The form (the TUI's `/settings`) goes first, under the rest, unless
+    // the section asked for is one only it has.
+    let own = Section::named(focus).filter(|s| {
+        !matches!(
+            s,
+            Section::Connections | Section::Observer | Section::Privacy
+        )
+    });
+    if own.is_none() {
+        app.open_settings(view);
+    }
     let order: [&str; 3] = match focus {
         "observer" => ["privacy", "connections", "observer"],
         "privacy" => ["observer", "connections", "privacy"],
@@ -181,6 +193,12 @@ pub fn open_settings(app: &mut App, view: &mut View, focus: &str) {
             _ => app.command(view, "/providers"),
         }
     }
+    if let Some(s) = own {
+        app.open_settings(view);
+        if let Some(reeve_app::overlay::Overlay::Settings(p)) = view.overlays.last_mut() {
+            p.show(s);
+        }
+    }
 }
 
 /// The Settings page shows all three panels. One opened on its own (from
@@ -191,6 +209,8 @@ fn settle_settings(app: &mut App, view: &mut View) {
     if !view.overlays.iter().any(crate::area::is_settings) {
         return;
     }
+    // The page shows what's saved now, not what was loaded when it opened.
+    app.reload_settings(view);
     let has = |view: &View, f: fn(&Overlay) -> bool| view.overlays.iter().any(f);
     let missing: Vec<&str> = [
         (
@@ -199,6 +219,7 @@ fn settle_settings(app: &mut App, view: &mut View) {
         ),
         ("observer", has(view, |o| matches!(o, Overlay::Observer(_)))),
         ("privacy", has(view, |o| matches!(o, Overlay::Privacy(_)))),
+        ("form", has(view, |o| matches!(o, Overlay::Settings(_)))),
     ]
     .into_iter()
     .filter(|(_, there)| !there)
@@ -208,6 +229,7 @@ fn settle_settings(app: &mut App, view: &mut View) {
         match part {
             "observer" => app.open_observer(view),
             "privacy" => app.open_privacy(view),
+            "form" => app.open_settings(view),
             _ => app.command(view, "/providers"),
         }
         if let Some(o) = view.overlays.pop() {
@@ -736,6 +758,18 @@ pub fn action(v: &serde_json::Value) -> Result<Action, String> {
             model: text(v, "model")?,
         },
         "close" => Action::Close,
+        // Settings' form: the TUI's `/settings`, checked by the same
+        // function (`reeve_app::settings::validate`) in the controller.
+        "set" => Action::SetSetting {
+            key: text(v, "key")?,
+            value: text(v, "value")?,
+            confirmed: v.get("confirmed").and_then(|x| x.as_bool()) == Some(true),
+        },
+        "remove_connection" => Action::RemoveConnection {
+            name: conn()?,
+            confirmed: v.get("confirmed").and_then(|x| x.as_bool()) == Some(true),
+        },
+        "settings_cancel" => Action::SettingsCancel,
         other => return Err(format!("the window can't ask for {other}")),
     })
 }
@@ -1243,6 +1277,22 @@ mod tests {
         );
         // The window can't reach actions it has no business with.
         assert!(action(&json!({"do": "save_settings_file"})).is_err());
+        assert_eq!(
+            action(&json!({"do": "set", "key": "spend.daily_usd", "value": "3"})),
+            Ok(Action::SetSetting {
+                key: "spend.daily_usd".into(),
+                value: "3".into(),
+                confirmed: false
+            })
+        );
+        assert!(action(&json!({"do": "set", "key": "spend.daily_usd"})).is_err());
+        assert_eq!(
+            action(&json!({"do": "remove_connection", "connection": "x"})),
+            Ok(Action::RemoveConnection {
+                name: "x".into(),
+                confirmed: false
+            })
+        );
         // Starting reeved goes through `reeve`, never this binary's path.
         assert!(action(&json!({"do": "install_daemon"})).is_err());
         assert!(action(&json!({"do": "memory_edit", "layer": "nowhere", "id": "x"})).is_err());
@@ -1497,6 +1547,7 @@ mod tests {
             report_at: None,
             order_drafts: Default::default(),
             front_lock: reeve_app::frontlock::take(home, "gui").unwrap(),
+            settings_stamp: None,
             front: "gui".into(),
         };
         (app, View::new(reeve_observer::HostInfo::default()))
@@ -1513,6 +1564,234 @@ mod tests {
 
     fn form(view: &mut View) -> &mut reeve_app::orderform::OrderForm {
         reeve_app::controller::top_form(view).expect("the form is open")
+    }
+
+    /// The Settings page's form, as the window draws it.
+    fn settings_form(view: &View) -> crate::area::SettingsForm {
+        match crate::area::of(view) {
+            Some(crate::area::Area::Settings(s)) => s.form.expect("the form is there"),
+            _ => panic!("settings isn't showing"),
+        }
+    }
+
+    #[test]
+    fn the_settings_page_checks_against_what_is_saved_now() {
+        use reeve_core::settings::Settings;
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let h = dir.path();
+        std::fs::write(h.join("config.toml"), "[spend]\ndaily_usd = 5.0\n").unwrap();
+        let (mut app, mut view) = test_app(h);
+        app.reload(&mut view);
+        app.open_settings(&mut view);
+        app.command(&mut view, "/providers");
+        // Lowered elsewhere (`reeve` from a shell, a hand edit) to $1.
+        Settings::modify(h, |s| s.spend.daily_usd = Some(1.0)).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(2);
+        std::fs::File::options()
+            .write(true)
+            .open(Settings::path(h))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        // What the page's tick (settle_settings) does: shows the $1.
+        app.reload_settings(&mut view);
+        let daily = |view: &View| {
+            settings_form(view)
+                .fields
+                .iter()
+                .find(|x| x.key == "spend.daily_usd")
+                .unwrap()
+                .value
+                .clone()
+        };
+        assert_eq!(daily(&view), "1");
+        // $4 is a raise from what's saved, and asks.
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "set", "key": "spend.daily_usd", "value": "4"}),
+        )
+        .unwrap();
+        let c = settings_form(&view).confirm.expect("asks");
+        assert!(c.question.contains("from $1.00 to $4.00"), "{}", c.question);
+        assert_eq!(app.cfg.spend.daily_usd, 1.0);
+        act(&mut app, &mut view, &json!({"do": "settings_cancel"})).unwrap();
+        // A connection a standing order uses stays, saying which order.
+        std::fs::create_dir_all(h.join("orders")).unwrap();
+        std::fs::write(
+            h.join("orders/nightly.toml"),
+            "task = \"tidy\"\nconnection = \"openai\"\n[trigger]\nschedule = \"daily 03:00\"\n",
+        )
+        .unwrap();
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "remove_connection", "connection": "openai"}),
+        )
+        .unwrap();
+        let n = settings_form(&view).note.expect("says why");
+        assert!(!n.ok && n.text.contains("nightly"), "{n:?}");
+        assert!(settings_form(&view).confirm.is_none());
+        assert!(app.cfg.connections.contains_key("openai"));
+    }
+
+    #[test]
+    fn the_settings_form_saves_through_the_shared_check_and_asks_as_the_tui_does() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[spend]\ndaily_usd = 5.0\n").unwrap();
+        let config = std::fs::read(dir.path().join("config.toml")).unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        app.reload(&mut view);
+        // The page's panels, without asking systemd about reeved.
+        app.open_settings(&mut view);
+        app.command(&mut view, "/providers");
+        let f = settings_form(&view);
+        let ids: Vec<&str> = f.sections.iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            ids,
+            [
+                "connections",
+                "approvals",
+                "spend",
+                "privacy",
+                "observer",
+                "updates"
+            ]
+        );
+        let temp = f
+            .fields
+            .iter()
+            .find(|x| x.key == "observer.temp_warn")
+            .unwrap();
+        assert_eq!(
+            (temp.kind, temp.unit, temp.value.as_str()),
+            ("number", "°C", "90")
+        );
+        // A value the TUI would refuse is refused here, saying why.
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "set", "key": "observer.temp_warn", "value": "500"}),
+        )
+        .unwrap();
+        let n = settings_form(&view).note.unwrap();
+        assert!(!n.ok && n.text.contains("between 40 and 120"), "{n:?}");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "set", "key": "observer.temp_warn", "value": "85"}),
+        )
+        .unwrap();
+        assert_eq!(app.cfg.observer.temp_warn, 85.0);
+        assert!(settings_form(&view).note.unwrap().ok);
+        // A raised cap asks, with today's spend, even when the page says yes.
+        view.totals.today.usd = 2.5;
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "set", "key": "spend.daily_usd", "value": "9", "confirmed": true}),
+        )
+        .unwrap();
+        let c = settings_form(&view).confirm.expect("asks");
+        assert_eq!(
+            (c.kind, c.key.as_str(), c.value.as_str()),
+            ("raise", "spend.daily_usd", "9")
+        );
+        assert!(c.question.contains("$2.50 today"), "{}", c.question);
+        assert_eq!(app.cfg.spend.daily_usd, 5.0);
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "set", "key": "spend.daily_usd", "value": "9", "confirmed": true}),
+        )
+        .unwrap();
+        assert_eq!(app.cfg.spend.daily_usd, 9.0);
+        assert!(settings_form(&view).confirm.is_none());
+        // Removing a connection asks, then goes.
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "remove_connection", "connection": "openai", "confirmed": true}),
+        )
+        .unwrap();
+        assert_eq!(settings_form(&view).confirm.unwrap().kind, "remove");
+        act(&mut app, &mut view, &json!({"do": "settings_cancel"})).unwrap();
+        assert!(app.cfg.connections.contains_key("openai"));
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "remove_connection", "connection": "openai"}),
+        )
+        .unwrap();
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "remove_connection", "connection": "openai", "confirmed": true}),
+        )
+        .unwrap();
+        assert!(!app.cfg.connections.contains_key("openai"));
+        match crate::area::of(&view) {
+            Some(crate::area::Area::Settings(s)) => {
+                assert!(s.connections.iter().all(|c| c.name != "openai"));
+            }
+            _ => panic!("settings stays open"),
+        }
+        // A connection's address, checked as the TUI checks it.
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "set", "key": "connection:anthropic", "value": "ftp://x"}),
+        )
+        .unwrap();
+        assert!(!settings_form(&view).note.unwrap().ok);
+        assert_eq!(
+            std::fs::read(dir.path().join("config.toml")).unwrap(),
+            config
+        );
+    }
+
+    /// The page tests' Settings page (`ui-tests/settings.js`) is one the
+    /// controller draws, so they test the form it really gets. After a
+    /// change, write it again with `REEVE_BLESS=1 cargo test -p reeve-gui
+    /// settings_page` and read the diff.
+    #[test]
+    fn the_page_tests_have_a_real_settings_page() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[spend]\ndaily_usd = 5.0\n[observer.disk_warn_mounts]\n\"/home\" = 0.95\n\
+             [pricing.\"my/model\"]\ninput_per_million = 0.5\noutput_per_million = 1.5\n",
+        )
+        .unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        app.reload(&mut view);
+        app.open_privacy(&mut view);
+        app.open_settings(&mut view);
+        app.command(&mut view, "/providers");
+        let area = crate::area::of(&view).unwrap();
+        assert!(matches!(area, crate::area::Area::Settings(_)));
+        let mut v = serde_json::to_value(&area).unwrap();
+        // Where a key comes from depends on this machine's environment.
+        for c in v["connections"].as_array_mut().unwrap() {
+            c["key"] = serde_json::Value::Null;
+        }
+        let want = format!(
+            "// Written by `REEVE_BLESS=1 cargo test -p reeve-gui settings_page` (src/bridge.rs):\n// the Settings area the controller sends.\nconst SETTINGS_AREA = {};\n",
+            serde_json::to_string_pretty(&v).unwrap()
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui-tests/settings.js");
+        if std::env::var_os("REEVE_BLESS").is_some_and(|v| !v.is_empty()) {
+            std::fs::write(&path, &want).unwrap();
+            return;
+        }
+        let got = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            got == want,
+            "{} is out of date: REEVE_BLESS=1 cargo test -p reeve-gui settings_page",
+            path.display()
+        );
     }
 
     #[test]

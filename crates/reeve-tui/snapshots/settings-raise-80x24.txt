@@ -1,0 +1,24 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h    grok-4.7   tiered   reeved ●   hh:mm
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ╭ settings ──────────────────────────────────────────────────────────────╮
+   │                                                                        │
+   │   Connections   Approvals   Spend   Privacy   Observer   Updates       │
+   │                                                                        │
+   │     Session cap        $0                                              │
+   │   ▸ Daily cap          $5                                              │
+ ▝▀│       Stops all of Reeve's work, the observer's too, for the day; 0 …  │▀▘
+ ▗▄│     Monthly cap        $0                                              │▄▖
+   │     Warn past          $1                                              │
+   │     Price of my/model  0.5 / 1.5                                       │
+   │     A model's price    e.g. my-model 0.5 1.5                           │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │   Raise the daily cap from $5.00 to $20.00?                            │
+   │   Spent so far: $1.25 today, $9.50 this month, $0.10 this session.     │
+   │                                                                        │
+ ▝▀│   y  raise it   n esc  keep it                                         │▀▘
+ ▗▄╰────────────────────────────────────────────────────────────────────────╯▄▖
+   › ask Reeve anything · / commands
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

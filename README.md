@@ -304,7 +304,11 @@ Each session keeps `~/.reeve/sessions/<id>/report.md`: what you asked, what was 
 and what it cost.
 
 Configuration lives in `~/.reeve/config.toml` (see [`config.example.toml`](config.example.toml)). Reeve never
-rewrites that file. Choices made in the TUI go to `~/.reeve/settings.toml`, which is layered on top.
+rewrites that file. Choices made in Reeve (`/settings` in the terminal, Settings in the window) go to
+`~/.reeve/settings.toml`, which is layered on top, a value at a time: spend caps (raising one asks
+first, with today's spend), approvals, privacy terms, notifications and thresholds, snapshots,
+survey and reflection, update checks, reasoning effort, prices, the tray icon, and connections'
+addresses. Keys never go there, and neither does YOLO, which is for one session only.
 Set `REEVE_HOME` to use a different state directory.
 
 ## Standing orders

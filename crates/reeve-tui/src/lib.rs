@@ -13,6 +13,7 @@ pub mod pager;
 pub mod panels;
 pub mod run;
 pub mod screens;
+pub mod settings;
 #[cfg(test)]
 mod shots;
 pub mod theme;

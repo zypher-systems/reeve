@@ -17,6 +17,7 @@ pub mod orderform;
 pub mod overlay;
 pub mod pager;
 pub mod safety;
+pub mod settings;
 pub mod view;
 pub mod vitals;
 pub mod worker;

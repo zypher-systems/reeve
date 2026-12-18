@@ -3127,6 +3127,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-width 0.2.0",
+ "url",
 ]
 
 [[package]]
