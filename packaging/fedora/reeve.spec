@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.16.3
+Version:        0.16.4
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,10 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.4-1
+- Window: edge and corner resizing that matches the window system's band; the message box keeps its text until a send is accepted; no click handler left per approval card; exact chart middle labels; the setup panel keeps other system lines.
+- reeved's ExecStart and the desktop Exec lines quote the program path; a packaged unit is still enabled; install.sh falls back to the terminal for a folder the menu can't start.
+
 * Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.3-1
 - Terminal: a paste lands in the field being typed; a tile question waits out a busy turn or a missing model.
 - Spend CSV quotes text cells and defuses formulas.
