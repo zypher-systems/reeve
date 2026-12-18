@@ -356,6 +356,9 @@ pub struct View {
     pub session_id: String,
     /// Repaint the whole screen on the next frame (ctrl+l).
     pub redraw: bool,
+    /// Text to put on the clipboard: the terminal sends it as OSC 52 on its
+    /// next frame. The window copies in the page and never sets it.
+    pub copy: Option<String>,
     /// The conversation is open (else the board is home).
     pub chat: bool,
     /// Enter was pressed during a turn and the hint about it was shown.
@@ -423,6 +426,7 @@ impl View {
             privacy: None,
             session_id: String::new(),
             redraw: false,
+            copy: None,
             chat: false,
             busy_hinted: false,
             composing: false,

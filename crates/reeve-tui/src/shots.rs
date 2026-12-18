@@ -1177,6 +1177,53 @@ fn with_the_mouse_off_the_terminal_is_never_asked_for_it() {
     }
 }
 
+/// A reply with a pipe table, in the chat: short delimiters, alignment
+/// colons, a pipe inside code, and a column too wide for 80.
+fn chat_with_a_table() -> View {
+    let mut v = base();
+    v.chat = true;
+    v.push(Speaker::User, "which units failed this week?");
+    v.push(
+        Speaker::Reeve,
+        "Three units failed; one keeps failing.\n\n\
+         | unit | fails | last | why |\n\
+         |:-|-:|:-:|-|\n\
+         | mailsync.service | 14 | Tue | exits 1: `imap | timeout` after the network comes up late on resume |\n\
+         | cups.service | 1 | Mon | socket in use |\n\
+         | bluetooth.service | 2 | Sun | firmware not loaded |\n\n\
+         mailsync is the one to fix.",
+    );
+    v
+}
+
+#[test]
+fn tables_read_at_80_at_200_and_in_16_colors() {
+    let mut failed = Vec::new();
+    let v = chat_with_a_table();
+    let (w, h) = SMALL;
+    let small = text(&frame(&v, &Theme::slate(), w, h));
+    assert!(small.contains("─┼─"), "{small}");
+    check("table-80x24", &small, &mut failed);
+    let wide = text(&frame(&v, &Theme::slate(), 200, 30));
+    // At 200 every cell is whole on one line, the pipe in code included.
+    assert!(
+        wide.contains("exits 1: imap | timeout after the network comes up late on resume"),
+        "{wide}"
+    );
+    check("table-200x30", &wide, &mut failed);
+    let t16 = Theme::named("slate", crate::theme::ColorMode::Ansi16);
+    let buf = frame(&v, &t16, w, h);
+    assert!(
+        buf.content
+            .iter()
+            .all(|c| !matches!(c.fg, Color::Rgb(..) | Color::Indexed(_))
+                && !matches!(c.bg, Color::Rgb(..) | Color::Indexed(_))),
+        "16 colors only"
+    );
+    check("table-80x24-16", &text(&buf), &mut failed);
+    finish(failed);
+}
+
 #[test]
 fn clocks_are_masked_and_nothing_else() {
     assert_eq!(mask_clock("  12:34 x"), "  hh:mm x");

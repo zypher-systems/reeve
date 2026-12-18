@@ -32,6 +32,7 @@ pub fn draw(f: &mut Frame, area: Rect, form: &OrderForm, v: &View, t: &Theme) {
     };
     f.render_widget(Clear, r);
     crate::board::shadow(f, r, t);
+    crate::mouse::add(r, crate::mouse::Hit::Pane(crate::mouse::Pane::List));
     let title = if form.editing.is_some() {
         " edit a standing order "
     } else {

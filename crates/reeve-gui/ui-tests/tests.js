@@ -160,6 +160,22 @@ const tests = {
     ok(!c.querySelector(".empty-setup"), "no panel once connected");
     eq(c.querySelectorAll(".entry-system").length, 1, "the line");
   },
+
+  // #26 and #106: GitHub's short delimiters make a table, colons align
+  // its columns, and a pipe inside code or escaped stays in its cell.
+  async a_reply_table_takes_short_delimiters_and_lines_up() {
+    $("content").replaceChildren();
+    chatView.root = null;
+    const text = "Three units failed.\n\n| unit | fails | last | why |\n|:-|-:|:-:|-|\n| mailsync.service | 14 | Tue | `imap | timeout` |\n| cups.service | 1 | Mon | a \\| b |\n\nmailsync is the one.";
+    draw(chatState({ chat: [{ who: "reeve", text, at: "10:00", tool: null, usd: null, no_model: false }] }));
+    const table = $("content").querySelector(".md-table table");
+    ok(table, "a table");
+    const cells = [...table.querySelectorAll("tr")].map((tr) => [...tr.children].map((c) => c.textContent));
+    eq(cells, [["unit", "fails", "last", "why"], ["mailsync.service", "14", "Tue", "imap | timeout"], ["cups.service", "1", "Mon", "a | b"]], "cells");
+    const align = [...table.querySelectorAll("tbody tr:first-child td")].map((c) => getComputedStyle(c).textAlign.replace("start", "left"));
+    eq(align, ["left", "right", "center", "left"], "alignment");
+    ok($("content").textContent.includes("mailsync is the one."), "the text after the table");
+  },
 };
 
 window.addEventListener("load", async () => {

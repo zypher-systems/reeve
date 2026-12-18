@@ -7,6 +7,7 @@ pub mod cards;
 pub mod draw;
 pub mod edit;
 pub mod ledger;
+pub mod mouse;
 pub mod orderform;
 pub mod panels;
 pub mod run;

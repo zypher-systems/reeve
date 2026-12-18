@@ -16,6 +16,7 @@ use reeve_core::spend::{format_tokens, format_usd};
 
 use crate::board::{self, hints, split, surface, tier_pill};
 use crate::draw::{braille, markdown, pad, plain_wrap, system_lines, truncate};
+use crate::mouse::{self, Hit, Pane};
 use crate::overlay::{
     FindingsPanel, MemoryPanel, Need, NeedsPanel, OrdersPanel, Overlay, ReceiptsPanel, SpendPanel,
     SystemPanel,
@@ -139,8 +140,26 @@ fn severity(sev: Severity, t: &Theme) -> (&'static str, ratatui::style::Color) {
 
 /// A row that stays on screen: the lines from `sel_line`'s neighborhood.
 fn keep_in_view(lines: Vec<Line<'static>>, sel_line: usize, h: usize) -> Vec<Line<'static>> {
-    let skip = sel_line.saturating_sub(h.saturating_sub(2));
-    lines.into_iter().skip(skip).collect()
+    lines.into_iter().skip(in_view(sel_line, h)).collect()
+}
+
+/// How many lines [`keep_in_view`] scrolls off.
+fn in_view(sel_line: usize, h: usize) -> usize {
+    sel_line.saturating_sub(h.saturating_sub(2))
+}
+
+/// Draw a list's lines kept in view, and make its rows clickable: `rows`
+/// pairs a line with the panel's index for it.
+fn draw_list(
+    f: &mut Frame,
+    area: Rect,
+    lines: Vec<Line<'static>>,
+    sel_line: usize,
+    rows: &[(usize, usize)],
+) {
+    let h = area.height as usize;
+    mouse::list(area, in_view(sel_line, h), rows);
+    f.render_widget(Paragraph::new(keep_in_view(lines, sel_line, h)), area);
 }
 
 // ── findings ────────────────────────────────────────────────────────────────
@@ -251,10 +270,12 @@ fn findings(f: &mut Frame, area: Rect, p: &FindingsPanel, t: &Theme) {
         )));
     }
     let mut sel_line = 0;
+    let mut rows = Vec::new();
     for (i, x) in &live {
         if *i == p.sel {
             sel_line = lines.len();
         }
+        rows.push((lines.len(), *i));
         lines.push(finding_row(x, *i == p.sel, w, t));
     }
     if !rest.is_empty() {
@@ -267,13 +288,12 @@ fn findings(f: &mut Frame, area: Rect, p: &FindingsPanel, t: &Theme) {
             if *i == p.sel {
                 sel_line = lines.len();
             }
+            rows.push((lines.len(), *i));
             lines.push(finding_row(x, *i == p.sel, w, t));
         }
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &rows);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -406,12 +426,18 @@ fn needs(f: &mut Frame, area: Rect, v: &View, p: &NeedsPanel, t: &Theme) {
     let sel = p.selected();
     let mut lines = Vec::new();
     let mut sel_line = 0;
+    let mut hits = Vec::new();
     let mut row =
         |lines: &mut Vec<Line<'static>>, need: Need, head: Vec<Span<'static>>, sub: String| {
             let on = sel == Some(need);
             let bg = if on { t.input } else { t.panel };
             if on {
                 sel_line = lines.len();
+            }
+            // Both of its lines pick it.
+            if let Some(at) = rows.iter().position(|r| *r == need) {
+                hits.push((lines.len(), at));
+                hits.push((lines.len() + 1, at));
             }
             let mut spans = vec![Span::styled(" ", Style::default().bg(bg))];
             spans.extend(head.into_iter().map(|s| {
@@ -502,10 +528,8 @@ fn needs(f: &mut Frame, area: Rect, v: &View, p: &NeedsPanel, t: &Theme) {
         }
         lines.push(Line::from(spans));
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -639,12 +663,14 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
     let at = shown.iter().position(|&i| i == p.sel).unwrap_or(0);
     let start = at.saturating_sub(h.saturating_sub(3));
     let what_w = w.saturating_sub(6 + 7 + 5 + 15 + 3);
+    let mut hits = Vec::new();
     for (i, rc) in shown
         .iter()
         .map(|&i| (i, &p.items[i]))
         .skip(start)
         .take(h.saturating_sub(1))
     {
+        hits.push((lines.len(), i));
         let on = i == p.sel;
         let bg = if on { t.input } else { t.panel };
         let undone = p.undone.contains(&rc.seq);
@@ -700,6 +726,8 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
             Span::styled(mark.to_string(), Style::default().fg(t.brass).bg(bg)),
         ]));
     }
+    mouse::list(list, 0, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
     f.render_widget(Paragraph::new(lines), list);
 
     let dw = detail.width as usize;
@@ -757,6 +785,20 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
             ),
             t.ghost(),
         )));
+        // Just copied: the whole target, to select by hand where the
+        // terminal blocked OSC 52.
+        if p.copied.as_deref() == Some(rc.target().as_str()) {
+            out.push(Line::raw(""));
+            for l in plain_wrap(crate::overlay::COPIED_NOTE, dw) {
+                out.push(Line::from(Span::styled(l, Style::default().fg(t.good))));
+            }
+            for l in crate::draw::char_wrap(&rc.target(), dw) {
+                out.push(Line::from(Span::styled(
+                    l,
+                    Style::default().fg(t.code).bg(t.code_bg),
+                )));
+            }
+        }
         out.push(Line::raw(""));
         out.push(field("result", rc.outcome.summary.clone(), t.text()));
         if let Some(why) = &rc.why {
@@ -826,6 +868,7 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
             &[
                 ("↑↓", "move"),
                 ("u", "undo"),
+                ("c", "copy the target"),
                 ("v", "verify the chain"),
                 ("f", "filter"),
                 ("s", "search"),
@@ -1413,6 +1456,10 @@ fn spend(f: &mut Frame, area: Rect, v: &View, p: &SpendPanel, t: &Theme) {
         .cloned()
         .chain(rows[1..].iter().skip(start).cloned())
         .collect();
+    let hits: Vec<(usize, usize)> = (start..lines_data.len())
+        .map(|i| (1 + i - start, i))
+        .collect();
+    mouse::list(table, 0, &hits);
     f.render_widget(Paragraph::new(shown), table);
 
     let mut foot_line = keys(
@@ -1482,12 +1529,14 @@ fn orders(f: &mut Frame, area: Rect, v: &View, p: &OrdersPanel, t: &Theme) {
         }
     }
     let mut sel_line = 0;
+    let mut hits = Vec::new();
     for (i, o) in p.items.iter().enumerate() {
         let on = i == p.sel;
         let bg = if on { t.input } else { t.panel };
         if on {
             sel_line = lines.len();
         }
+        let first_line = lines.len();
         let matching = v
             .findings
             .iter()
@@ -1546,6 +1595,7 @@ fn orders(f: &mut Frame, area: Rect, v: &View, p: &OrdersPanel, t: &Theme) {
             ),
             t.ghost().bg(bg),
         )));
+        hits.extend((first_line..lines.len()).map(|l| (l, i)));
         lines.push(Line::raw(""));
     }
     for (id, e) in &p.bad {
@@ -1566,10 +1616,8 @@ fn orders(f: &mut Frame, area: Rect, v: &View, p: &OrdersPanel, t: &Theme) {
             t.ghost(),
         )));
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -1772,7 +1820,16 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
         Constraint::Length(1),
     ])
     .areas(area);
-    let mut tabs = Vec::new();
+    let mut tabs: Vec<Span<'static>> = Vec::new();
+    // Each tab picks itself on a click.
+    let tab_at = |tabs: &[Span<'static>], i: usize, w: usize| {
+        let x: usize = tabs.iter().map(|s| s.content.width()).sum();
+        let x = layers.x.saturating_add(x as u16);
+        if x < layers.right() {
+            let w = (w as u16).min(layers.right() - x);
+            mouse::add(Rect::new(x, layers.y, w, 1), Hit::Tab(i));
+        }
+    };
     for (i, l) in Layer::ALL.iter().enumerate() {
         let notes = p.notes.get(i).map_or(0, Vec::len);
         let fresh = p.notes.get(i).map_or(0, |v| {
@@ -1780,6 +1837,16 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
                 .filter(|n| matches!(n.status, NoteStatus::New | NoteStatus::Pending))
                 .count()
         });
+        let text = format!(
+            " {} {notes}{} ",
+            l.dir(),
+            if fresh > 0 {
+                format!(" · {fresh} new")
+            } else {
+                String::new()
+            }
+        );
+        tab_at(&tabs, i, text.width());
         tabs.push(Span::styled(
             format!(
                 " {} {notes}{} ",
@@ -1798,6 +1865,11 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
         ));
         tabs.push(Span::raw("  "));
     }
+    tab_at(
+        &tabs,
+        MemoryPanel::SKILLS_TAB,
+        format!(" skills {} ", p.skills.len()).width(),
+    );
     tabs.push(Span::styled(
         format!(" skills {} ", p.skills.len()),
         if p.on_skills() {
@@ -1830,12 +1902,14 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
         lines.push(Line::from(Span::styled(empty, t.muted())));
     }
     let mut sel_line = 0;
+    let mut hits = Vec::new();
     for (i, n) in cur.iter().enumerate() {
         let on = i == p.sel;
         let bg = if on { t.input } else { t.panel };
         if on {
             sel_line = lines.len();
         }
+        hits.push((lines.len(), i));
         let (mark, mc) = match n.status {
             NoteStatus::New => ("● new ", t.brass),
             NoteStatus::Pending => ("? ask ", t.warn),
@@ -1870,10 +1944,8 @@ fn memory(f: &mut Frame, area: Rect, p: &MemoryPanel, t: &Theme) {
             ),
         ]));
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -2003,12 +2075,14 @@ fn skills_tab(f: &mut Frame, body: Rect, note: Rect, foot: Rect, p: &MemoryPanel
         .max()
         .unwrap_or(0)
         .min(w / 2);
+    let mut hits = Vec::new();
     for (i, s) in p.skills.iter().enumerate() {
         let on = i == p.sel;
         let bg = if on { t.input } else { t.panel };
         if on {
             sel_line = lines.len();
         }
+        hits.push((lines.len(), i));
         let about_w = w.saturating_sub(id_w + 3);
         lines.push(Line::from(vec![
             Span::styled(" ", Style::default().bg(bg)),
@@ -2031,10 +2105,8 @@ fn skills_tab(f: &mut Frame, body: Rect, note: Rect, foot: Rect, p: &MemoryPanel
             Style::default().fg(t.warn),
         )));
     }
-    f.render_widget(
-        Paragraph::new(keep_in_view(lines, sel_line, list.height as usize)),
-        list,
-    );
+    draw_list(f, list, lines, sel_line, &hits);
+    mouse::add(detail, Hit::Pane(Pane::Detail));
 
     let dw = detail.width as usize;
     let mut out: Vec<Line<'static>> = Vec::new();

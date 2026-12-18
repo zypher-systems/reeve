@@ -24,8 +24,9 @@ use reeve_core::config::Config;
 use reeve_observer::Sampler;
 
 use crate::draw::draw;
+use crate::mouse::Mouse;
 use crate::theme::{ColorMode, Theme};
-use crate::view::{Screen, View};
+use crate::view::View;
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
@@ -141,23 +142,16 @@ fn event_loop(
                     Event::Key(k) if k.kind != KeyEventKind::Release => app.on_key(view, key(k)),
                     // Where the keys go: see `App::on_paste`.
                     Event::Paste(s) => app.on_paste(view, &s),
-                    Event::Mouse(m) if view.overlays.iter().all(|o| o.tile().is_some()) => {
-                        let chat = view.screen() == Screen::Chat;
-                        match m.kind {
-                            MouseEventKind::Down(event::MouseButton::Left) => {
-                                let size = term.size()?;
-                                let area =
-                                    ratatui::layout::Rect::new(0, 0, size.width, size.height);
-                                if let Some(tile) = crate::draw::click(area, view, m.column, m.row)
-                                {
-                                    app.open_tile(view, tile);
-                                }
-                            }
-                            MouseEventKind::ScrollUp if chat => view.scroll += 3,
-                            MouseEventKind::ScrollDown if chat => {
-                                view.scroll = view.scroll.saturating_sub(3);
-                            }
-                            _ => {}
+                    // Clicks and the wheel, on the last frame's map.
+                    Event::Mouse(m) => {
+                        let what = match m.kind {
+                            MouseEventKind::Down(event::MouseButton::Left) => Some(Mouse::Click),
+                            MouseEventKind::ScrollUp => Some(Mouse::WheelUp),
+                            MouseEventKind::ScrollDown => Some(Mouse::WheelDown),
+                            _ => None,
+                        };
+                        if let Some(what) = what {
+                            crate::mouse::on_mouse(app, view, what, m.column, m.row);
                         }
                     }
                     _ => {}
@@ -166,6 +160,11 @@ fn event_loop(
                     break;
                 }
             }
+        }
+        // "Copy the target": OSC 52, and the text stays on screen for
+        // terminals that block it.
+        if let Some(text) = view.copy.take() {
+            let _ = crate::mouse::osc52(&mut io::stdout(), &text);
         }
         // `$EDITOR` gets the terminal, on a copy; the copy is saved only
         // over what was opened (see `crate::edit`).

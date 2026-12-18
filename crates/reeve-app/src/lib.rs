@@ -9,6 +9,7 @@ pub mod controller;
 pub mod editsave;
 pub mod frontlock;
 pub mod key;
+pub mod markdown;
 pub mod orderform;
 pub mod overlay;
 pub mod view;

@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use reeve_core::spend::{format_tokens, trim_rate};
 
 use crate::draw::{pad, panel, truncate};
+use crate::mouse::{self, Hit, Pane};
 use crate::overlay::{AddForm, FIELDS, KINDS, KeyEntry, ModelPicker, Overlay, Providers, palette};
 use crate::theme::Theme;
 use crate::view::View;
@@ -25,6 +26,8 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
     }
     let area = f.area();
     crate::board::dim(f, t);
+    // Under a floating panel nothing takes a click (see `crate::mouse`).
+    mouse::add(area, Hit::Block);
     if let Overlay::Everything(e) = top {
         everything(f, area, e, t);
         return;
@@ -62,6 +65,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
     };
     let r = centered(area, w, h);
     f.render_widget(Clear, r);
+    mouse::add(r, Hit::Pane(Pane::List));
     let title = match top {
         Overlay::Providers(_) => "providers",
         Overlay::Key(_) => "api key",
@@ -125,6 +129,7 @@ fn everything(f: &mut Frame, area: Rect, e: &crate::overlay::EverythingPanel, t:
     };
     f.render_widget(Clear, r);
     crate::board::shadow(f, r, t);
+    mouse::add(r, Hit::Pane(Pane::List));
     let block = ratatui::widgets::Block::default()
         .borders(ratatui::widgets::Borders::ALL)
         .border_type(ratatui::widgets::BorderType::Rounded)
@@ -165,6 +170,13 @@ fn everything(f: &mut Frame, area: Rect, e: &crate::overlay::EverythingPanel, t:
     let sel = e.sel.min(hits.len().saturating_sub(1));
     let start = sel.saturating_sub(shown.saturating_sub(1));
     for (i, hit) in hits.iter().enumerate().skip(start).take(shown) {
+        let line = lines.len() as u16;
+        if line < inner.height {
+            mouse::add(
+                Rect::new(inner.x, inner.y + line, inner.width, 1),
+                Hit::Row(i),
+            );
+        }
         let on = i == sel;
         let bg = if on { t.input } else { t.panel };
         let (verb, c) = match hit.group {
@@ -345,6 +357,13 @@ fn providers(f: &mut Frame, r: Rect, p: &Providers, t: &Theme) {
         ]),
         Line::raw(""),
     ];
+    // The connections, then "add": each picks itself.
+    for i in 0..=p.rows.len() {
+        let line = (lines.len() + i) as u16;
+        if line < r.height {
+            mouse::add(Rect::new(r.x, r.y + line, r.width, 1), Hit::Row(i));
+        }
+    }
     for (i, row) in p.rows.iter().enumerate() {
         let on = i == p.sel;
         let bg = if on { t.input } else { t.panel };
@@ -526,6 +545,10 @@ fn models(f: &mut Frame, r: Rect, m: &ModelPicker, t: &Theme) {
     }
     let start = m.sel.saturating_sub(list_h.saturating_sub(1));
     for (i, model) in hits.iter().enumerate().skip(start).take(list_h) {
+        let line = lines.len() as u16;
+        if line < r.height.saturating_sub(1) {
+            mouse::add(Rect::new(r.x, r.y + line, r.width, 1), Hit::Row(i));
+        }
         let on = i == m.sel;
         let bg = if on { t.input } else { t.panel };
         let current = m.current.as_deref() == Some(model.id.as_str());

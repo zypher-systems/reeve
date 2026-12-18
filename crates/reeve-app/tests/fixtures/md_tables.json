@@ -1,0 +1,86 @@
+{
+  "about": "Markdown pipe tables, as both front ends must parse them: reeve-app's markdown::table (tests/md_tables.rs) and the window's parseTable (ui-tests/helpers.test.js). `cells` cases split one row; `tables` cases parse from the first line, `table` null meaning no table starts there. `align` is the delimiter row's (null where it says nothing); `numeric` says which columns read as numbers; `next` is the first line after the table.",
+  "cells": [
+    { "line": "| a | b |", "cells": ["a", "b"] },
+    { "line": "|a|b|c|", "cells": ["a", "b", "c"] },
+    { "line": "| a | b", "cells": ["a", "b"] },
+    { "line": "|  | b |", "cells": ["", "b"] },
+    { "line": "| `ls | wc -l` | counts |", "cells": ["`ls | wc -l`", "counts"] },
+    { "line": "| ``a ` | b`` | c |", "cells": ["``a ` | b``", "c"] },
+    { "line": "| a \\| b | c |", "cells": ["a | b", "c"] },
+    { "line": "| `a \\| b` | c |", "cells": ["`a | b`", "c"] },
+    { "line": "| `open | x | y |", "cells": ["`open", "x", "y"] },
+    { "line": "| a | b \\|", "cells": ["a", "b |"] },
+    { "line": "| **bold** | *it* |", "cells": ["**bold**", "*it*"] }
+  ],
+  "tables": [
+    {
+      "name": "the long delimiter still works",
+      "markdown": "| unit | state |\n|------|-------|\n| sshd | running |\n| cups | failed |",
+      "table": { "head": ["unit", "state"], "align": [null, null], "rows": [["sshd", "running"], ["cups", "failed"]], "numeric": [false, false] },
+      "next": 4
+    },
+    {
+      "name": "GitHub's short delimiters",
+      "markdown": "| a | b |\n|--|--|\n| 1 | 2 |",
+      "table": { "head": ["a", "b"], "align": [null, null], "rows": [["1", "2"]], "numeric": [true, true] },
+      "next": 3
+    },
+    {
+      "name": "one dash and colons set the alignment",
+      "markdown": "| left | right | mid | none |\n|:-|-:|:-:|-|\n| x | 1 | y | z |\nafter the table",
+      "table": { "head": ["left", "right", "mid", "none"], "align": ["left", "right", "center", null], "rows": [["x", "1", "y", "z"]], "numeric": [false, true, false, false] },
+      "next": 3
+    },
+    {
+      "name": "no outer pipes on the delimiter",
+      "markdown": "| a | b |\n:- | -:\n| 1 | 2 |",
+      "table": { "head": ["a", "b"], "align": ["left", "right"], "rows": [["1", "2"]], "numeric": [true, true] },
+      "next": 3
+    },
+    {
+      "name": "a pipe in a code span or escaped stays in its cell",
+      "markdown": "| command | what |\n|-|-|\n| `ps aux | grep x` | finds x |\n| a \\| b | either |",
+      "table": { "head": ["command", "what"], "align": [null, null], "rows": [["`ps aux | grep x`", "finds x"], ["a | b", "either"]], "numeric": [false, false] },
+      "next": 4
+    },
+    {
+      "name": "short rows are padded and long ones cut",
+      "markdown": "| a | b | c |\n|---|---|---|\n| 1 |\n| 1 | 2 | 3 | 4 |",
+      "table": { "head": ["a", "b", "c"], "align": [null, null, null], "rows": [["1", "", ""], ["1", "2", "3"]], "numeric": [true, false, false] },
+      "next": 4
+    },
+    {
+      "name": "sizes and money read as numbers",
+      "markdown": "| mount | free | cost |\n|---|---|---|\n| / | 4.2 GiB | $3.50 |\n| /boot | 74 MiB | ~$0.01 |",
+      "table": { "head": ["mount", "free", "cost"], "align": [null, null, null], "rows": [["/", "4.2 GiB", "$3.50"], ["/boot", "74 MiB", "~$0.01"]], "numeric": [false, true, true] },
+      "next": 4
+    },
+    {
+      "name": "a delimiter with too few cells is no table",
+      "markdown": "| a | b |\n|---|\n| 1 | 2 |",
+      "table": null
+    },
+    {
+      "name": "a header without a leading pipe is no table",
+      "markdown": "a | b\n|---|---|",
+      "table": null
+    },
+    {
+      "name": "a rule that isn't dashes is no table",
+      "markdown": "| a | b |\n| x | y |",
+      "table": null
+    },
+    {
+      "name": "colons alone are no delimiter",
+      "markdown": "| a |\n|:|",
+      "table": null
+    },
+    {
+      "name": "the table ends at the first line without a leading pipe",
+      "markdown": "| a |\n|-|\n| 1 |\n\n| 2 |",
+      "table": { "head": ["a"], "align": [null], "rows": [["1"]], "numeric": [true] },
+      "next": 3
+    }
+  ]
+}
