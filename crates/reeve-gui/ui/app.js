@@ -191,7 +191,8 @@ function markdown(src) {
 function call(cmd, args) {
   return invoke(cmd, args || {}).catch((e) => toast(String(e)));
 }
-const open = (id) => call("open", { id });
+// Typing in the order form that's still waiting goes first.
+const open = (id) => (typeof flushForm === "function" ? flushForm() : Promise.resolve()).then(() => call("open", { id }));
 
 let toastTimer = null;
 function toast(text) {
@@ -694,6 +695,9 @@ let boardKey = null;
 
 function draw(s, force) {
   state = s;
+  // Typing still waiting to be sent goes before its form leaves the page.
+  const form = s.area && s.area.kind === "orders" ? s.area.form : null;
+  if (typeof flushForm === "function" && (!form || (formShown && form.editing !== formShown.editing))) flushForm();
   if (s.blocked) {
     $("blocked-why").textContent = s.blocked;
     $("blocked").hidden = false;
@@ -737,10 +741,21 @@ function draw(s, force) {
 
 // Swap the page, keeping what was typed into fields marked `data-keep`
 // and where the cursor was, so a redraw mid-typing loses nothing.
+//
+// Only typing is kept: a field still holding what the last page drew in
+// it takes the new page's value. And where the new page brings a value of
+// its own for a field (an example picked, limits a new schedule brought),
+// that wins over what was typed there, unless it's only the typing coming
+// back (what was last sent from the field, `__sent`).
 function replaceKeeping(content, page) {
-  const kept = {};
+  const kept = {}, sent = {};
   let focused = null, caret = null;
-  content.querySelectorAll("[data-keep]").forEach((f) => { kept[f.dataset.keep] = f.value; });
+  content.querySelectorAll("[data-keep]").forEach((f) => {
+    const k = f.dataset.keep;
+    if (f.__sent !== undefined) sent[k] = f.__sent;
+    // Drawn some other way: keep it, as before.
+    if (f.__drawn === undefined || f.value !== f.__drawn) kept[k] = { value: f.value, drawn: f.__drawn };
+  });
   const a = document.activeElement;
   if (a && content.contains(a) && a.dataset && a.dataset.keep) {
     focused = a.dataset.keep;
@@ -750,8 +765,12 @@ function replaceKeeping(content, page) {
   const panes = [...content.querySelectorAll(".pane-list, .pane-detail, .picker-list")].map((p) => p.scrollTop);
   content.replaceChildren(page);
   content.querySelectorAll("[data-keep]").forEach((f) => {
-    if (kept[f.dataset.keep] !== undefined && f.type !== "password") f.value = kept[f.dataset.keep];
-    if (kept[f.dataset.keep] !== undefined && f.type === "password") f.value = kept[f.dataset.keep];
+    const k = f.dataset.keep, was = kept[k], now = f.value;
+    f.__drawn = now;
+    if (sent[k] !== undefined) f.__sent = sent[k];
+    if (!was) return;
+    const unchanged = was.drawn === undefined || now === was.drawn || now === sent[k];
+    if (unchanged) f.value = was.value;
   });
   if (focused) {
     const f = content.querySelector(`[data-keep="${CSS.escape(focused)}"]`);

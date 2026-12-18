@@ -203,8 +203,13 @@ pub struct Form {
     /// It can't run as often as it's scheduled.
     pub pace: Option<String>,
     pub dirty: bool,
-    /// Brought back from a draft closed unsaved.
+    /// Written in by hand since the last example: another example asks
+    /// first.
+    pub typed: bool,
+    /// Brought back from a draft put aside unsaved.
     pub restored: bool,
+    /// Closed once already: closing it again throws the draft away.
+    pub closed: bool,
 }
 
 /// The form's fields, as the window's controls hold them.
@@ -312,7 +317,9 @@ fn form(f: &reeve_app::orderform::OrderForm) -> Form {
         preview: order.as_ref().map(|o| o.describe()).unwrap_or_default(),
         pace: order.ok().and_then(|o| o.pace_warning()),
         dirty: f.dirty,
+        typed: f.typed,
         restored: f.restored,
+        closed: f.closed,
     }
 }
 

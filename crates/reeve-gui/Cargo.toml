@@ -29,6 +29,8 @@ tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
 tempfile.workspace = true
+# A controller with no worker behind it, for the bridge's tests.
+tokio.workspace = true
 
 [features]
 # Tauri's own switch: serve the bundled `ui/` instead of a dev server.

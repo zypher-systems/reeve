@@ -340,6 +340,8 @@ pub struct OrderForm {
     pub restored: bool,
     /// The limits were typed by hand: a new schedule leaves them be.
     pub limits_typed: bool,
+    /// Closed once with changes: closing it again throws it away.
+    pub closed: bool,
 }
 
 impl OrderForm {
@@ -381,6 +383,7 @@ impl OrderForm {
             over: false,
             restored: false,
             limits_typed: false,
+            closed: false,
         }
     }
 
@@ -792,7 +795,7 @@ impl OrderForm {
                 if self.dirty && !self.confirm_close {
                     self.confirm_close = true;
                     self.error = None;
-                    self.note = Some(if self.restored {
+                    self.note = Some(if self.closed {
                         "esc again to throw this draft away".into()
                     } else {
                         "esc again to close: n brings it back until you quit".into()
@@ -857,13 +860,7 @@ impl OrderForm {
                 }
             }
             KeyCode::Char(c) if !ctrl => {
-                let fits = match f {
-                    Field::Every | Field::PerDay => c.is_ascii_digit(),
-                    Field::PerRun | Field::Between => c.is_ascii_digit() || c == '.',
-                    Field::Time => c.is_ascii_digit() || c == ':',
-                    _ => true,
-                };
-                if fits {
+                if fits(f, c) {
                     if let Some(t) = self.text_mut(f) {
                         t.insert(c);
                         self.touch();
@@ -872,10 +869,19 @@ impl OrderForm {
             }
             _ => {}
         }
-        // A new schedule brings limits that let it run each time it's due,
-        // unless they were set by hand, or (editing) the old ones still fit.
+        if f != Field::Start {
+            self.settle(before);
+        }
+        Action::None
+    }
+
+    /// After a change: a new schedule (it was `before`) brings limits
+    /// that let it run each time it's due, unless they were set by hand,
+    /// or (editing) the old ones still fit; and the error about what's
+    /// being fixed goes once something changes.
+    fn settle(&mut self, before: Option<String>) {
         let after = self.saved_schedule();
-        if after != before && f != Field::Start && !self.limits_typed {
+        if after != before && !self.limits_typed {
             let fits = self.order().is_ok_and(|o| o.pace_warning().is_none());
             if self.editing.is_none() || !fits {
                 let (per_day, between) = limits_for(after.as_deref());
@@ -883,25 +889,52 @@ impl OrderForm {
                 self.between = Text::new(number(between));
             }
         }
-        // The error was about what's being fixed: let it go once something changes.
         if self.dirty && self.order().is_ok() {
             self.error = None;
         }
-        Action::None
     }
 
-    /// Pasted text goes into the focused text field.
+    /// Pasted text goes into the focused text field, as typing it would:
+    /// only what the field takes, a limit pasted is one set by hand, and a
+    /// pasted schedule brings its limits.
     pub fn paste(&mut self, s: &str) {
         let f = self.focused();
         let block = matches!(f.kind(), Kind::Block);
+        if self.text(f).is_none() {
+            return;
+        }
+        self.confirm_close = false;
+        self.confirm_start = false;
+        self.note = None;
+        let before = self.saved_schedule();
+        let mut changed = false;
         if let Some(t) = self.text_mut(f) {
             for c in s.chars() {
-                if c != '\n' || block {
+                let take = if c == '\n' { block } else { fits(f, c) };
+                if take {
                     t.insert(c);
+                    changed = true;
                 }
             }
-            self.touch();
         }
+        if !changed {
+            return;
+        }
+        if matches!(f, Field::PerDay | Field::Between) {
+            self.limits_typed = true;
+        }
+        self.touch();
+        self.settle(before);
+    }
+}
+
+/// A character the field takes when typed (or pasted) into it.
+fn fits(f: Field, c: char) -> bool {
+    match f {
+        Field::Every | Field::PerDay => c.is_ascii_digit(),
+        Field::PerRun | Field::Between => c.is_ascii_digit() || c == '.',
+        Field::Time => c.is_ascii_digit() || c == ':',
+        _ => c == '\t' || !c.is_control(),
     }
 }
 
@@ -1002,18 +1035,50 @@ impl OrderForm {
         self.enabled = v.enabled;
         self.limits_typed |= v.limits_typed;
         self.touch();
-        let after = self.saved_schedule();
-        if after != before && !self.limits_typed {
-            let fits = self.order().is_ok_and(|o| o.pace_warning().is_none());
-            if self.editing.is_none() || !fits {
-                let (per_day, between) = limits_for(after.as_deref());
-                self.per_day = Text::new(per_day.to_string());
-                self.between = Text::new(number(between));
+        self.settle(before);
+    }
+
+    /// Take what the window changed: the fields where `v` (its
+    /// controls) differs from `base` (the values its page was drawn
+    /// from). The rest stay as the form holds them, so a page drawn
+    /// before the form last changed (a new example, limits a new schedule
+    /// brought) can't write back what it showed then. A limit the window
+    /// changed is one set by hand.
+    pub fn merge(&mut self, base: &Values, v: Values) {
+        let mut next = self.values();
+        macro_rules! take {
+            ($($f:ident),*) => {$(
+                if v.$f != base.$f {
+                    next.$f = v.$f;
+                }
+            )*};
+        }
+        take!(
+            name, task, when, repeat, every, time, day, custom, severity, tier, commands, paths,
+            per_run, notify, enabled
+        );
+        let ticks = |next: &mut Vec<bool>, base: &[bool], v: &[bool]| {
+            if base.len() == next.len() && v.len() == next.len() {
+                for (i, (b, x)) in base.iter().zip(v).enumerate() {
+                    if b != x {
+                        next[i] = *x;
+                    }
+                }
             }
+        };
+        ticks(&mut next.kinds, &base.kinds, &v.kinds);
+        ticks(&mut next.tools, &base.tools, &v.tools);
+        let mut by_hand = v.limits_typed && !base.limits_typed;
+        if v.per_day != base.per_day {
+            next.per_day = v.per_day;
+            by_hand = true;
         }
-        if self.order().is_ok() {
-            self.error = None;
+        if v.between != base.between {
+            next.between = v.between;
+            by_hand = true;
         }
+        next.limits_typed |= by_hand;
+        self.set(next);
     }
 
     /// Save, as ctrl+s does: the order to write, or the first thing that
@@ -1211,5 +1276,129 @@ mod tests {
         v.every = "2".into();
         f.set(v);
         assert_eq!(f.values().per_day, "9");
+    }
+
+    /// Clear a line field and put `s` in it by pasting.
+    fn pasted(f: &mut OrderForm, field: Field, s: &str) {
+        f.focus_on(field);
+        while !f.text(field).unwrap().s.is_empty() {
+            f.on_key(key(KeyCode::Backspace));
+        }
+        f.paste(s);
+    }
+
+    #[test]
+    fn a_pasted_limit_is_kept_like_a_typed_one() {
+        for field in [Field::PerDay, Field::Between] {
+            // Typed and pasted end the same way, whichever limit it is.
+            let mut typed_in = OrderForm::new();
+            typed_in.focus_on(field);
+            while !typed_in.text(field).unwrap().s.is_empty() {
+                typed_in.on_key(key(KeyCode::Backspace));
+            }
+            typed(&mut typed_in, "5");
+            let mut pasted_in = OrderForm::new();
+            // Only the paste touches the limit: no key went to it.
+            pasted_in.text_mut(field).unwrap().s.clear();
+            pasted_in.text_mut(field).unwrap().cur = 0;
+            pasted_in.focus_on(field);
+            pasted_in.paste("5");
+            for f in [&mut typed_in, &mut pasted_in] {
+                assert!(f.limits_typed, "{field:?}");
+                // Repeat one to the right: every week.
+                f.focus_on(Field::Repeat);
+                f.on_key(key(KeyCode::Right));
+                assert_eq!(f.repeat, 1);
+                assert_eq!(f.text(field).unwrap().s, "5", "{field:?} kept");
+            }
+            assert_eq!(typed_in.values(), pasted_in.values(), "{field:?}");
+        }
+    }
+
+    #[test]
+    fn a_pasted_interval_brings_the_limits_it_needs() {
+        let mut f = OrderForm::new();
+        f.focus_on(Field::Repeat);
+        f.on_key(key(KeyCode::Right));
+        f.on_key(key(KeyCode::Right));
+        assert_eq!(f.saved_schedule().as_deref(), Some("every 6h"));
+        pasted(&mut f, Field::Every, "2");
+        assert_eq!(f.saved_schedule().as_deref(), Some("every 2h"));
+        let (per_day, between) = limits_for(Some("every 2h"));
+        assert_eq!(f.per_day.s, per_day.to_string());
+        assert_eq!(f.between.s, number(between));
+        assert!(!f.limits_typed, "the limits are still Reeve's");
+        // The window, setting the same values, ends the same way.
+        let mut w = OrderForm::new();
+        let mut v = w.values();
+        v.repeat = 2;
+        w.set(v.clone());
+        v = w.values();
+        v.every = "2".into();
+        w.set(v);
+        assert_eq!(w.values(), f.values());
+    }
+
+    #[test]
+    fn a_paste_takes_only_what_typing_would() {
+        let mut f = OrderForm::new();
+        pasted(&mut f, Field::PerDay, " 1,2x\n");
+        assert_eq!(f.per_day.s, "12");
+        pasted(&mut f, Field::Time, "04:30pm");
+        assert_eq!(f.time.s, "04:30");
+    }
+
+    #[test]
+    fn the_window_writes_back_only_what_it_changed() {
+        let mut f = OrderForm::new();
+        // The page was drawn, then the form moved on under it: a new
+        // schedule brought new limits.
+        let drawn = f.values();
+        let mut v = f.values();
+        v.repeat = 3;
+        v.every = "10".into();
+        f.set(v);
+        let (per_day, _) = limits_for(Some("every 10m"));
+        assert_eq!(f.per_day.s, per_day.to_string());
+        // The page, still showing what it drew, sends a name: only the
+        // name changes, and the old limits don't come back.
+        let mut stale = drawn.clone();
+        stale.name = "Check".into();
+        f.merge(&drawn, stale);
+        assert_eq!(f.name.s, "Check");
+        assert_eq!(f.repeat, 3);
+        assert_eq!(f.per_day.s, per_day.to_string());
+        assert!(!f.limits_typed);
+        // A limit the page changed is one set by hand, flag or not.
+        let base = f.values();
+        let mut v = base.clone();
+        v.per_day = "3".into();
+        f.merge(&base, v);
+        assert!(f.limits_typed);
+        let base = f.values();
+        let mut v = base.clone();
+        v.repeat = 0;
+        f.merge(&base, v);
+        assert_eq!(f.per_day.s, "3", "kept over a new schedule");
+    }
+
+    #[test]
+    fn a_draft_put_aside_says_what_esc_will_do() {
+        let mut f = OrderForm::new();
+        f.focus_on(Field::Name);
+        typed(&mut f, "x");
+        f.on_key(key(KeyCode::Esc));
+        assert!(f.note.as_deref().unwrap().contains("brings it back"));
+        let mut again = f.clone();
+        again.closed = true;
+        again.confirm_close = false;
+        again.on_key(key(KeyCode::Esc));
+        assert!(
+            again
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("throw this draft away")
+        );
     }
 }

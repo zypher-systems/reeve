@@ -334,15 +334,30 @@ function drawOrders(s, a) {
 
 // ── the standing-order form ───────────────────────────────────────────────
 
-let formTimer = null;
+// The form on the page, as last drawn: { editing, sendValues }.
+let formShown = null;
+let formTimer = null, formWaiting = false;
+
+// Send what the form's controls hold now, if typing is still waiting for
+// its pause: before Cancel, Save, an example, or the form leaving the page
+// (another area, a question from Reeve). Resolves once it's sent.
+function flushForm() {
+  clearTimeout(formTimer);
+  formTimer = null;
+  if (!formWaiting || !formShown) return Promise.resolve();
+  formWaiting = false;
+  return formShown.sendValues();
+}
+
 function orderForm(s, f) {
   const v = f.values;
   const err = f.error_field;
-  // Read every control and send the lot; text is sent after a pause.
+  // Read every control and send them, with the values the page was drawn
+  // from, so only what changed here is taken; text after a pause.
   const send = (now) => {
     clearTimeout(formTimer);
-    const go = () => act({ do: "order_values", values: collect() });
-    if (now) go(); else formTimer = setTimeout(go, 300);
+    formWaiting = true;
+    if (now) flushForm(); else formTimer = setTimeout(flushForm, 300);
   };
   let limitsTyped = v.limits_typed;
   const text = (key, value, attrs) => {
@@ -394,7 +409,7 @@ function orderForm(s, f) {
   // Every value, from the controls on the page; a part of the form that's
   // hidden (no schedule, no findings) keeps what it held.
   function collect() {
-    const box = (key) => document.querySelector(`[data-field="${CSS.escape(key)}"]`);
+    const box = (key) => document.querySelector(`#content [data-field="${CSS.escape(key)}"]`);
     const str = (key, was) => { const b = box(key); return b ? b.value : was; };
     const num = (key, was) => { const b = box(key); return b ? Number(b.value) : was; };
     const on = (key, was) => { const b = box(key); return b ? b.checked : was; };
@@ -411,13 +426,41 @@ function orderForm(s, f) {
       limits_typed: limitsTyped,
     };
   }
+  // A redraw keeps typing that wasn't sent (see `replaceKeeping`): what
+  // was sent from each field is how it tells its own typing coming back.
+  function sendValues() {
+    const values = collect();
+    document.querySelectorAll("#content [data-keep^='of-']").forEach((b) => { b.__sent = b.value; });
+    return act({ do: "order_values", editing: f.editing, values, base: v });
+  }
+  // Something the page has that the form doesn't yet.
+  const changedHere = () => {
+    const now = collect();
+    return Object.keys(now).some((k) => k !== "limits_typed" && JSON.stringify(now[k]) !== JSON.stringify(v[k]));
+  };
+  formShown = { editing: f.editing, sendValues };
 
   const scheduled = v.when !== 1, onFindings = v.when !== 0;
   const timed = v.repeat <= 1;
   const sections = [
     ["What", [
       f.editing ? null : field("Start from", "An example fills the form; change anything.",
-        (() => { const sel = el("select", { class: "field-input" }, [el("option", { value: "0" }, "a blank order"), ...f.examples.map((id, i) => el("option", { value: String(i + 1) }, id))]); sel.value = String(f.start); sel.addEventListener("change", () => act({ do: "order_example", index: Number(sel.value) })); return sel; })()),
+        (() => {
+          const sel = el("select", { class: "field-input", "data-field": "start" }, [el("option", { value: "0" }, "a blank order"), ...f.examples.map((id, i) => el("option", { value: String(i + 1) }, id))]);
+          sel.value = String(f.start);
+          sel.addEventListener("change", async () => {
+            const index = Number(sel.value);
+            // The page shows the example once the form has it.
+            sel.value = String(f.start);
+            const mine = f.typed || changedHere();
+            await flushForm();
+            // Over what was written by hand, ask first, as the TUI does.
+            const replace = mine && await confirmBox("Start from this example?", "It replaces what you've written in the form.", "Replace", true);
+            if (mine && !replace) return;
+            act({ do: "order_example", index, replace });
+          });
+          return sel;
+        })()),
       field("Name", null, name, "name"),
       field("What to do", "Reeve reads this each time it runs.", task, "task"),
     ]],
@@ -445,13 +488,25 @@ function orderForm(s, f) {
     ["After", [field("Tell me", null, notify, "notify"), enabled]],
   ];
 
-  const save = button(f.editing ? "Save changes" : "Save order", "btn-primary", () => { clearTimeout(formTimer); act({ do: "order_values", values: collect() }); act({ do: "order_save" }); });
+  const save = button(f.editing ? "Save changes" : "Save order", "btn-primary", async () => {
+    formWaiting = true;
+    await flushForm();
+    act({ do: "order_save" });
+  });
   const cancel = button("Cancel", "btn-ghost", async () => {
-    if (f.dirty && !(await confirmBox("Close the form?", "Your changes are kept as a draft until Reeve quits: New order (or Change it) brings them back.", "Close", false))) return;
+    // What was typed in the last moment counts: it goes first.
+    const changed = f.dirty || changedHere();
+    if (changed) { formWaiting = true; await flushForm(); }
+    if (changed) {
+      const ok = f.closed
+        ? await confirmBox("Throw this draft away?", `You closed it once already, so closing it now throws it away for good: ${f.editing ? "Change it" : "New order"} won't bring it back.`, "Throw it away", true)
+        : await confirmBox("Close the form?", "Your changes are kept as a draft until Reeve quits: New order (or Change it) brings them back.", "Close", false);
+      if (!ok) return;
+    }
     act({ do: "close" });
   });
   return el("div", { class: "area" },
-    head(f.editing ? "Change the order" : "New standing order", f.restored ? "Picked up where you left off." : "Every part in plain words; what it will do is on the right.", cancel, save),
+    head(f.editing ? "Change the order" : "New standing order", f.restored ? (f.closed ? "Picked up where you left off. Cancel now throws it away." : "Picked up where you left off.") : "Every part in plain words; what it will do is on the right.", cancel, save),
     f.error ? el("div", { class: "area-note err" }, f.error.replace(/ctrl\+s again/g, "Save again").replace(/ \(u in Orders undoes that\)/g, "")) : null,
     el("div", { class: "form-layout" },
       el("div", { class: "form-main" }, sections.map(([title, parts], i) => el("section", { class: "card fsection" }, el("h3", {}, el("span", { class: "fnum" }, String(i + 1)), title), parts))),
