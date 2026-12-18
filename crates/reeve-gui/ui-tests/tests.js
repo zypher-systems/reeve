@@ -753,6 +753,130 @@ const tests = {
   },
 };
 
+// The Settings page as the controller sends it, at Appearance.
+function settingsState(appearance, ui) {
+  const s = clone(BASE);
+  s.open = "settings";
+  s.ui = Object.assign({ theme: "slate", palette: null, animate: true }, ui || {});
+  const look = (theme) => ({ theme, palette: null, animate: true });
+  s.area = {
+    kind: "settings", connections: [], models: null, kinds: [["openai", "OpenAI-compatible"]], yolo: false, auto_undo: false,
+    observer: null, drafter_models: null, privacy: null, focus: "appearance",
+    appearance: Object.assign({
+      theme: "slate", animate: true, mouse: true, fallback: null,
+      choices: [["auto", "Auto"], ["slate", "Slate"], ["ink", "Ink"], ["brass", "Brass"], ["light", "Light"], ["high-contrast", "High contrast"], ["omarchy", "Omarchy"]]
+        .map(([id, label]) => ({ id, label, about: "about " + id, look: look(["auto", "omarchy"].includes(id) ? "auto" : id) })),
+    }, appearance || {}),
+  };
+  return s;
+}
+const rootVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const rgbList = (css) => (css.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
+function lum(rgb) {
+  const [r, g, b] = rgb.map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+
+Object.assign(tests, {
+  // #34: each name on the shared list is a CSS set the page switches to.
+  async each_theme_is_a_css_set_the_page_switches_to() {
+    for (const [theme, bg] of [["slate", "#0b0e12"], ["ink", "#151412"], ["brass", "#0e1320"], ["light", "#f8fafc"], ["high-contrast", "#000000"]]) {
+      draw(settingsState({ theme }, { theme }));
+      eq(document.documentElement.dataset.theme, theme, "data-theme");
+      eq(rootVar("--bg"), bg, theme + " --bg");
+      eq(rgbList(getComputedStyle(document.body).backgroundColor), rgbList(hexToRgb(bg)), theme + " body ground");
+    }
+    // Auto: Slate or Light by the desktop's scheme (Xvfb's is light? either way it's one of them).
+    draw(settingsState({ theme: "auto" }, { theme: "auto" }));
+    const want = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "slate";
+    eq(document.documentElement.dataset.theme, want, "auto");
+    // A warn pill's tint is mixed from the theme's colour (color-mix works here).
+    const pill = el("span", { class: "pill pill-warn" }, "x");
+    document.body.append(pill);
+    const bgc = getComputedStyle(pill).backgroundColor;
+    pill.remove();
+    ok(bgc !== "rgba(0, 0, 0, 0)" && bgc !== "transparent", "tinted: " + bgc);
+    draw(settingsState({}, { theme: "slate" }));
+  },
+
+  // #34: high contrast passes WCAG AAA on the page as drawn.
+  async high_contrast_text_passes_aaa_as_drawn() {
+    draw(settingsState({ theme: "high-contrast" }, { theme: "high-contrast" }));
+    const c = $("content");
+    const nodes = [...c.querySelectorAll("h1, h3, strong, .muted, .small, .btn, .area-sub")].filter(shown);
+    ok(nodes.length > 10, "text to check: " + nodes.length);
+    const ground = (n) => {
+      for (let x = n; x; x = x.parentElement) {
+        const bg = getComputedStyle(x).backgroundColor;
+        if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return rgbList(bg);
+      }
+      return [0, 0, 0];
+    };
+    for (const n of nodes) {
+      const r = ratio(rgbList(getComputedStyle(n).color), ground(n));
+      ok(r >= 7, `"${n.textContent.slice(0, 30)}" is ${r.toFixed(2)}:1`);
+    }
+    draw(settingsState({}, { theme: "slate" }));
+  },
+
+  // #34: Omarchy's or a custom theme's colors arrive as variables.
+  async a_palette_paints_the_page_and_goes_again() {
+    const palette = { background: "#1a1b26", foreground: "#a9b1d6", accent: "#7aa2f7", red: "#f7768e" };
+    draw(settingsState({}, { theme: "palette", palette }));
+    eq(document.documentElement.dataset.theme, "palette", "data-theme");
+    eq(rootVar("--bg"), "#1a1b26", "--bg");
+    eq(rootVar("--sky"), "#7aa2f7", "--sky");
+    draw(settingsState({}, { theme: "ink" }));
+    eq(rootVar("--bg"), "#151412", "the palette's inline values are gone");
+    draw(settingsState({}, { theme: "slate" }));
+  },
+
+  // #34: animate off takes away transitions and the approval pulse.
+  async animate_off_stops_transitions_and_the_pulse() {
+    const s = chatState({ approval: approval(41), ui: { theme: "slate", palette: null, animate: true } });
+    draw(s);
+    const card = $("content").querySelector(".approval");
+    ok(card, "the card");
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    eq(getComputedStyle(card, "::after").animationName, reduced ? "none" : "approval-pulse", "pulse on");
+    const btn = document.querySelector(".nav-item");
+    if (!reduced) ok(parseFloat(getComputedStyle(btn).transitionDuration) > 0, "transitions on");
+    draw(chatState({ approval: approval(41), ui: { theme: "slate", palette: null, animate: false } }));
+    eq(document.documentElement.dataset.animate, "off", "data-animate");
+    eq(getComputedStyle($("content").querySelector(".approval"), "::after").animationName, "none", "pulse off");
+    eq(parseFloat(getComputedStyle(btn).transitionDuration), 0, "transitions off");
+    ok(!motionOK(), "smooth scrolling off too");
+    draw(chatState({ ui: { theme: "slate", palette: null, animate: true } }));
+  },
+
+  // #34: the Appearance section: the shared list, animate, and the
+  // terminal's mouse setting.
+  async appearance_picks_a_theme_and_flips_the_toggles() {
+    __calls.length = 0;
+    draw(settingsState({ fallback: 'theme "neon" isn\'t one Reeve knows, so it shows as auto' }));
+    const c = $("content");
+    ok(c.querySelector("#sec-appearance"), "the section");
+    const choices = [...c.querySelectorAll(".theme-choice")];
+    eq(choices.map((b) => b.dataset.themeId), ["auto", "slate", "ink", "brass", "light", "high-contrast", "omarchy"], "the shared list");
+    eq(choices.filter((b) => b.getAttribute("aria-checked") === "true").map((b) => b.dataset.themeId), ["slate"], "the one in use");
+    // Each swatch shows its own theme.
+    eq(getComputedStyle(choices[4].querySelector(".theme-swatch")).backgroundColor, "rgb(248, 250, 252)", "light's swatch");
+    ok(c.textContent.includes('"neon"'), "the fallback is said");
+    choices[2].click();
+    eq(__calls.filter((x) => x.cmd === "act").map((x) => x.args.action), [{ do: "theme", name: "ink" }], "theme sent");
+    choices[1].click();
+    eq(__calls.filter((x) => x.cmd === "act").length, 1, "the one in use sends nothing");
+    const [anim, mouse] = [...c.querySelectorAll('#sec-appearance ~ .stack input[role="switch"]')];
+    anim.click();
+    mouse.click();
+    eq(__calls.filter((x) => x.cmd === "act").slice(1).map((x) => x.args.action), [{ do: "animate", on: false }, { do: "mouse", on: false }], "toggles sent");
+    ok(c.textContent.includes("applies to the terminal app"), "mouse says whose it is");
+  },
+});
+
+function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`; }
+
 window.addEventListener("load", async () => {
   await sleep(100);
   for (const [name, t] of Object.entries(tests)) {

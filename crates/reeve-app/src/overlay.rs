@@ -59,6 +59,10 @@ pub const COMMANDS: &[Command] = &[
         about: "what the model sees; OpenRouter routing",
     },
     Command {
+        name: "/appearance",
+        about: "theme (previewed as you pick), mouse, animation",
+    },
+    Command {
         name: "/memory",
         about: "what Reeve knows: facts, runbooks, preferences",
     },
@@ -262,6 +266,12 @@ pub enum Action {
     OpenReport,
     /// Write the statement shown to a CSV file.
     ExportSpend,
+    /// Save `[ui] theme` (checked by [`crate::ui::validate_theme`]).
+    SetTheme(String),
+    /// Save `[ui] mouse`.
+    SetMouse(bool),
+    /// Save `[ui] animate`.
+    SetAnimate(bool),
     /// Save a new connection.
     AddConnection {
         /// Name (also the key's file name).
@@ -306,6 +316,8 @@ pub enum Overlay {
     OrderForm(Box<crate::orderform::OrderForm>),
     /// `/privacy`.
     Privacy(PrivacyPanel),
+    /// `/appearance`.
+    Appearance(crate::appearance::AppearancePanel),
     /// `/help`.
     Help(HelpPanel),
 }
@@ -346,6 +358,7 @@ impl Overlay {
             Self::Needs(n) => n.on_key(k),
             Self::OrderForm(f) => f.on_key(k),
             Self::Privacy(p) => p.on_key(k),
+            Self::Appearance(a) => a.on_key(k),
             Self::Help(h) => h.on_key(k),
         }
     }
@@ -376,7 +389,8 @@ impl Overlay {
             | Self::Spend(_)
             | Self::Everything(_)
             | Self::Needs(_)
-            | Self::Privacy(_) => !self.typing(),
+            | Self::Privacy(_)
+            | Self::Appearance(_) => !self.typing(),
             Self::Key(_)
             | Self::Add(_)
             | Self::Password(_)
@@ -480,6 +494,7 @@ impl Overlay {
             }
             Self::Models(m) if i < m.filtered().len() => m.sel = i,
             Self::Everything(e) if i < e.matches().len() => e.sel = i,
+            Self::Appearance(a) if i < a.rows() => a.sel = i,
             _ => return false,
         }
         true

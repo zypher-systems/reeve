@@ -34,6 +34,26 @@ pub struct Settings {
     /// "Hide this icon".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tray: Option<bool>,
+    /// `[ui]`, as set in Appearance (`/appearance`, Settings → Appearance).
+    /// Each value left out keeps config.toml's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<UiSettings>,
+}
+
+/// `[ui]` choices made in a front end. Every field is optional: one set
+/// here wins over config.toml, one left out keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    /// A name from `reeve_app::ui::THEMES`, or `custom:<name>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Terminal mouse capture (the TUI's; the window always has a pointer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<bool>,
+    /// Pulses, shimmer and transitions, in both front ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub animate: Option<bool>,
 }
 
 impl Settings {
@@ -107,6 +127,17 @@ impl Settings {
         }
         if let Some(on) = self.tray {
             cfg.tray.enabled = on;
+        }
+        if let Some(ui) = &self.ui {
+            if let Some(t) = &ui.theme {
+                cfg.ui.theme.clone_from(t);
+            }
+            if let Some(on) = ui.mouse {
+                cfg.ui.mouse = on;
+            }
+            if let Some(on) = ui.animate {
+                cfg.ui.animate = on;
+            }
         }
         // A model picked in the TUI for the active connection beats a
         // global `model =` from config.toml, or the pick would do nothing.
@@ -196,6 +227,67 @@ mod tests {
         let s = Settings::load(&path).unwrap();
         assert_eq!(s.default_connection.as_deref(), Some("groq"));
         assert_eq!(s.models.get("groq").map(String::as_str), Some("llama-4"));
+    }
+
+    #[test]
+    fn appearance_layers_over_config_and_never_writes_it() {
+        let home = tempfile::tempdir().unwrap();
+        let config = "[ui]\ntheme = \"ink\"\nmouse = false\nanimate = true\n";
+        fs::write(home.path().join("config.toml"), config).unwrap();
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert_eq!(
+            (cfg.ui.theme.as_str(), cfg.ui.mouse, cfg.ui.animate),
+            ("ink", false, true)
+        );
+
+        // Only the theme set: mouse and animate keep config.toml's.
+        Settings::modify(home.path(), |s| {
+            s.ui.get_or_insert_with(Default::default).theme = Some("light".into());
+        })
+        .unwrap();
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert_eq!(
+            (cfg.ui.theme.as_str(), cfg.ui.mouse, cfg.ui.animate),
+            ("light", false, true)
+        );
+        Settings::modify(home.path(), |s| {
+            let ui = s.ui.get_or_insert_with(Default::default);
+            ui.animate = Some(false);
+            ui.mouse = Some(true);
+        })
+        .unwrap();
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert_eq!(
+            (cfg.ui.theme.as_str(), cfg.ui.mouse, cfg.ui.animate),
+            ("light", true, false)
+        );
+
+        // Round trip: what was saved reads back the same, and only what
+        // was set is written.
+        let s = Settings::load(home.path()).unwrap();
+        let ui = s.ui.clone().unwrap();
+        assert_eq!(
+            ui,
+            UiSettings {
+                theme: Some("light".into()),
+                mouse: Some(true),
+                animate: Some(false),
+            }
+        );
+        s.save(home.path()).unwrap();
+        assert_eq!(Settings::load(home.path()).unwrap(), s);
+        let text = fs::read_to_string(Settings::path(home.path())).unwrap();
+        assert!(
+            text.contains("[ui]") && text.contains("theme = \"light\""),
+            "{text}"
+        );
+        assert!(!text.contains("colors"), "only what was set: {text}");
+
+        assert_eq!(
+            fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            config,
+            "config.toml is never rewritten"
+        );
     }
 
     #[test]

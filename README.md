@@ -150,11 +150,18 @@ The composer is always at the bottom. On an open tile it knows what's selected: 
 | `ctrl+l` | redraw the screen (if the terminal cleared it: Konsole's ctrl+shift+k does) |
 
 The default theme is `auto`: on Omarchy, Reeve takes Omarchy's current theme and follows
-`omarchy-theme-set` while it runs; elsewhere it's **slate** (cool near-black, filled tiles).
-`[ui] theme = "ink"` is the warm charcoal of 0.2.0, and `"brass"` the original navy and brass. A theme
-of your own goes in `~/.reeve/themes/<name>.toml` with the keys of Omarchy's `colors.toml`
-(`background`, `foreground`, `accent`, `red`, `green`, …), so any Omarchy theme's file works as it is:
-`theme = "<name>"`. With 16 colors or none, tiles get borders instead of fills.
+`omarchy-theme-set` while it runs; elsewhere it's **slate** (cool near-black, filled tiles) in the
+terminal, and slate or **light** in the window, as the desktop prefers. `/appearance` (in the window,
+Settings → Appearance) picks from the same list in both, previewing as you move: `slate`, `ink` (the
+warm charcoal of 0.2.0), `brass` (the original navy and brass), `light`, `high-contrast` (the
+terminal's own 16 colors with emphasis by weight, so it reads without color too; in the window, text
+that passes WCAG AAA), `omarchy`, and your own. A theme of your own goes in
+`~/.reeve/themes/<name>.toml` with the keys of Omarchy's `colors.toml` (`background`, `foreground`,
+`accent`, `red`, `green`, …), so any Omarchy theme's file works as it is: `theme = "custom:<name>"`.
+A name neither front end knows shows as `auto`, and says so. Appearance also turns animation off (in
+the window, as the desktop's reduced-motion setting does) and the terminal's mouse capture off. The
+choices go in `~/.reeve/settings.toml`; `config.toml` is never rewritten. With 16 colors or none,
+tiles get borders instead of fills.
 
 ## The window
 

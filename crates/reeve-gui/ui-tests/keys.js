@@ -364,6 +364,14 @@ const KEYS = [
         ]
       },
       {
+        "about": "theme (previewed as you pick), mouse, animation",
+        "keys": [
+          [
+            "/appearance"
+          ]
+        ]
+      },
+      {
         "about": "what Reeve knows: facts, runbooks, preferences",
         "keys": [
           [

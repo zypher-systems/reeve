@@ -931,13 +931,41 @@ function privacySection(p) {
       noteLine(p.note)));
 }
 
+// The theme picker over the shared list (the TUI's /appearance), animate,
+// and the terminal's mouse setting, shown here so it can be seen and set.
+function themeSwatch(look) {
+  const sw = el("span", { class: "theme-swatch", "aria-hidden": "true" },
+    el("span", { class: "sw-fg" }, "Aa"), el("span", { class: "sw-dot sw-accent" }), el("span", { class: "sw-dot sw-good" }), el("span", { class: "sw-dot sw-warn" }), el("span", { class: "sw-dot sw-bad" }));
+  paintTheme(sw, look);
+  return sw;
+}
+function appearanceSection(p) {
+  const picker = el("div", { class: "theme-grid", role: "radiogroup", "aria-label": "Theme" },
+    p.choices.map((c) => el("button", {
+      type: "button", role: "radio", class: "theme-choice", "data-theme-id": c.id,
+      "aria-checked": c.id === p.theme ? "true" : "false",
+      title: c.about,
+      onclick: () => { if (c.id !== p.theme) act({ do: "theme", name: c.id }); },
+    }, themeSwatch(c.look), el("span", { class: "theme-text" }, el("strong", {}, c.label), el("span", { class: "muted small" }, c.about)))));
+  return el("div", { class: "stack" },
+    el("div", { class: "card" },
+      el("div", { class: "card-head" }, el("strong", {}, "Theme"), el("span", { class: "fill" }), el("span", { class: "muted small" }, "the terminal app offers the same list")),
+      p.fallback ? el("div", { class: "area-note err" }, p.fallback) : null,
+      picker,
+      el("div", { class: "muted small" }, "Saved in ~/.reeve/settings.toml. Your own themes: ~/.reeve/themes/<name>.toml, with the keys of an Omarchy colors.toml.")),
+    el("div", { class: "card" },
+      el("div", { class: "check" }, toggle(p.animate, (on) => act({ do: "animate", on }), "Animation"), el("span", {}, el("strong", {}, "Animation"), el("br"), el("span", { class: "muted small" }, "Transitions and the approval card's pulse. Your desktop's reduced-motion setting turns them off too."))),
+      el("div", { class: "check" }, toggle(p.mouse, (on) => act({ do: "mouse", on }), "Mouse in the terminal app"), el("span", {}, el("strong", {}, "Mouse"), el("span", { class: "pill pill-term" }, "applies to the terminal app"), el("br"), el("span", { class: "muted small" }, "Off lets the terminal select text as usual. This window always takes the pointer.")))));
+}
+
 // Bring a section into view when it was asked for (search, /observer).
 let settingsFocus = "connections";
 // Connections is the top of the page: there, the section buttons show too.
 function showSection(id) {
-  if (id === "connections") { $("content").scrollTo({ top: 0, behavior: "smooth" }); return; }
+  const behavior = motionOK() ? "smooth" : "auto";
+  if (id === "connections") { $("content").scrollTo({ top: 0, behavior }); return; }
   const h = document.getElementById("sec-" + id);
-  if (h) h.scrollIntoView({ block: "start", behavior: "smooth" });
+  if (h) h.scrollIntoView({ block: "start", behavior });
 }
 function focusSection(focus) {
   if (focus === settingsFocus) return;
@@ -972,7 +1000,7 @@ function drawSettings(s, a) {
   return el("div", { class: "area" },
     head("Settings", "Model connections, reeved and the drafter, privacy, approvals and what Reeve may spend.",
       el("div", { class: "seg", role: "navigation", "aria-label": "Settings sections" },
-        [["connections", "Connections"], ["observer", "Observer"], ["privacy", "Privacy"], ["approvals", "Approvals"]].map(([id, text]) =>
+        [["connections", "Connections"], ["observer", "Observer"], ["privacy", "Privacy"], ["approvals", "Approvals"], ["appearance", "Appearance"]].map(([id, text]) =>
           el("button", { type: "button", class: "seg-btn", onclick: jump(id) }, text)))),
     el("h3", { class: "section", id: "sec-connections" }, "Connections"),
     a.models ? modelPicker(a.models) : null,
@@ -988,7 +1016,9 @@ function drawSettings(s, a) {
       el("p", { class: "muted" }, "For this session only. T0–T2 steps run without asking; the safeguard floor (T3) still asks, every step still gets a receipt, and snapshots are still taken."),
       el("div", { class: "muted small" }, a.auto_undo ? "Changes Reeve can undo run without asking ([approvals] undoable = true in config.toml)." : "Changes Reeve can undo still ask ([approvals] undoable in config.toml).")),
     el("h3", { class: "section" }, "Spending caps"),
-    el("div", { class: "card" }, el("div", { class: "muted" }, `Today ${usd(s.spend.today_usd)}${s.spend.daily_cap ? " of " + usd(s.spend.daily_cap) : " (no daily cap)"} · this month ${usd(s.spend.month_usd)}${s.spend.monthly_cap ? " of " + usd(s.spend.monthly_cap) : " (no monthly cap)"}. Caps are set in ~/.reeve/config.toml under [spend].`)));
+    el("div", { class: "card" }, el("div", { class: "muted" }, `Today ${usd(s.spend.today_usd)}${s.spend.daily_cap ? " of " + usd(s.spend.daily_cap) : " (no daily cap)"} · this month ${usd(s.spend.month_usd)}${s.spend.monthly_cap ? " of " + usd(s.spend.monthly_cap) : " (no monthly cap)"}. Caps are set in ~/.reeve/config.toml under [spend].`)),
+    a.appearance ? el("h3", { class: "section", id: "sec-appearance" }, "Appearance") : null,
+    a.appearance ? appearanceSection(a.appearance) : null);
 }
 
 // ── what a message is about ───────────────────────────────────────────────

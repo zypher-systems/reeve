@@ -417,6 +417,21 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        id: "appearance",
+        title: "Appearance (/appearance)",
+        at: &[],
+        keys: &[
+            k("up down j k", "", "pick a theme: the screen previews it"),
+            k(
+                "enter space",
+                "",
+                "use the theme picked; on a toggle, flip it",
+            ),
+            k("m a", "", "mouse on/off, animation on/off"),
+            k("esc", "", "close (the theme in use comes back)"),
+        ],
+    },
+    Section {
         id: "order-form",
         title: "A standing order's form",
         at: &[],

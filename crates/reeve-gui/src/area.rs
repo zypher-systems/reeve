@@ -535,9 +535,57 @@ pub struct Settings {
     pub drafter_models: Option<Models>,
     /// Masking and OpenRouter routing: the TUI's `/privacy`.
     pub privacy: Option<Privacy>,
-    /// The section asked for last (`connections`, `observer`, `privacy`),
-    /// for the page to bring into view.
+    /// The section asked for last (`connections`, `observer`, `privacy`,
+    /// `appearance`), for the page to bring into view.
     pub focus: &'static str,
+    /// The theme picker, animate, and the terminal's mouse setting.
+    pub appearance: Appearance,
+}
+
+/// Appearance: the shared theme list, and the `[ui]` toggles.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Appearance {
+    /// The picker's row in use (`custom:` spelled out).
+    pub theme: String,
+    /// The shared list's rows, in its order, then custom themes.
+    pub choices: Vec<ThemeChoice>,
+    pub animate: bool,
+    /// `[ui] mouse`: shown, but it's the terminal app's.
+    pub mouse: bool,
+    /// Why the theme shows as something else (an unknown name).
+    pub fallback: Option<String>,
+}
+
+/// One row of the theme picker, with what its swatch shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ThemeChoice {
+    pub id: String,
+    pub label: String,
+    pub about: String,
+    /// What it shows as here: as [`crate::state::Ui`]'s `theme`.
+    pub look: crate::state::Ui,
+}
+
+fn appearance(a: &reeve_app::ui::Appearance) -> Appearance {
+    Appearance {
+        theme: a
+            .choices
+            .get(a.chosen())
+            .map_or_else(|| "auto".into(), |c| c.id.clone()),
+        choices: a
+            .choices
+            .iter()
+            .map(|c| ThemeChoice {
+                id: c.id.clone(),
+                label: c.label.clone(),
+                about: c.about.clone(),
+                look: crate::state::look(&c.look, a.animate),
+            })
+            .collect(),
+        animate: a.animate,
+        mouse: a.mouse,
+        fallback: a.note.clone(),
+    }
 }
 
 /// reeved's service and heartbeat, and the drafter's settings.
@@ -1018,6 +1066,7 @@ pub fn is_settings(o: &Overlay) -> bool {
             | Overlay::Add(_)
             | Overlay::Observer(_)
             | Overlay::Privacy(_)
+            | Overlay::Appearance(_)
     )
 }
 
@@ -1029,6 +1078,7 @@ pub fn section(o: &Overlay) -> Option<&'static str> {
             for_drafter: true, ..
         }) => "observer",
         Overlay::Privacy(_) => "privacy",
+        Overlay::Appearance(_) => "appearance",
         o if is_settings(o) => "connections",
         _ => return None,
     })
@@ -1161,6 +1211,7 @@ fn settings(v: &View) -> Settings {
             .rev()
             .find_map(section)
             .unwrap_or("connections"),
+        appearance: appearance(&v.appearance),
     }
 }
 

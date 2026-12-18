@@ -75,6 +75,9 @@ pub struct App {
     /// Which front end runs (`tui`, `gui`): notes name its keys, or its
     /// buttons.
     pub front: String,
+    /// The person's home, where Omarchy keeps its current theme (`None`
+    /// in tests, so they never read this machine's).
+    pub user_home: Option<PathBuf>,
 }
 
 /// What the wheel turned over (see [`App::wheel`]).
@@ -110,6 +113,12 @@ impl App {
 
         let mut view = View::new(host.clone());
         view.animate = cfg.ui.animate;
+        let user_home = reeve_core::update::user_home();
+        view.appearance = crate::ui::Appearance::read(&cfg.ui, &home, user_home.as_deref());
+        // A theme neither front end knows shows as auto: say why, once.
+        if let Some(note) = view.appearance.note.clone() {
+            view.push(Speaker::System, note);
+        }
         view.yolo = cfg.approvals.yolo;
         view.auto_undo = cfg.approvals.undoable;
         view.caps = Caps {
@@ -164,6 +173,7 @@ impl App {
             order_drafts: HashMap::new(),
             front_lock,
             front: front.to_string(),
+            user_home,
         };
         view.memory = app.memory.counts();
         app.poll_observer(&mut view);
@@ -799,6 +809,7 @@ impl App {
             "/ledger" => self.go(view, Screen::Chat),
             "/observer" => self.open_observer(view),
             "/privacy" => self.open_privacy(view),
+            "/appearance" => self.open_appearance(view),
             "/report" => {
                 view.push_transient("Drawing the state of the machine (last 7 days)…");
                 let _ = self.work.send(Work::Report);
@@ -1321,6 +1332,9 @@ impl App {
                 let r = reeve_observer::service::uninstall();
                 self.observer_note(view, r);
             }
+            Action::SetTheme(name) => self.set_theme(view, &name),
+            Action::SetMouse(on) => self.set_mouse(view, on),
+            Action::SetAnimate(on) => self.set_animate(view, on),
             Action::SavePrivacy(p) => {
                 self.edit_settings(view, |s| s.privacy = Some(p));
                 // The agent picks it up for its next request; the masked
@@ -2263,6 +2277,91 @@ impl App {
         }
     }
 
+    /// `/appearance`: the theme picker, mouse and animate.
+    pub fn open_appearance(&mut self, view: &mut View) {
+        self.refresh_appearance(view);
+        view.overlays.push(Overlay::Appearance(
+            crate::appearance::AppearancePanel::new(&view.appearance),
+        ));
+    }
+
+    /// Read the `[ui]` settings and the theme files again: Omarchy's
+    /// current theme (`omarchy-theme-set`), a custom theme edited or added.
+    /// Cheap (a few small files), so the front ends call it every second.
+    pub fn refresh_appearance(&mut self, view: &mut View) {
+        let a = crate::ui::Appearance::read(&self.cfg.ui, &self.home, self.user_home.as_deref());
+        if a != view.appearance {
+            view.animate = a.animate;
+            view.appearance = a;
+            for o in &mut view.overlays {
+                if let Overlay::Appearance(p) = o {
+                    p.refresh(&view.appearance);
+                }
+            }
+        }
+    }
+
+    /// Save a `[ui]` change to settings.toml and show it, with `said` on
+    /// the Appearance panel.
+    fn save_ui(
+        &mut self,
+        view: &mut View,
+        f: impl FnOnce(&mut reeve_core::settings::UiSettings),
+        said: String,
+    ) {
+        let saved = Settings::modify(&self.home, |s| f(s.ui.get_or_insert_with(Default::default)));
+        let note = match saved {
+            Ok(_) => {
+                self.reload(view);
+                self.refresh_appearance(view);
+                Ok(said)
+            }
+            Err(e) => Err(format!("couldn't save settings: {e}")),
+        };
+        self.appearance_note(view, note);
+    }
+
+    fn appearance_note(&mut self, view: &mut View, note: Result<String, String>) {
+        if let Some(Overlay::Appearance(p)) = view
+            .overlays
+            .iter_mut()
+            .rev()
+            .find(|o| matches!(o, Overlay::Appearance(_)))
+        {
+            p.note = Some(note);
+        } else if let Err(e) = note {
+            view.push(Speaker::Error, e);
+        }
+    }
+
+    /// `[ui] theme`, after [`crate::ui::validate_theme`] (the window's
+    /// picker comes here too).
+    pub fn set_theme(&mut self, view: &mut View, name: &str) {
+        match crate::ui::validate_theme(name, &self.home) {
+            Ok(id) => {
+                let said = format!("theme: {id}");
+                self.save_ui(view, |u| u.theme = Some(id), said);
+            }
+            Err(e) => self.appearance_note(view, Err(e)),
+        }
+    }
+
+    /// `[ui] mouse`: terminal mouse capture, from the next frame.
+    pub fn set_mouse(&mut self, view: &mut View, on: bool) {
+        let said = if on {
+            "mouse on: clicks and the wheel work; hold shift to select text"
+        } else {
+            "mouse off: the terminal selects text as usual"
+        };
+        self.save_ui(view, |u| u.mouse = Some(on), said.into());
+    }
+
+    /// `[ui] animate`.
+    pub fn set_animate(&mut self, view: &mut View, on: bool) {
+        let said = if on { "animation on" } else { "animation off" };
+        self.save_ui(view, |u| u.animate = Some(on), said.into());
+    }
+
     pub fn open_privacy(&self, view: &mut View) {
         let conn = self.cfg.connections.get(&self.cfg.default_connection);
         view.overlays
@@ -2802,8 +2901,89 @@ mod tests {
             order_drafts: HashMap::new(),
             front_lock: crate::frontlock::take(home, "test").unwrap(),
             front: "tui".into(),
+            user_home: None,
         };
         (app, rx)
+    }
+
+    #[test]
+    fn appearance_saves_each_setting_once_checked_and_leaves_config_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = "[ui]\ntheme = \"brass\"\n";
+        std::fs::write(dir.path().join("config.toml"), config).unwrap();
+        let (mut app, _rx) = app(dir.path());
+        app.cfg = config::load_at(dir.path()).unwrap();
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.perform(&mut view, Action::Command("/appearance"));
+        let panel = |v: &View| match v.overlays.last() {
+            Some(Overlay::Appearance(p)) => p.clone(),
+            _ => panic!("appearance closed"),
+        };
+        assert_eq!(view.appearance.theme, "brass");
+        assert_eq!(panel(&view).choices[panel(&view).sel].id, "brass");
+
+        // A name the list doesn't have is refused, and nothing is saved.
+        app.perform(&mut view, Action::SetTheme("purple".into()));
+        assert!(matches!(&panel(&view).note, Some(Err(e)) if e.contains("purple")));
+        assert!(!Settings::path(dir.path()).exists());
+
+        app.perform(&mut view, Action::SetTheme("high-contrast".into()));
+        assert_eq!(app.cfg.ui.theme, "high-contrast");
+        assert_eq!(
+            view.appearance.look,
+            crate::ui::Look::Builtin("high-contrast")
+        );
+        assert_eq!(panel(&view).note, Some(Ok("theme: high-contrast".into())));
+        assert_eq!(panel(&view).choices[panel(&view).saved].id, "high-contrast");
+
+        app.perform(&mut view, Action::SetAnimate(false));
+        assert!(!view.animate && !view.appearance.animate && !app.cfg.ui.animate);
+        app.perform(&mut view, Action::SetMouse(false));
+        assert!(!app.cfg.ui.mouse && !panel(&view).mouse);
+
+        // A custom theme, by the file it names.
+        std::fs::create_dir_all(dir.path().join("themes")).unwrap();
+        std::fs::write(
+            dir.path().join("themes/dusk.toml"),
+            "background = \"#101010\"\nforeground = \"#eeeeee\"\n",
+        )
+        .unwrap();
+        app.perform(&mut view, Action::SetTheme("dusk".into()));
+        assert_eq!(app.cfg.ui.theme, "custom:dusk");
+        assert!(matches!(view.appearance.look, crate::ui::Look::Palette(_)));
+        assert!(panel(&view).choices.iter().any(|c| c.id == "custom:dusk"));
+
+        let saved = Settings::load(dir.path()).unwrap().ui.unwrap();
+        assert_eq!(
+            (saved.theme.as_deref(), saved.mouse, saved.animate),
+            (Some("custom:dusk"), Some(false), Some(false))
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            config,
+            "config.toml is never rewritten"
+        );
+    }
+
+    #[test]
+    fn a_theme_nobody_knows_shows_as_auto_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app(dir.path());
+        app.cfg.ui.theme = "solarized-ish".into();
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.refresh_appearance(&mut view);
+        assert_eq!(view.appearance.look, crate::ui::Look::Auto);
+        let note = view.appearance.note.clone().unwrap();
+        assert!(
+            note.contains("solarized-ish") && note.contains("auto"),
+            "{note}"
+        );
+        app.open_appearance(&mut view);
+        let Some(Overlay::Appearance(p)) = view.overlays.last() else {
+            panic!("not open")
+        };
+        assert_eq!(p.fallback.as_deref(), Some(note.as_str()));
+        assert_eq!(p.choices[p.saved].id, "auto");
     }
 
     #[test]
