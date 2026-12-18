@@ -2162,17 +2162,18 @@ impl App {
         {
             p.load(book.recent(500));
             // Stay on the receipt acted on: a second `u` must not undo the
-            // undo. If the filter now hides it ("undoable"), go to the first
-            // one shown that isn't the undo; with none, stay where no key acts.
-            let at = p.items.iter().position(|r| r.seq == seq).unwrap_or(0);
+            // undo. If the filter now hides it ("undoable"), or the undo's
+            // own receipt pushed it out of the newest 500, go to the first
+            // one shown that isn't the undo; with none, stay where no key
+            // acts (past the end, so nothing is selected).
+            let at = p.items.iter().position(|r| r.seq == seq);
             let shown = p.shown();
-            p.sel = if shown.contains(&at) {
-                at
-            } else {
-                shown
+            p.sel = match at {
+                Some(at) if shown.contains(&at) => at,
+                _ => shown
                     .into_iter()
                     .find(|&i| p.items[i].undoes != Some(seq))
-                    .unwrap_or(at)
+                    .unwrap_or(at.unwrap_or(p.items.len())),
             };
             p.note = Some(note);
         } else if let Err(e) = note {
@@ -2805,6 +2806,73 @@ mod tests {
             Some(one.seq),
             "the next one shown, not the undo #{}",
             undo.seq
+        );
+    }
+
+    #[test]
+    fn an_undo_that_pushes_its_receipt_out_of_the_list_never_lands_on_the_undo() {
+        use reeve_core::receipts::{Receipt, ReceiptBook, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let book = ReceiptBook::new(dir.path());
+        let add = |undoes: Option<u64>| {
+            let mut r = Receipt::draft("s", "pkg_install", serde_json::json!({}), Tier::T2);
+            r.outcome.status = Status::Ok;
+            r.undoes = undoes;
+            r.undo = Some(reeve_core::undo::Undo::Pacman { changes: vec![] });
+            book.append(r).unwrap()
+        };
+        let oldest = add(None);
+        for _ in 1..500 {
+            add(None);
+        }
+        let open = |kind: &str| {
+            let mut p = crate::overlay::ReceiptsPanel::new(book.recent(500));
+            p.list.kind = crate::overlay::RECEIPT_FILTERS
+                .iter()
+                .position(|k| *k == kind)
+                .unwrap();
+            p.sel = p.items.iter().position(|r| r.seq == oldest.seq).unwrap();
+            assert_eq!(p.sel, 499, "the oldest is the 500th shown");
+            p
+        };
+        // Undoing the 500th: its undo receipt pushes it out of the newest 500.
+        view.overlays.push(Overlay::Receipts(open("all")));
+        let undo = add(Some(oldest.seq));
+        app.undone(&mut view, oldest.seq, Ok(Box::new(undo.clone())));
+        let Some(Overlay::Receipts(p)) = view.overlays.last() else {
+            panic!("receipts")
+        };
+        assert!(p.items.iter().all(|r| r.seq != oldest.seq), "pushed out");
+        let at = p.selected().map(|r| r.seq);
+        assert!(at.is_some(), "on a receipt still shown");
+        assert_ne!(
+            at,
+            Some(undo.seq),
+            "never the undo: a second u would undo it"
+        );
+        assert_eq!(p.selected().unwrap().undoes, None);
+        // Again, with only the new undo matching the words: nothing is
+        // selected, so `u` does nothing.
+        let mut p = crate::overlay::ReceiptsPanel::new(book.recent(500));
+        let last = p.items.last().unwrap().seq;
+        p.sel = p.items.len() - 1;
+        p.list.query = format!("{}", undo.seq + 1);
+        view.overlays.clear();
+        view.overlays.push(Overlay::Receipts(p));
+        let undo2 = add(Some(last));
+        assert_eq!(undo2.seq, undo.seq + 1);
+        app.undone(&mut view, last, Ok(Box::new(undo2.clone())));
+        let Some(Overlay::Receipts(p)) = view.overlays.last_mut() else {
+            panic!("receipts")
+        };
+        let shown: Vec<u64> = p.shown().iter().map(|&i| p.items[i].seq).collect();
+        assert_eq!(shown, vec![undo2.seq], "only the undo matches");
+        assert_eq!(p.selected().map(|r| r.seq), None, "nothing to act on");
+        assert_eq!(
+            p.on_key(KeyEvent::from(KeyCode::Char('u'))),
+            crate::overlay::Action::None
         );
     }
 
