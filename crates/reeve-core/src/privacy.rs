@@ -603,7 +603,10 @@ impl Masker {
                 // punctuation, where the space isn't.
                 let bare = real.trim_start_matches([' ', '\t']);
                 if matches!(rule, Rule::Pgpass) && bare.len() < real.len() && !bare.is_empty() {
-                    self.placeholder(Kind::Secret, bare);
+                    let bare = bare.to_string();
+                    self.placeholder(Kind::Secret, &bare);
+                    // Its unescaped spellings too (`a\:b` read back as `a:b`).
+                    self.secret_forms(&bare, quote);
                 }
                 // Every credential a rule accepts is looked for later,
                 // a `.pgpass` passphrase with spaces included. Only a URL

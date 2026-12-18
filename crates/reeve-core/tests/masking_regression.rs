@@ -1534,3 +1534,28 @@ fn a_short_pgpass_password_after_leading_whitespace_stays_known() {
         }
     }
 }
+
+/// A short `.pgpass` password with an escaped `:` or `\` after a leading
+/// space stays known in its unescaped spelling too.
+#[test]
+fn a_short_escaped_pgpass_password_after_leading_whitespace_stays_known() {
+    for (line, plain) in [
+        (r"db.example.org:5432:app:me: a\:b", "a:b"),
+        (r"db.example.org:5432:app:me:	x\\y", r"x\y"),
+    ] {
+        let mut m = masker();
+        let first = m.mask(line);
+        for later in [
+            plain.to_string(),
+            format!("({plain})"),
+            format!("{plain}\n"),
+        ] {
+            let out = m.mask(&later);
+            if out.contains(plain) {
+                panic!(
+                    "MASKING-REGRESSION: an escaped .pgpass password reaches the provider unescaped in: …{first}… then …{out}…"
+                );
+            }
+        }
+    }
+}
