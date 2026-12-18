@@ -640,16 +640,26 @@ impl Agent {
                 emit(AgentEvent::Privacy(Box::new(p)));
             }
             // Placeholders back to real values, locally. A call the masker
-            // refuses (a secret outside file content) doesn't run.
+            // refuses (a secret outside file content) doesn't run. The
+            // transcript keeps each call with its secrets still placeholders:
+            // a secret restored into a file's content is in a spot no rule
+            // knows it by, and the transcript is sent again.
             let mut refused = std::collections::HashMap::new();
+            let mut kept_calls = Vec::new();
             let calls: Vec<AssistantToolCall> = calls
                 .finish()
                 .into_iter()
                 .map(|mut c| {
-                    let restored = match self.privacy.lock() {
-                        Ok(m) => m.restore_call(&c),
-                        Err(_) => Ok(c.arguments.clone()),
+                    let (restored, shown) = match self.privacy.lock() {
+                        Ok(m) => (m.restore_call(&c), m.restore_shown(&c)),
+                        Err(_) => (Ok(c.arguments.clone()), c.arguments.clone()),
                     };
+                    // What the model sees again next turn: never the real
+                    // value, or the next request would carry it unmasked.
+                    kept_calls.push(AssistantToolCall {
+                        arguments: shown,
+                        ..c.clone()
+                    });
                     match restored {
                         Ok(a) => c.arguments = a,
                         Err(e) => {
@@ -660,7 +670,7 @@ impl Agent {
                 })
                 .collect();
             let reply = Message {
-                tool_calls: (!calls.is_empty()).then(|| calls.clone()),
+                tool_calls: (!kept_calls.is_empty()).then_some(kept_calls),
                 ..Message::new("assistant", text)
             };
             self.session.append(&reply)?;
@@ -1626,6 +1636,40 @@ mod tests {
         a.turn("go".into(), &|e| events.lock().unwrap().push(e))
             .await;
         events.into_inner().unwrap()
+    }
+
+    /// A secret's placeholder written into a file runs with the real value,
+    /// but the transcript (sent again on every request) keeps the
+    /// placeholder.
+    #[tokio::test]
+    async fn the_transcript_keeps_a_written_secret_as_its_placeholder() {
+        let pw = "Kq7wZ2mXb9TrLp";
+        let (home, mut a) = agent(
+            vec![
+                call(
+                    "fs_write",
+                    serde_json::json!({"path": "~/pw.txt", "content": "<secret1>\n", "reason": "keep it"}),
+                ),
+                done("saved"),
+            ],
+            fixed(Decision::Approve, false),
+        );
+        a.turn(format!("my DB_PASSWORD={pw}"), &|_| {}).await;
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("pw.txt")).unwrap(),
+            format!("{pw}\n")
+        );
+        let kept = a
+            .transcript
+            .iter()
+            .flat_map(|m| m.tool_calls.iter().flatten())
+            .map(|c| c.arguments.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(kept.len(), 1);
+        assert!(
+            kept[0].contains("<secret1>") && !kept[0].contains(pw),
+            "{kept:?}"
+        );
     }
 
     #[tokio::test]

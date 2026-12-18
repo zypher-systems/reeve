@@ -4,7 +4,7 @@ members = ["crates/reeve-core", "crates/reeve-observer", "crates/reeve-app", "cr
 default-members = ["crates/reeve-cli"]
 
 [workspace.package]
-version = "0.18.1"
+version = "0.18.2"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -39,6 +39,7 @@ ed25519-dalek = "2"
 base64 = "0.22"
 sha2 = "0.10"
 regex = "1"
+aho-corasick = "1"
 walkdir = "2"
 similar = { version = "2", default-features = false, features = ["text"] }
 ratatui = "0.29"
