@@ -2152,11 +2152,7 @@ fn system(f: &mut Frame, area: Rect, v: &View, p: &SystemPanel, t: &Theme) {
             };
             let peak = |s: &reeve_observer::report::Stat| s.max;
             let temp_now = now.temp_c.map_or("—".to_string(), |c| format!("{c:.0}°C"));
-            let net_top = r
-                .points
-                .iter()
-                .filter_map(|(_, p)| p.map(|p| p.rx))
-                .fold(0.0, f64::max) as f32;
+            let net_top = reeve_app::vitals::net_peak(r) as f32;
             let grid = [
                 gauge(
                     "cpu",
@@ -2179,16 +2175,16 @@ fn system(f: &mut Frame, area: Rect, v: &View, p: &SystemPanel, t: &Theme) {
                 gauge(
                     "temperature",
                     temp_now,
-                    r.temp.map_or(String::new(), |s| {
-                        format!("avg {:.0} · peak {:.0}°C", s.avg, s.max)
-                    }),
+                    r.temp
+                        .as_ref()
+                        .map_or(String::new(), reeve_app::vitals::temp_caption),
                     series(&|p| p.temp.unwrap_or(0.0)),
                     100.0,
                 ),
                 gauge(
                     "network in",
                     now.net_rx_bps.map_or("—".into(), crate::draw::rate),
-                    format!("peak {}", crate::draw::rate(f64::from(net_top))),
+                    reeve_app::vitals::net_caption(r),
                     series(&|p| p.rx),
                     net_top.max(1.0),
                 ),
@@ -2252,36 +2248,17 @@ fn system(f: &mut Frame, area: Rect, v: &View, p: &SystemPanel, t: &Theme) {
                 t.ghost(),
             )));
             for d in &r.disks {
-                let grows = d.per_day * d.total as f64;
-                let full = match d.days_to_full {
-                    Some(x) if x < 60.0 => format!("{x:.0} days"),
-                    Some(x) if x < 730.0 => format!("{:.0} months", x / 30.0),
-                    Some(_) | None => "years".to_string(),
-                };
+                let fc = reeve_app::vitals::forecast(d);
                 s.push(Line::from(vec![
                     Span::styled(pad(&truncate(&d.mount, 9), 10), t.text()),
                     Span::styled(
                         format!("{:>4.0}%", d.now * 100.0),
                         Style::default().fg(board::level(d.now, t)),
                     ),
+                    Span::styled(format!("  {:>10}  ", fc.grows), t.muted()),
                     Span::styled(
-                        format!(
-                            "  {:>10}  ",
-                            if grows.abs() < 1e6 {
-                                "—".to_string()
-                            } else {
-                                format!(
-                                    "{}{}",
-                                    if grows < 0.0 { "−" } else { "+" },
-                                    crate::draw::gib(grows.abs() as u64)
-                                )
-                            }
-                        ),
-                        t.muted(),
-                    ),
-                    Span::styled(
-                        full.clone(),
-                        if full.ends_with("days") {
+                        fc.full_in,
+                        if fc.soon {
                             Style::default().fg(t.warn)
                         } else {
                             t.muted()

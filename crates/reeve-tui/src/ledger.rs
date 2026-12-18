@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use reeve_core::policy::Tier;
 use reeve_core::receipts::Status;
-use reeve_core::spend::{format_tokens, format_usd};
+use reeve_core::spend::format_usd;
 
 use crate::draw::{SPINNER, markdown, pad, plain_wrap, truncate};
 use crate::theme::Theme;
@@ -219,13 +219,11 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
             Speaker::Tool => {
                 let Some(tv) = &e.tool else { continue };
                 let last_of_group = entries.get(i + 1).is_none_or(|n| n.who != Speaker::Tool);
-                match tv.tool.as_str() {
-                    "change_begin" if tv.status != Some(Status::Error) => {
+                let opens = reeve_app::ledger::begin(tv);
+                let closes = reeve_app::ledger::end(tv);
+                match (opens, closes) {
+                    (Some((goal, checks)), _) => {
                         bracket = true;
-                        let goal = tv
-                            .summary
-                            .trim_start_matches("verified change: ")
-                            .to_string();
                         let mut content = vec![
                             Span::styled(
                                 "verified change",
@@ -242,10 +240,7 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
                             cost,
                             bal,
                         });
-                        let checks = tv
-                            .result
-                            .trim_start_matches("will check: ")
-                            .replace("; ", " · ");
+                        let checks = checks.join(" · ");
                         if !checks.is_empty() {
                             rows.push(Row::filler(
                                 spine(true),
@@ -256,23 +251,23 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
                             ));
                         }
                     }
-                    "change_commit" if tv.status.is_some() => {
-                        let ok = tv.status == Some(Status::Ok);
+                    (
+                        None,
+                        Some(reeve_app::ledger::Mark::End {
+                            ok,
+                            word,
+                            rest,
+                            seq,
+                            ..
+                        }),
+                    ) => {
                         let c = if ok { t.good } else { t.bad };
-                        let (word, rest) = if ok {
-                            (
-                                "verified · kept",
-                                tv.result.trim_start_matches("verified: ").to_string(),
-                            )
-                        } else {
-                            ("failed · rolled back", tv.result.clone())
-                        };
                         let mut content = vec![
                             Span::styled(word, Style::default().fg(c).add_modifier(Modifier::BOLD)),
                             Span::raw("  "),
                             Span::styled(rest, Style::default().fg(t.dim)),
                         ];
-                        if let Some(n) = tv.seq {
+                        if let Some(n) = seq {
                             content.push(Span::styled(
                                 format!("  #{n}"),
                                 Style::default().fg(t.faint),
@@ -443,11 +438,7 @@ fn money_cols(
     let Some(c) = e.cost else {
         return (None, None);
     };
-    let tokens = format!(
-        "  {} in · {} out",
-        format_tokens(c.usage.input_tokens),
-        format_tokens(c.usage.output_tokens)
-    );
+    let tokens = format!("  {}", reeve_app::ledger::tokens(&c.usage));
     head.push(Span::styled(tokens, Style::default().fg(t.faint)));
     let usd = format_usd(c.usd);
     if money {

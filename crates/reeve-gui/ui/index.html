@@ -41,6 +41,7 @@
         <div class="titlebar-right">
           <span class="pill pill-warn" id="yolo-pill" hidden title="Auto-approve is on: approvals are answered yes; receipts and snapshots are still taken, and the safeguard floor still asks">YOLO</span>
           <button class="chip chip-update" id="update-chip" type="button" hidden title="A newer Reeve: click for how to update"></button>
+          <span class="chip chip-plain" id="battery-chip" hidden></span>
           <button class="chip" id="spend-chip" type="button" title="Open spend"></button>
           <button type="button" class="winbtn help" id="help-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
           <div class="winbtns">
@@ -137,6 +138,7 @@
         <dt><kbd>Ctrl</kbd> <kbd>N</kbd></dt><dd>New session</dd>
         <dt><kbd>Ctrl</kbd> <kbd>,</kbd></dt><dd>Settings</dd>
         <dt><kbd>Enter</kbd></dt><dd>Send; <kbd>Shift</kbd> <kbd>Enter</kbd> for a new line</dd>
+        <dt><kbd>y</kbd> <kbd>a</kbd> <kbd>s</kbd> <kbd>n</kbd></dt><dd>On a selected approval card: approve, allow the rest, allow for the session, deny (<kbd>Esc</kbd> denies too). The safeguard floor takes only "yes" typed out</dd>
         <dt><kbd>Esc</kbd></dt><dd>Close a menu; in the message box, stop Reeve</dd>
         <dt><kbd>?</kbd></dt><dd>This sheet</dd>
       </dl>

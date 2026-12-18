@@ -12,8 +12,176 @@ function approval(id) {
   return { id, tool: "pkg_install", summary: "install htop", tier: "T2", tier_means: "changes the system", reasons: ["installs a package"], sudo: true, why: null, command: "dnf install htop", paths: [], preview: null, details: [], undoable: true, floor: false, allow_change: null, allow_turn: true, allow_session: "" };
 }
 const sys = (text, no_model) => ({ who: "system", text, at: "10:00", tool: null, usd: null, no_model: !!no_model });
+// The keys the controller sends for a T1/T2 card, and for the floor.
+const KEYS = [{ key: "y", decision: "approve", label: "approve" }, { key: "a", decision: "allow_turn", label: "yes to the rest of this request" }, { key: "n", decision: "deny", label: "deny" }, { key: "Escape", decision: "deny", label: "deny" }];
+const FLOOR_KEYS = [{ key: "Escape", decision: "deny", label: "deny" }];
+const press = (node, key, o) => node.dispatchEvent(new KeyboardEvent("keydown", Object.assign({ key, bubbles: true, cancelable: true }, o || {})));
+const answers = () => __calls.filter((c) => c.cmd === "answer").map((c) => c.args);
+let nextN = 0;
+const entry = (o) => Object.assign({ n: nextN++, who: "reeve", text: "x", at: "10:00", tool: null, usd: null, round: null, mark: null, no_model: false }, o);
+const toolOf = (o) => Object.assign({ call: "c1", tool: "fs_read", tier: "T0", summary: "read", status: "ok", result: "out", cut: false, diff: null, seq: null, undoable: false, approved_by: null }, o);
 
 const tests = {
+  async y_answers_a_focused_t1_card_and_a_t3_card_ignores_it() {
+    __calls.length = 0;
+    draw(chatState({ approval: Object.assign(approval(201), { tier: "T1", keys: KEYS }) }));
+    const card = document.querySelector(".chat-approval .approval");
+    card.focus();
+    eq(document.activeElement, card, "the card takes the focus");
+    press(card, "y");
+    eq(answers(), [{ id: 201, decision: "approve" }], "y approves");
+    // Typed in the card's reason field, y is text.
+    __calls.length = 0;
+    const why = card.querySelector("input.reason");
+    why.focus();
+    press(why, "y");
+    eq(answers(), [], "y in the reason field answers nothing");
+    // With Ctrl it's another shortcut.
+    press(card, "y", { ctrlKey: true });
+    eq(answers(), [], "Ctrl+y answers nothing");
+    press(card, "a");
+    press(card, "n");
+    press(card, "Escape");
+    eq(answers().map((a) => a.decision), ["allow_turn", "deny", "deny"], "a, n and Esc");
+    ok(card.querySelector(".approval-keys").textContent.includes("n or Esc deny"), "the keys are named on the card");
+    // The floor: single keys do nothing, and the typed field keeps its text.
+    __calls.length = 0;
+    draw(chatState({ approval: Object.assign(approval(202), { tier: "T3", floor: true, allow_turn: false, allow_session: null, keys: FLOOR_KEYS }) }));
+    const floor = document.querySelector(".chat-approval .approval");
+    floor.focus();
+    for (const k of ["y", "a", "s", "n"]) press(floor, k);
+    eq(answers(), [], "the floor ignores single keys");
+    const typed = floor.querySelector("input.confirm");
+    typed.value = "ye";
+    typed.focus();
+    press(typed, "Escape");
+    eq(answers(), [], "Esc in the typed field is the field's");
+    eq(typed.value, "ye", "the typed field keeps its text");
+    ok(document.contains(typed), "the typed field stays");
+    press(floor, "Escape");
+    eq(answers(), [{ id: 202, decision: "deny" }], "Esc on the floor card denies");
+    draw(chatState());
+  },
+
+  async keys_typed_in_the_message_box_never_answer_a_card() {
+    __calls.length = 0;
+    draw(chatState({ approval: Object.assign(approval(203), { keys: KEYS }) }));
+    $("input").focus();
+    press($("input"), "y");
+    eq(answers(), [], "the box has the focus, not the card");
+    draw(chatState());
+  },
+
+  async load_earlier_adds_to_the_front_and_keeps_the_rest() {
+    $("content").replaceChildren();
+    chatView.root = null;
+    __calls.length = 0;
+    const later = Array.from({ length: 5 }, (_, i) => entry({ n: 10 + i, text: "later " + i }));
+    draw(chatState({ chat: later, chat_earlier: 10 }));
+    const btn = $("content").querySelector(".chat-earlier button");
+    ok(btn && !btn.closest("[hidden]"), "Load earlier shows");
+    eq(btn.textContent, "Load earlier (10 more)", "says how many");
+    const kept = $("content").querySelector(".chat-list").children[0];
+    btn.click();
+    eq(__calls.map((c) => c.cmd), ["chat_earlier"], "asks the controller");
+    const earlier = Array.from({ length: 10 }, (_, i) => entry({ n: i, text: "earlier " + i }));
+    draw(chatState({ chat: earlier.concat(later), chat_earlier: 0 }));
+    const list = $("content").querySelector(".chat-list");
+    eq(list.children.length, 15, "all of them");
+    eq(list.children[0].textContent.includes("earlier 0"), true, "the earliest first");
+    ok(list.children[10] === kept, "the entries already shown are the same nodes");
+    ok($("content").querySelector(".chat-earlier").hidden, "nothing more to load");
+    // The front moves on as new entries come: the rest stay put.
+    const third = list.children[2];
+    draw(chatState({ chat: earlier.slice(1).concat(later, [entry({ n: 15, text: "newest" })]), chat_earlier: 1 }));
+    eq(list.children.length, 15, "one off the front, one on the end");
+    ok(list.children[1] === third, "kept, one place up");
+  },
+
+  async show_all_fetches_the_whole_output() {
+    $("content").replaceChildren();
+    chatView.root = null;
+    __calls.length = 0;
+    window.__answers = { full_result: "the whole output" };
+    draw(chatState({ chat: [entry({ n: 7, who: "tool", tool: toolOf({ call: "call-7", result: "the start…", cut: true }) })] }));
+    const card = $("content").querySelector("details.tool");
+    card.open = true;
+    const btn = [...card.querySelectorAll("button")].find((b) => b.textContent === "Show all");
+    ok(btn, "Show all on a cut output");
+    btn.click();
+    await sleep(10);
+    eq(__calls.filter((c) => c.cmd === "full_result").map((c) => c.args), [{ n: 7, call: "call-7" }], "asks for that call");
+    eq(card.querySelector(".tool-result").textContent, "the whole output", "shows all of it");
+    ok(![...card.querySelectorAll("button")].some((b) => b.textContent === "Show all"), "the button goes");
+    window.__answers = {};
+    draw(chatState({ chat: [entry({ n: 8, who: "tool", tool: toolOf({ call: "call-8" }) })] }));
+    ok(![...$("content").querySelectorAll("button")].some((b) => b.textContent === "Show all"), "none on a whole output");
+  },
+
+  async a_verified_change_is_bracketed_with_the_rounds_money() {
+    $("content").replaceChildren();
+    chatView.root = null;
+    const round = { cost: "$0.0123", tokens: "12.4k in · 310 out", session: "$1.50" };
+    draw(chatState({ chat: [
+      entry({ n: 0, who: "tool", tool: toolOf({ tool: "change_begin" }), mark: { kind: "begin", goal: "fix dns", checks: ["dig works", "resolv ok"] }, round }),
+      entry({ n: 1, who: "tool", tool: toolOf({ tool: "fs_edit", summary: "edit resolv.conf" }), mark: { kind: "inside" } }),
+      entry({ n: 2, who: "tool", tool: toolOf({ tool: "change_commit" }), mark: { kind: "end", ok: true, word: "verified · kept", rest: "2 of 2 checks", seq: 12 } }),
+      entry({ n: 3, who: "reeve", text: "Done.", round: { cost: "$0.0040", tokens: "13k in · 80 out", session: "$1.54" } }),
+    ] }));
+    const c = $("content");
+    const begin = c.querySelector(".change-begin");
+    ok(begin, "the change opens");
+    eq(begin.querySelector(".change-word").textContent, "verified change", "the TUI's words");
+    ok(begin.textContent.includes("fix dns") && begin.textContent.includes("checks  dig works · resolv ok"), "goal and checks: " + begin.textContent);
+    ok(begin.textContent.includes("12.4k in · 310 out") && begin.textContent.includes("session $1.50"), "its round");
+    ok(c.querySelector(".entry-tool.in-change"), "the step inside is bracketed");
+    const end = c.querySelector(".change-end.ok");
+    ok(end && end.textContent.includes("verified · kept") && end.textContent.includes("#12"), "the change closes");
+    const reply = c.querySelector(".entry-reeve");
+    ok(!reply.classList.contains("in-change"), "after the change: outside");
+    eq([...reply.querySelectorAll(".round > span")].map((x) => x.textContent), ["13k in · 80 out", "$0.0040", "session $1.54"], "tokens, cost, running total");
+    eq(getComputedStyle(c.querySelector(".in-change")).boxShadow.includes("inset"), true, "a bracket down the side");
+  },
+
+  async the_header_shows_the_battery() {
+    draw(chatState({ battery: { pct: 87, charging: true, short: "⚡87%", long: "Battery 87%, charging" } }));
+    const b = $("battery-chip");
+    ok(!b.hidden, "shown");
+    eq([b.textContent, b.title], ["87%", "Battery 87%, charging"], "the level, and the TUI's words");
+    ok(b.querySelector(".battery-bolt"), "a bolt while charging");
+    draw(chatState({ battery: { pct: 9, charging: false, short: "▮9%", long: "Battery 9%, discharging" } }));
+    ok(b.classList.contains("low"), "low and not charging");
+    ok(!b.querySelector(".battery-bolt"), "no bolt");
+    draw(chatState());
+    ok(b.hidden, "no battery, no chip");
+  },
+
+  async health_draws_temperature_network_and_disks() {
+    const s = clone(BASE);
+    s.open = "health";
+    const pts = (f) => Array.from({ length: 24 }, (_, i) => f(i));
+    s.area = { kind: "system", changed: false, days: 1, loading: false, report: {
+      headlines: [], stats: [["CPU %", 1, 2, 3]], cpu: pts((i) => i), mem: pts(() => 40), temp: pts((i) => (i % 5 ? 50 + i : null)), rx: pts((i) => i * 1000),
+      temp_caption: "avg 52 · peak 81°C", net_caption: "peak 23K/s", net_top: 23000, net_top_label: "23K/s", net_mid_label: "12K/s",
+      disks: [{ mount: "/home", used: 0.8, grows: "+1.0G", full_in: "20 days", soon: true }, { mount: "/", used: 0.3, grows: "—", full_in: "years", soon: false }],
+      coverage: 0.9, installed: [], upgraded: [], removed: [], reboot_for: null, etc: [], etc_total: 0, units_enabled: [], units_disabled: [], receipts: 0 } };
+    draw(s, true);
+    const heads = [...$("content").querySelectorAll(".card-head strong")].map((x) => x.textContent);
+    for (const want of ["CPU %", "Memory %", "Temperature", "Network in", "Disks"]) ok(heads.includes(want), want + " in " + heads.join(", "));
+    const temp = [...$("content").querySelectorAll(".card")].find((c) => c.querySelector("strong").textContent === "Temperature");
+    ok(temp.textContent.includes("avg 52 · peak 81°C"), "the caption");
+    eq([...temp.querySelectorAll(".chart-y span")].map((x) => x.textContent), ["100°C", "50°C", "0°C"], "its scale");
+    const net = [...$("content").querySelectorAll(".card")].find((c) => c.querySelector("strong").textContent === "Network in");
+    eq([...net.querySelectorAll(".chart-y span")].map((x) => x.textContent), ["23K/s", "12K/s", "0"], "the network's scale");
+    const rows = [...$("content").querySelectorAll(".disk-forecast tbody tr")].map((r) => [...r.children].map((td) => td.textContent));
+    eq(rows, [["/home", "80%", "+1.0G", "20 days"], ["/", "30%", "—", "years"]], "grows/day and full in");
+    ok($("content").querySelector(".disk-forecast tbody tr td:last-child").classList.contains("warn"), "soon is a warning");
+    // No sensor: no temperature chart.
+    s.area.report.temp_caption = "";
+    draw(s, true);
+    ok(![...$("content").querySelectorAll(".card-head strong")].some((x) => x.textContent === "Temperature"), "no sensor, no chart");
+  },
+
   async fifty_approval_cards_add_no_document_click_listeners() {
     draw(chatState());
     const before = window.__docClicks;

@@ -41,8 +41,13 @@ pub struct State {
     pub nav: Vec<NavItem>,
     /// Which sidebar item is open (its `id`).
     pub open: String,
-    /// The conversation, oldest first (the last [`CHAT_ENTRIES`]).
+    /// The conversation, oldest first: the last [`CHAT_ENTRIES`], or more
+    /// once the window asked for earlier ones ("Load earlier").
     pub chat: Vec<ChatEntry>,
+    /// How many earlier entries of this session the window wasn't sent.
+    pub chat_earlier: usize,
+    /// The battery, when the machine has one (the TUI's header shows it).
+    pub battery: Option<Battery>,
     /// The reply in flight is still arriving.
     pub streaming: bool,
     /// The approval waiting for an answer.
@@ -59,14 +64,69 @@ pub struct State {
     pub update: Option<String>,
 }
 
-/// How much of the conversation the window is sent.
+/// How much of the conversation the window is sent at first, and how
+/// many more each "Load earlier" adds.
 pub const CHAT_ENTRIES: usize = 300;
-/// A tool's output, cut to this many characters for the window.
-const RESULT_CHARS: usize = 4000;
+/// A tool's output, cut to this many characters for the window; "Show
+/// all" fetches the rest ([`full_result`]).
+pub const RESULT_CHARS: usize = 4000;
+
+/// The battery in the header.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Battery {
+    pub pct: u8,
+    pub charging: bool,
+    /// `⚡87%`.
+    pub short: String,
+    /// `Battery 87%, charging`.
+    pub long: String,
+}
+
+/// Where a chat entry sits relative to a verified change (the TUI's
+/// bracket on the ledger's spine).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatMark {
+    /// `verified change  <goal>`, then `checks  a · b`.
+    Begin { goal: String, checks: Vec<String> },
+    /// A step inside it.
+    Inside,
+    /// `verified · kept  <rest>  #12`, or `failed · rolled back`.
+    End {
+        ok: bool,
+        word: &'static str,
+        rest: String,
+        seq: Option<u64>,
+    },
+}
+
+/// A round's money, in the TUI's words.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Round {
+    /// `$0.0123`.
+    pub cost: String,
+    /// `12.4k in · 310 out` (empty for a drafted fix).
+    pub tokens: String,
+    /// The session's total after it, or `own budget`.
+    pub session: String,
+}
+
+/// A key the focused approval card answers, from the shared table.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CardKey {
+    /// The page's `KeyboardEvent.key`: `y`, `Escape`.
+    pub key: String,
+    /// The answer command's decision: `approve`, `deny`, …
+    pub decision: &'static str,
+    /// What it does, as the TUI's key line says.
+    pub label: &'static str,
+}
 
 /// One message or tool call in the chat.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ChatEntry {
+    /// Its place in the session's chat, counted from the first entry.
+    pub n: usize,
     /// `user`, `reeve`, `system`, `error`, `tool`, `reeved`, `drafter`.
     pub who: &'static str,
     pub text: String,
@@ -75,6 +135,10 @@ pub struct ChatEntry {
     pub tool: Option<ToolCard>,
     /// What this round cost, USD.
     pub usd: Option<f64>,
+    /// The round's cost, tokens and the session's running total.
+    pub round: Option<Round>,
+    /// Its place in a verified change.
+    pub mark: Option<ChatMark>,
     /// The note that no model is connected: the setup panel stands in for
     /// it, and every other system line still shows.
     pub no_model: bool,
@@ -83,6 +147,9 @@ pub struct ChatEntry {
 /// A tool call as its card shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ToolCard {
+    /// The provider's call id: "Show all" names it, so a fetch can't
+    /// pick up another call's output.
+    pub call: String,
     pub tool: String,
     /// `T0` … `T3`.
     pub tier: &'static str,
@@ -90,6 +157,8 @@ pub struct ToolCard {
     /// `None` while it runs; else `ok`, `error`, `denied`, `refused`.
     pub status: Option<&'static str>,
     pub result: String,
+    /// `result` was cut to [`RESULT_CHARS`].
+    pub cut: bool,
     pub diff: Option<FileDiff>,
     /// Its receipt.
     pub seq: Option<u64>,
@@ -126,6 +195,8 @@ pub struct Approval {
     pub allow_turn: bool,
     /// "Allow for this session", and what it covers.
     pub allow_session: Option<String>,
+    /// The keys a focused card answers (none at the floor but Esc).
+    pub keys: Vec<CardKey>,
 }
 
 /// sudo is asking.
@@ -290,8 +361,13 @@ fn badge(t: Tile, v: &View) -> (Option<String>, bool) {
     }
 }
 
-/// The window's picture of `v`.
+/// The window's picture of `v`, with the last [`CHAT_ENTRIES`] of the chat.
 pub fn of(v: &View) -> State {
+    of_chat(v, CHAT_ENTRIES)
+}
+
+/// The window's picture of `v`, with the last `chat_limit` chat entries.
+pub fn of_chat(v: &View, chat_limit: usize) -> State {
     let mut nav = vec![
         NavItem {
             id: "chat".into(),
@@ -362,7 +438,17 @@ pub fn of(v: &View) -> State {
         },
         nav,
         open,
-        chat: chat(v),
+        chat: chat(v, chat_limit),
+        chat_earlier: v.entries.len().saturating_sub(chat_limit),
+        battery: v.snap.battery.as_ref().map(|b| {
+            let b = reeve_app::vitals::battery(b);
+            Battery {
+                pct: b.pct,
+                charging: b.charging,
+                short: b.short,
+                long: b.long,
+            }
+        }),
         streaming: v.streaming,
         approval: v.approval.as_ref().map(|p| approval(p.id, &p.req)),
         password: password(v),
@@ -435,11 +521,13 @@ fn cut(s: &str, n: usize) -> String {
 
 fn card(t: &ToolView) -> ToolCard {
     ToolCard {
+        call: t.id.clone(),
         tool: t.tool.clone(),
         tier: tier(t.tier),
         summary: t.summary.clone(),
         status: t.status.map(status),
         result: cut(&t.result, RESULT_CHARS),
+        cut: t.result.chars().nth(RESULT_CHARS).is_some(),
         diff: t.diff.clone(),
         seq: t.seq,
         undoable: t.undoable,
@@ -447,20 +535,93 @@ fn card(t: &ToolView) -> ToolCard {
     }
 }
 
-fn entry(e: &Entry) -> ChatEntry {
+fn mark(m: reeve_app::ledger::Mark) -> Option<ChatMark> {
+    use reeve_app::ledger::Mark;
+    match m {
+        Mark::Outside => None,
+        Mark::Begin { goal, checks } => Some(ChatMark::Begin { goal, checks }),
+        Mark::Inside => Some(ChatMark::Inside),
+        Mark::End {
+            ok,
+            word,
+            rest,
+            seq,
+        } => Some(ChatMark::End {
+            ok,
+            word,
+            rest,
+            seq,
+        }),
+    }
+}
+
+fn entry(n: usize, e: &Entry, m: reeve_app::ledger::Mark) -> ChatEntry {
     ChatEntry {
+        n,
         who: who(e.who),
         text: e.text.clone(),
         at: e.at.format("%H:%M").to_string(),
         tool: e.tool.as_ref().map(card),
         usd: e.cost.and_then(|c| c.usd),
+        round: reeve_app::ledger::round(e).map(|r| Round {
+            cost: r.cost,
+            tokens: r.tokens,
+            session: r.session,
+        }),
+        mark: mark(m),
         no_model: e.no_model,
     }
 }
 
-fn chat(v: &View) -> Vec<ChatEntry> {
-    let skip = v.entries.len().saturating_sub(CHAT_ENTRIES);
-    v.entries.iter().skip(skip).map(entry).collect()
+/// The last `limit` entries. The marks come from the whole chat, so a
+/// change opened before the first entry sent still brackets its steps.
+fn chat(v: &View, limit: usize) -> Vec<ChatEntry> {
+    let skip = v.entries.len().saturating_sub(limit);
+    let marks = reeve_app::ledger::marks(&v.entries);
+    v.entries
+        .iter()
+        .zip(marks)
+        .enumerate()
+        .skip(skip)
+        .map(|(n, (e, m))| entry(n, e, m))
+        .collect()
+}
+
+/// The whole output of the tool call at chat entry `n`, for "Show all".
+/// `call` must name the same call: the chat may have changed (a new
+/// session) since the page drew it.
+pub fn full_result(v: &View, n: usize, call: &str) -> Result<String, String> {
+    v.entries
+        .get(n)
+        .and_then(|e| e.tool.as_ref())
+        .filter(|t| t.id == call)
+        .map(|t| t.result.clone())
+        .ok_or_else(|| "That output is no longer in this session's chat.".to_string())
+}
+
+/// The keys the window's focused card answers. Enter and Tab are left
+/// out: on the page they press the focused button and move the focus.
+fn card_keys(r: &reeve_core::agent::ApprovalRequest) -> Vec<CardKey> {
+    use reeve_app::key::KeyCode;
+    let mut out = Vec::new();
+    for k in reeve_app::approval::keys(r) {
+        let Some(decision) = k.answer.name() else {
+            continue;
+        };
+        for code in k.keys {
+            let key = match code {
+                KeyCode::Char(c) => c.to_string(),
+                KeyCode::Esc => "Escape".to_string(),
+                _ => continue,
+            };
+            out.push(CardKey {
+                key,
+                decision,
+                label: k.label,
+            });
+        }
+    }
+    out
 }
 
 fn approval(id: u64, r: &reeve_core::agent::ApprovalRequest) -> Approval {
@@ -484,6 +645,7 @@ fn approval(id: u64, r: &reeve_core::agent::ApprovalRequest) -> Approval {
         allow_turn: r.can_allow_turn && !floor,
         allow_session: (r.can_allow_session && !floor)
             .then(|| r.session_scope.clone().unwrap_or_default()),
+        keys: card_keys(r),
     }
 }
 
@@ -686,6 +848,179 @@ mod tests {
         let json = serde_json::to_value(of(&v)).unwrap();
         assert_eq!(json["chat"][0]["no_model"], true);
         assert_eq!(json["chat"][1]["no_model"], false);
+    }
+
+    fn tool_entry(id: &str, tool: &str, summary: &str, result: &str) -> Entry {
+        Entry {
+            who: Speaker::Tool,
+            text: String::new(),
+            at: reeve_app::view::now(),
+            transient: false,
+            no_model: false,
+            tool: Some(ToolView {
+                id: id.into(),
+                tool: tool.into(),
+                tier: Tier::T1,
+                summary: summary.into(),
+                status: Some(Status::Ok),
+                result: result.into(),
+                diff: None,
+                seq: Some(3),
+                undoable: false,
+                approved_by: None,
+            }),
+            cost: None,
+        }
+    }
+
+    /// The window is sent the last few hundred entries, says how many came
+    /// before, and gets more when it asks ("Load earlier").
+    #[test]
+    fn the_chat_says_what_came_before_and_sends_more_when_asked() {
+        let mut v = View::new(HostInfo::default());
+        for i in 0..(CHAT_ENTRIES + 50) {
+            v.push(Speaker::User, format!("m{i}"));
+        }
+        let s = of(&v);
+        assert_eq!(s.chat.len(), CHAT_ENTRIES);
+        assert_eq!(s.chat_earlier, 50);
+        assert_eq!(s.chat[0].n, 50, "each entry knows its place");
+        assert_eq!(s.chat[0].text, "m50");
+        let more = of_chat(&v, CHAT_ENTRIES * 2);
+        assert_eq!(more.chat.len(), CHAT_ENTRIES + 50);
+        assert_eq!(more.chat_earlier, 0);
+        assert_eq!(more.chat[0].n, 0);
+    }
+
+    /// A long output is cut for the window, and "Show all" fetches the
+    /// whole of it, only for the call the page names.
+    #[test]
+    fn a_cut_output_is_fetched_whole_for_its_own_call_only() {
+        let mut v = View::new(HostInfo::default());
+        let long = "x".repeat(RESULT_CHARS + 10);
+        v.entries
+            .push(tool_entry("call-1", "logs_query", "journal", &long));
+        v.entries
+            .push(tool_entry("call-2", "fs_read", "read", "short"));
+        let s = of(&v);
+        let t = s.chat[0].tool.as_ref().unwrap();
+        assert!(t.cut);
+        assert_eq!(t.call, "call-1");
+        assert_eq!(
+            t.result.chars().count(),
+            RESULT_CHARS + 1,
+            "the cut and its …"
+        );
+        assert!(!s.chat[1].tool.as_ref().unwrap().cut);
+        assert_eq!(full_result(&v, 0, "call-1").unwrap(), long);
+        assert!(
+            full_result(&v, 0, "call-2").is_err(),
+            "another call's place"
+        );
+        assert!(full_result(&v, 9, "call-1").is_err(), "gone");
+    }
+
+    /// The TUI's ledger detail, in the window: the change's bracket, the
+    /// round's tokens and the session's running total.
+    #[test]
+    fn the_chat_carries_the_ledgers_brackets_and_rounds() {
+        let mut v = View::new(HostInfo::default());
+        let mut begin = tool_entry(
+            "b",
+            "change_begin",
+            "verified change: fix dns",
+            "will check: dig works; resolv ok",
+        );
+        begin.cost = Some(reeve_app::view::RoundCost {
+            usd: Some(0.0123),
+            usage: reeve_core::spend::Usage {
+                input_tokens: 12_400,
+                output_tokens: 310,
+                ..Default::default()
+            },
+            session: 1.5,
+        });
+        v.entries.push(begin);
+        v.entries.push(tool_entry("e", "fs_edit", "edit", ""));
+        v.entries.push(tool_entry(
+            "c",
+            "change_commit",
+            "commit",
+            "verified: 2 of 2",
+        ));
+        v.push(Speaker::Reeve, "done");
+        let json = serde_json::to_value(of(&v)).unwrap();
+        let c = &json["chat"];
+        assert_eq!(c[0]["mark"]["kind"], "begin");
+        assert_eq!(c[0]["mark"]["goal"], "fix dns");
+        assert_eq!(c[0]["mark"]["checks"][1], "resolv ok");
+        assert_eq!(c[0]["round"]["tokens"], "12.4k in · 310 out");
+        assert_eq!(c[0]["round"]["cost"], "$0.0123");
+        assert_eq!(c[0]["round"]["session"], "$1.50");
+        assert_eq!(c[1]["mark"]["kind"], "inside");
+        assert_eq!(c[2]["mark"]["kind"], "end");
+        assert_eq!(c[2]["mark"]["word"], "verified · kept");
+        assert_eq!(c[2]["mark"]["rest"], "2 of 2");
+        assert!(c[3]["mark"].is_null());
+        // Sent only the tail, a step still knows it's inside the change.
+        let s = of_chat(&v, 3);
+        assert_eq!(s.chat[0].mark, Some(ChatMark::Inside));
+    }
+
+    #[test]
+    fn the_header_shows_the_battery() {
+        let mut v = View::new(HostInfo::default());
+        assert!(of(&v).battery.is_none());
+        v.snap.battery = Some((87, "Charging".into()));
+        let b = of(&v).battery.unwrap();
+        assert_eq!(b.short, "⚡87%");
+        assert_eq!(b.long, "Battery 87%, charging");
+        assert!(b.charging);
+    }
+
+    /// The focused card's keys come from the shared table: Enter and Tab
+    /// stay the page's, and the floor answers no single key.
+    #[test]
+    fn the_cards_keys_come_from_the_shared_table() {
+        let mut r = reeve_core::agent::ApprovalRequest {
+            tool: "pkg_install".into(),
+            summary: "install htop".into(),
+            tier: Tier::T2,
+            reasons: vec![],
+            sudo: true,
+            why: None,
+            preview: None,
+            undoable: true,
+            can_allow_session: false,
+            session_scope: None,
+            can_allow_turn: true,
+            txn: None,
+            command: None,
+            paths: vec![],
+            details: vec![],
+        };
+        let keys = |r: &reeve_core::agent::ApprovalRequest| -> Vec<(String, &str)> {
+            approval(1, r)
+                .keys
+                .into_iter()
+                .map(|k| (k.key, k.decision))
+                .collect()
+        };
+        assert_eq!(
+            keys(&r),
+            [
+                ("y".to_string(), "approve"),
+                ("a".to_string(), "allow_turn"),
+                ("n".to_string(), "deny"),
+                ("Escape".to_string(), "deny"),
+            ]
+        );
+        assert_eq!(
+            approval(1, &r).keys[1].label,
+            "yes to the rest of this request"
+        );
+        r.tier = Tier::T3;
+        assert_eq!(keys(&r), [("Escape".to_string(), "deny")]);
     }
 
     #[test]

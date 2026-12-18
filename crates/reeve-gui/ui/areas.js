@@ -680,7 +680,10 @@ function drawSystem(s, a) {
       r.headlines.length ? el("div", { class: "card" }, el("ul", { class: "tile-rows" }, r.headlines.map(([tone, t]) => el("li", {}, el("span", { class: "dot-sm " + tone }), el("span", {}, t))))) : null,
       el("div", { class: "grid2" },
         chartCard("CPU", r.cpu, a.days),
-        chartCard("Memory", r.mem, a.days)),
+        chartCard("Memory", r.mem, a.days),
+        r.temp_caption ? chartCard("Temperature", r.temp, a.days, { max: 100, labels: ["100°C", "50°C", "0°C"], unit: "", caption: r.temp_caption }) : null,
+        chartCard("Network in", r.rx, a.days, { max: r.net_top, labels: [r.net_top_label, r.net_mid_label, "0"], unit: "", caption: r.net_caption })),
+      diskForecast(r.disks),
       el("div", { class: "card" }, el("table", { class: "table" },
         el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", { class: "num" }, "Low"), el("th", { class: "num" }, "Average"), el("th", { class: "num" }, "Peak"))),
         el("tbody", {}, r.stats.map(([what, lo, avg, hi]) => el("tr", {}, el("td", {}, what), el("td", { class: "num" }, lo.toFixed(1)), el("td", { class: "num" }, avg.toFixed(1)), el("td", { class: "num" }, hi.toFixed(1))))))),
@@ -692,6 +695,20 @@ function drawSystem(s, a) {
     body);
 }
 
+// Each disk's use and how fast it fills, as the TUI's System panel says it.
+function diskForecast(disks) {
+  if (!disks || !disks.length) return null;
+  return el("div", { class: "card" },
+    el("div", { class: "card-head" }, el("strong", {}, "Disks"), el("span", { class: "muted small" }, "at this window's rate")),
+    el("table", { class: "table disk-forecast" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Mount"), el("th", { class: "num" }, "Used"), el("th", { class: "num" }, "Grows/day"), el("th", { class: "num" }, "Full in"))),
+      el("tbody", {}, disks.map((d) => el("tr", {},
+        el("td", { class: "mono" }, d.mount),
+        el("td", { class: "num" + (d.used >= 0.9 ? " bad" : d.used >= 0.75 ? " warn" : "") }, pct(d.used)),
+        el("td", { class: "num mono" }, d.grows),
+        el("td", { class: "num" + (d.soon ? " warn" : "") }, d.full_in))))));
+}
+
 // The middle of a chart's span, exactly: 7 days is "3½ days ago", not 4 (#26).
 function midAgo(days) {
   if (days === 1) return "12 h ago";
@@ -699,16 +716,21 @@ function midAgo(days) {
   return Number.isInteger(half) ? `${half} days ago` : `${Math.floor(half)}½ days ago`;
 }
 
-// A percentage over the window, with its scale (0–100%) and its span of time.
-function chartCard(title, points, days) {
+// A series over the window, with its scale and its span of time: a
+// percentage (0–100%) unless `scale` says otherwise ({max, labels: [top,
+// middle, bottom], unit, caption}).
+function chartCard(title, points, days, scale) {
+  const sc = Object.assign({ max: 100, labels: ["100%", "50%", "0%"], unit: " %", caption: "" }, scale || {});
   const vals = points.filter((p) => p !== null);
   const peak = vals.length ? Math.max(...vals) : null;
   const span = [days === 1 ? "24 h ago" : `${days} days ago`, midAgo(days)];
+  const over = peak !== null && peak > sc.max;
   return el("div", { class: "card" },
-    el("div", { class: "card-head" }, el("strong", {}, title + " %"), peak !== null && peak > 100 ? el("span", { class: "muted small" }, "above 100% is drawn at the top") : null),
+    el("div", { class: "card-head" }, el("strong", {}, title + sc.unit),
+      over ? el("span", { class: "muted small" }, `above ${sc.labels[0]} is drawn at the top`) : sc.caption ? el("span", { class: "muted small" }, sc.caption) : null),
     el("div", { class: "chart-wrap" },
-      el("div", { class: "chart-y", "aria-hidden": "true" }, el("span", {}, "100%"), el("span", {}, "50%"), el("span", {}, "0%")),
-      line(points, 100),
+      el("div", { class: "chart-y", "aria-hidden": "true" }, sc.labels.map((l) => el("span", {}, l))),
+      line(points, sc.max),
       el("div", { class: "chart-x", "aria-hidden": "true" }, el("span", {}, span[0]), el("span", {}, span[1]), el("span", {}, "now"))));
 }
 

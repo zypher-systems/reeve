@@ -4,14 +4,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod approval;
 pub mod board;
 pub mod controller;
 pub mod editsave;
 pub mod frontlock;
 pub mod key;
+pub mod ledger;
 pub mod orderform;
 pub mod overlay;
 pub mod view;
+pub mod vitals;
 pub mod worker;
 
 pub use controller::App;

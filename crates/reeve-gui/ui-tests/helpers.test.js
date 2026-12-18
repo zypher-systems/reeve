@@ -210,3 +210,42 @@ test("loading the page asks nothing of the controller", () => {
   const { calls } = page();
   assert.deepEqual(calls, [], "commands wait for the page to load (DOMContentLoaded)");
 });
+
+test("the approval card's keys: from the controller's table, never from a field", () => {
+  const { get } = page();
+  const cardKey = get("cardKey"), hints = get("cardKeyHints");
+  const keys = [{ key: "y", decision: "approve", label: "approve" }, { key: "a", decision: "allow_change", label: "yes to the rest of this change" }, { key: "n", decision: "deny", label: "deny" }, { key: "Escape", decision: "deny", label: "deny" }];
+  const card = { keys };
+  const at = (tag) => ({ closest: (sel) => (sel.split(", ").includes(tag) ? {} : null) });
+  const ev = (key, o) => Object.assign({ key, target: at("div") }, o || {});
+  assert.equal(cardKey(card, ev("y")), "approve");
+  assert.equal(cardKey(card, ev("a")), "allow_change");
+  assert.equal(cardKey(card, ev("Escape")), "deny");
+  assert.equal(cardKey(card, ev("s")), null, "not offered");
+  assert.equal(cardKey(card, ev("y", { ctrlKey: true })), null, "a modifier is another shortcut");
+  assert.equal(cardKey(card, ev("y", { target: at("input") })), null, "typed into a field");
+  assert.equal(cardKey({ keys: [{ key: "Escape", decision: "deny", label: "deny" }] }, ev("y")), null, "the floor takes no single key");
+  assert.deepEqual(JSON.parse(JSON.stringify(hints(keys))), [
+    { label: "approve", keys: ["y"] }, { label: "yes to the rest of this change", keys: ["a"] }, { label: "deny", keys: ["n", "Esc"] }]);
+});
+
+test("a chart's scale: a percentage unless told, with its caption", () => {
+  const chartCard = page().get("chartCard");
+  const ys = (card) => card.children[1].children[0].children.map((s) => s.textContent);
+  const pctCard = chartCard("CPU", [1, 2, null], 7);
+  assert.equal(pctCard.children[0].children[0].textContent, "CPU %");
+  assert.deepEqual(ys(pctCard), ["100%", "50%", "0%"]);
+  const net = chartCard("Network in", [1000, null, 3000], 1, { max: 3000, labels: ["3K/s", "2K/s", "0"], unit: "", caption: "peak 3K/s" });
+  assert.equal(net.children[0].children[0].textContent, "Network in");
+  assert.equal(net.children[0].children[1].textContent, "peak 3K/s");
+  assert.deepEqual(ys(net), ["3K/s", "2K/s", "0"]);
+});
+
+test("the disk forecast: the TUI's grows/day and full in, soon in warning", () => {
+  const f = page().get("diskForecast");
+  assert.equal(f([]), null);
+  const card = f([{ mount: "/home", used: 0.8, grows: "+1.0G", full_in: "20 days", soon: true }]);
+  const row = card.children[1].children[1].children[0];
+  assert.deepEqual(row.children.map((c) => c.textContent), ["/home", "80%", "+1.0G", "20 days"]);
+  assert.match(row.children[3].className, /warn/);
+});
