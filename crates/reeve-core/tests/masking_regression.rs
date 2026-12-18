@@ -1508,3 +1508,29 @@ fn a_pgpass_password_with_leading_whitespace_is_masked() {
         }
     }
 }
+
+/// A short `.pgpass` password after a leading space or tab stays known
+/// on its own: at a line's start, and beside punctuation.
+#[test]
+fn a_short_pgpass_password_after_leading_whitespace_stays_known() {
+    for (line, pw) in [
+        ("db.example.org:5432:app:me: abc", "abc"),
+        ("db.example.org:5432:app:me:\tpw42", "pw42"),
+    ] {
+        let mut m = masker();
+        let first = m.mask(line);
+        for later in [
+            pw.to_string(),
+            format!("({pw})"),
+            format!("\"{pw}\","),
+            format!("{pw}\n"),
+        ] {
+            let out = m.mask(&later);
+            if first.contains(pw) || out.contains(pw) {
+                panic!(
+                    "MASKING-REGRESSION: a short .pgpass password reaches the provider in: …{first}… then …{out}…"
+                );
+            }
+        }
+    }
+}

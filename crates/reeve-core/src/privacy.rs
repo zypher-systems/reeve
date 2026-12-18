@@ -597,6 +597,14 @@ impl Masker {
                 if matches!(quote, Quote::Bare) {
                     self.bare_prefix(&real);
                 }
+                // A `.pgpass` password that starts with a space or tab is
+                // restored as written, and looked for without them too: a
+                // later read shows it at a line's start or after other
+                // punctuation, where the space isn't.
+                let bare = real.trim_start_matches([' ', '\t']);
+                if matches!(rule, Rule::Pgpass) && bare.len() < real.len() && !bare.is_empty() {
+                    self.placeholder(Kind::Secret, bare);
+                }
                 // Every credential a rule accepts is looked for later,
                 // a `.pgpass` passphrase with spaces included. Only a URL
                 // password of only letters that repeats its user name
