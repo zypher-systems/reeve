@@ -165,9 +165,9 @@ pub(crate) fn system_lines(v: &View, t: &Theme, w: usize) -> Vec<Line<'static>> 
         facts.push(Span::styled("↑", Style::default().fg(t.brass)));
         facts.push(Span::styled(rate(tx), t.muted()));
     }
-    if let Some((pct, status)) = &s.battery {
-        let icon = if status == "Charging" { "⚡" } else { "▮" };
-        facts.push(Span::styled(format!("  {icon}{pct}%"), t.muted()));
+    if let Some(b) = &s.battery {
+        let b = reeve_app::vitals::battery(b);
+        facts.push(Span::styled(format!("  {}", b.short), t.muted()));
     }
     out.push(Line::from(facts));
 
@@ -531,26 +531,11 @@ pub(crate) fn truncate(s: &str, w: usize) -> String {
 }
 
 pub(crate) fn gib(bytes: u64) -> String {
-    let g = bytes as f64 / (1u64 << 30) as f64;
-    if g >= 1000.0 {
-        format!("{:.1}T", g / 1024.0)
-    } else if g >= 100.0 {
-        format!("{g:.0}G")
-    } else if g >= 1.0 {
-        format!("{g:.1}G")
-    } else {
-        format!("{:.0}M", bytes as f64 / (1u64 << 20) as f64)
-    }
+    reeve_app::vitals::gib(bytes)
 }
 
 pub(crate) fn rate(bps: f64) -> String {
-    if bps >= 1e6 {
-        format!("{:.1}M/s", bps / 1e6)
-    } else if bps >= 1e3 {
-        format!("{:.0}K/s", bps / 1e3)
-    } else {
-        format!("{bps:.0}B/s")
-    }
+    reeve_app::vitals::rate(bps)
 }
 
 pub(crate) fn uptime(secs: u64) -> String {

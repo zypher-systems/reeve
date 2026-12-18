@@ -69,6 +69,26 @@ pub enum Cmd {
     Pick { index: usize, round: u64 },
     /// Save the file open in the window's editor (`None`: close it).
     EditSave(Option<String>),
+    /// "Load earlier": send the window [`state::CHAT_ENTRIES`] more of the
+    /// session's chat.
+    ChatEarlier,
+    /// "Show all": the whole output of the tool call at chat entry `n`,
+    /// which must be call `call` (see [`state::full_result`]).
+    FullResult {
+        n: usize,
+        call: String,
+        reply: Sender<Result<String, String>>,
+    },
+}
+
+/// Ask the controller for a tool call's whole output and wait for it. No
+/// answer (the controller is gone) is an error, said in the window.
+pub fn ask_full_result(cmds: &Sender<Cmd>, n: usize, call: String) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gone = || "Reeve isn't running in this window.".to_string();
+    cmds.send(Cmd::FullResult { n, call, reply: tx })
+        .map_err(|_| gone())?;
+    rx.recv().unwrap_or_else(|_| Err(gone()))
 }
 
 /// Where the answer to the window's send goes.
@@ -432,6 +452,12 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
     // What the last pick opened, sent after the state that shows it.
     let mut reveal: Option<crate::area::Reveal> = None;
     let mut editing: Option<Editing> = None;
+    // Where the chat the window is sent starts: the tail, then anchored
+    // further back with each "Load earlier" (so what was loaded stays as
+    // new entries come), back to the tail with a reloaded page or a new
+    // session.
+    let mut chat_from = state::ChatFrom::Tail;
+    let mut session = view.session_id.clone();
     loop {
         while let Ok(msg) = ui_rx.try_recv() {
             app.receive(&mut view, msg);
@@ -463,7 +489,11 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
             None => {}
         }
 
-        let now = state::of(&view);
+        if view.session_id != session {
+            session = view.session_id.clone();
+            chat_from = state::ChatFrom::Tail;
+        }
+        let now = state::of_chat(&view, chat_from);
         if last.as_ref() != Some(&now) {
             send(handle, &now);
             last = Some(now);
@@ -479,6 +509,7 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
         match cmds.recv_timeout(Duration::from_millis(50)) {
             Ok(Cmd::Hello) => {
                 last = None;
+                chat_from = state::ChatFrom::Tail;
                 // A reloaded page numbers its queries from the start again.
                 searches = Searches::default();
                 reveal = None;
@@ -505,6 +536,12 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
                 ) {
                     let _ = handle.emit(NOTICE_EVENT, why);
                 }
+            }
+            Ok(Cmd::ChatEarlier) => {
+                chat_from = chat_from.earlier(view.entries.len());
+            }
+            Ok(Cmd::FullResult { n, call, reply }) => {
+                let _ = reply.send(state::full_result(&view, n, &call));
             }
             Ok(Cmd::EditSave(text)) => {
                 if let Some(r) = edit_save(&app, &mut view, &mut editing, text) {
@@ -577,7 +614,11 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<Option<String>
         }
         Cmd::Act(v) => return act(app, view, &v),
         // Answered in the loop, which keeps the results.
-        Cmd::Search { .. } | Cmd::Pick { .. } | Cmd::EditSave(_) => {}
+        Cmd::Search { .. }
+        | Cmd::Pick { .. }
+        | Cmd::EditSave(_)
+        | Cmd::ChatEarlier
+        | Cmd::FullResult { .. } => {}
     }
     Ok(None)
 }

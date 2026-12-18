@@ -2329,12 +2329,9 @@ impl App {
             }
             return;
         }
+        // The shared key table (`crate::approval`) answers; only the
+        // floor's typed "yes" is read here.
         let decision = match k.code {
-            KeyCode::Tab => {
-                p.reason = Some(String::new());
-                None
-            }
-            KeyCode::Esc => Some(Decision::Deny(None)),
             KeyCode::Enter if floor => {
                 if p.typed.trim().eq_ignore_ascii_case("yes") {
                     Some(Decision::Approve)
@@ -2353,12 +2350,14 @@ impl App {
                 }
                 None
             }
-            KeyCode::Enter | KeyCode::Char('y') => Some(Decision::Approve),
-            KeyCode::Char('a') if p.req.txn.is_some() => Some(Decision::AllowChange),
-            KeyCode::Char('a') if p.req.can_allow_turn => Some(Decision::AllowTurn),
-            KeyCode::Char('s') if p.req.can_allow_session => Some(Decision::AllowSession),
-            KeyCode::Char('n') => Some(Decision::Deny(None)),
-            _ => None,
+            code => match crate::approval::answer_for(&p.req, code) {
+                Some(crate::approval::Answer::SayWhy) => {
+                    p.reason = Some(String::new());
+                    None
+                }
+                Some(a) => crate::approval::decision(a),
+                None => None,
+            },
         };
         if let Some(d) = decision {
             self.decide(view, d);
@@ -3076,6 +3075,44 @@ mod tests {
             p.on_key(KeyEvent::from(KeyCode::Char('u'))),
             crate::overlay::Action::None
         );
+    }
+
+    /// The card answers from the shared key table (`crate::approval`),
+    /// the one the window's focused card reads too.
+    #[test]
+    fn the_card_answers_from_the_shared_key_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.chat = true;
+        let key = |c| KeyEvent::from(c);
+        for (code, want) in [
+            (KeyCode::Char('y'), Decision::Approve),
+            (KeyCode::Enter, Decision::Approve),
+            (KeyCode::Char('n'), Decision::Deny(None)),
+            (KeyCode::Esc, Decision::Deny(None)),
+        ] {
+            let mut rx = wait_for(&mut view, &mut app, Tier::T2);
+            app.on_key(&mut view, key(code));
+            assert_eq!(rx.try_recv().unwrap(), want, "{code:?}");
+        }
+        // `a` and `s` only where the card offers them.
+        let mut rx = wait_for(&mut view, &mut app, Tier::T1);
+        app.on_key(&mut view, key(KeyCode::Char('a')));
+        app.on_key(&mut view, key(KeyCode::Char('s')));
+        assert!(rx.try_recv().is_err(), "not offered: nothing answered");
+        view.approval.as_mut().unwrap().req.can_allow_turn = true;
+        app.on_key(&mut view, key(KeyCode::Char('a')));
+        assert_eq!(rx.try_recv().unwrap(), Decision::AllowTurn);
+        // The floor: single keys are typed, never an answer.
+        let mut rx = wait_for(&mut view, &mut app, Tier::T3);
+        for c in ['y', 'a', 'n'] {
+            app.on_key(&mut view, key(KeyCode::Char(c)));
+        }
+        assert!(rx.try_recv().is_err(), "the floor took no single key");
+        assert_eq!(view.approval.as_ref().unwrap().typed, "yan");
+        app.on_key(&mut view, key(KeyCode::Esc));
+        assert_eq!(rx.try_recv().unwrap(), Decision::Deny(None));
     }
 
     #[test]

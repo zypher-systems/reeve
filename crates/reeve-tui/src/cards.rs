@@ -288,22 +288,12 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
             Span::styled("   esc deny · tab say why not", t.ghost()),
         ]));
     } else {
-        let mut spans = vec![key("⏎"), label("approve")];
-        if r.txn.is_some() {
-            spans.push(key("a"));
-            spans.push(label("yes to the rest of this change"));
-        } else if r.can_allow_turn {
-            spans.push(key("a"));
-            spans.push(label("yes to the rest of this request"));
+        // The shared key table: the controller answers from it too.
+        let mut spans = Vec::new();
+        for k in reeve_app::approval::keys(r) {
+            spans.push(key(&reeve_app::approval::key_name(k.keys[0])));
+            spans.push(label(k.label));
         }
-        if r.can_allow_session {
-            spans.push(key("s"));
-            spans.push(label("this session"));
-        }
-        spans.push(key("n"));
-        spans.push(label("deny"));
-        spans.push(key("tab"));
-        spans.push(label("say why not"));
         // What `s` would allow, just above the keys.
         if let (true, Some(scope)) = (r.can_allow_session, &r.session_scope) {
             let blank = out.pop();
@@ -591,6 +581,45 @@ mod tests {
             "the plain words stand in for the file's diff"
         );
         assert!(!s.contains("yes to the rest"));
+    }
+
+    /// The key line is the shared table's (`reeve_app::approval`), the
+    /// one the window's focused card answers from.
+    #[test]
+    fn the_key_line_is_the_shared_tables() {
+        for tier in [Tier::T1, Tier::T3] {
+            let mut v = View::new(HostInfo::default());
+            v.chat = true;
+            v.push(Speaker::User, "tidy my shell");
+            let r = req(tier);
+            let table = reeve_app::approval::keys(&r);
+            v.approval = Some(Pending {
+                req: r,
+                typed: String::new(),
+                reason: None,
+                id: 0,
+            });
+            let s = render(&v);
+            let line = s
+                .lines()
+                .find(|l| l.contains("say why not"))
+                .unwrap_or_else(|| panic!("{tier:?}: no key line\n{s}"));
+            if tier == Tier::T3 {
+                assert!(!line.contains("approve"), "{line}");
+                assert!(line.contains("esc deny"), "{line}");
+                continue;
+            }
+            // Keys are drawn as caps (` ⏎ `): compare the words.
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut at = 0;
+            for k in &table {
+                let words = format!("{} {}", reeve_app::approval::key_name(k.keys[0]), k.label);
+                let found = line[at..]
+                    .find(&words)
+                    .unwrap_or_else(|| panic!("{words:?} not in order in {line}"));
+                at += found + words.len();
+            }
+        }
     }
 
     #[test]

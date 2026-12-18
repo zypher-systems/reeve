@@ -17,7 +17,8 @@ const __w = {
   onResized(f) { window.__onResized.push(f); return Promise.resolve(() => {}); },
 };
 window.__TAURI__ = {
-  core: { invoke: (cmd, args) => { window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args || {})) }); return Promise.resolve(); } },
+  // `__answers[cmd]`: what a command answers (else nothing).
+  core: { invoke: (cmd, args) => { window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args || {})) }); return Promise.resolve((window.__answers || {})[cmd]); } },
   event: { listen: () => Promise.resolve(() => {}) },
   window: { getCurrentWindow: () => __w },
 };

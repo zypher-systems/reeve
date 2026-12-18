@@ -54,6 +54,26 @@ async fn send(
         })
 }
 
+/// "Load earlier": more of the session's chat.
+#[tauri::command]
+fn chat_earlier(cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::ChatEarlier);
+}
+
+/// "Show all": the whole output of the tool call at chat entry `n`.
+/// Waited for off the main thread.
+#[tauri::command]
+async fn full_result(
+    n: usize,
+    call: String,
+    cmds: tauri::State<'_, mpsc::Sender<Cmd>>,
+) -> Result<String, String> {
+    let cmds = cmds.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || bridge::ask_full_result(&cmds, n, call))
+        .await
+        .unwrap_or_else(|_| Err("Reeve isn't running in this window.".into()))
+}
+
 /// Stop the running turn.
 #[tauri::command]
 fn stop(cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
@@ -180,7 +200,9 @@ fn main() -> ExitCode {
             act,
             search,
             pick,
-            edit_save
+            edit_save,
+            chat_earlier,
+            full_result
         ])
         .setup(move |app| {
             smoke::console(app.handle());

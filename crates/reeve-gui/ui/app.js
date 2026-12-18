@@ -261,6 +261,14 @@ function drawFrame(s) {
   // The TUI's update badge; a click says what to do (its /update).
   $("update-chip").hidden = !s.update;
   setText($("update-chip"), s.update || "");
+  // The battery, as the TUI's header shows it (its ⚡ and ▮ drawn, since
+  // a desktop font may not have them), with the TUI's words as its tooltip.
+  const bat = $("battery-chip");
+  bat.hidden = !s.battery;
+  bat.title = s.battery ? s.battery.long : "";
+  bat.setAttribute("aria-label", bat.title);
+  bat.classList.toggle("low", !!s.battery && !s.battery.charging && s.battery.pct <= 15);
+  morphKids(bat, s.battery ? [batteryIcon(s.battery), el("span", {}, `${s.battery.pct}%`)] : []);
   $("settings-btn").setAttribute("aria-current", s.open === "settings" ? "page" : "false");
   setText($("composer-model"), s.ready ? s.model : "");
   $("composer-model").hidden = !s.ready;
@@ -275,6 +283,16 @@ function drawFrame(s) {
   } else {
     b.hidden = true;
   }
+}
+
+// A battery outline filled to its level, with a bolt while charging.
+function batteryIcon(b) {
+  const w = Math.max(0, Math.min(100, b.pct)) / 100 * 13;
+  return svg("svg", { class: "battery-icon", viewBox: "0 0 20 12", "aria-hidden": "true" },
+    svg("rect", { x: "0.75", y: "0.75", width: "16.5", height: "10.5", rx: "2", class: "battery-case" }),
+    svg("rect", { x: "18", y: "4", width: "1.6", height: "4", rx: "0.6", class: "battery-tip" }),
+    svg("rect", { x: "2.5", y: "2.5", width: w.toFixed(1), height: "7", rx: "1", class: "battery-level" }),
+    ...(b.charging ? [svg("path", { d: "M10 1.5L6 6.6h3l-1 3.9 4-5.1H9z", class: "battery-bolt" })] : []));
 }
 
 // ── the composer ──────────────────────────────────────────────────────────
@@ -381,7 +399,8 @@ function tierPill(tier, title) {
 const STATUS = { ok: ["done", "good"], error: ["failed", "bad"], denied: ["you said no", "warn"], refused: ["refused", "bad"] };
 
 // `waiting`: this step is the one the approval card below is asking about.
-function toolCard(t, waiting) {
+// `n`: its chat entry, for "Show all" on output cut for the window.
+function toolCard(t, waiting, n) {
   const [word, tone] = t.status ? STATUS[t.status] : waiting ? ["waiting for you", "warn"] : ["running…", "run"];
   const details = el("details", { class: "tool" });
   details.append(
@@ -400,33 +419,105 @@ function toolCard(t, waiting) {
   if (t.approved_by) body.append(el("div", { class: "tool-meta" }, `approved by ${t.approved_by}`));
   const d = diffView(t.diff);
   if (d) body.append(d);
-  if (t.result) body.append(el("pre", { class: "tool-result" }, t.result));
+  if (t.result) {
+    const pre = el("pre", { class: "tool-result" }, t.result);
+    body.append(pre);
+    if (t.cut) {
+      const all = el("button", { type: "button", class: "btn btn-ghost btn-sm show-all", title: "The window was sent the start of this output" }, "Show all");
+      all.addEventListener("click", () => showAll(n, t.call, pre, all));
+      body.append(all);
+    }
+  }
   details.append(body);
   if (t.diff && t.diff.lines && t.diff.lines.length && t.diff.lines.length <= 40) details.open = true;
   return details;
 }
 
+// The whole output of a tool call, fetched when asked for: the window is
+// sent only the start of a long one.
+function showAll(n, callId, pre, button) {
+  button.disabled = true;
+  setText(button, "Loading…");
+  return invoke("full_result", { n, call: callId }).then(
+    (text) => { pre.textContent = text; pre.classList.add("tool-result-all"); button.remove(); },
+    (e) => { button.disabled = false; setText(button, "Show all"); toast(String(e)); },
+  );
+}
+
+// A round's money, in the TUI's words: its tokens, its cost, and the
+// session's running total (or "own budget" for reeved and the drafter).
+function roundBits(r) {
+  if (!r) return null;
+  return el("span", { class: "round", title: "This round's tokens and cost, and the session's total after it" },
+    r.tokens ? el("span", { class: "round-tokens" }, r.tokens) : null,
+    el("span", { class: "round-cost" }, r.cost),
+    el("span", { class: "round-session" }, r.session === "own budget" ? "own budget" : "session " + r.session));
+}
+
+// The opening and closing lines of a verified change.
+function changeLine(e) {
+  const m = e.mark;
+  if (m.kind === "begin") {
+    return el("div", { class: "entry change-begin" },
+      el("div", { class: "change-head" }, el("span", { class: "change-word" }, "verified change"), el("span", { class: "change-goal" }, m.goal), roundBits(e.round)),
+      m.checks.length ? el("div", { class: "change-checks" }, "checks  " + m.checks.join(" · ")) : null);
+  }
+  return el("div", { class: "entry change-end " + (m.ok ? "ok" : "bad") },
+    el("div", { class: "change-head" }, el("span", { class: "change-word" }, m.word), m.rest ? el("span", { class: "change-rest" }, m.rest) : null,
+      m.seq !== null && m.seq !== undefined ? el("span", { class: "tool-seq mono" }, `#${m.seq}`) : null, roundBits(e.round)));
+}
+
 function chatEntry(e, waiting) {
-  if (e.who === "tool" && e.tool) return el("div", { class: "entry entry-tool" + (waiting ? " entry-waiting" : "") }, toolCard(e.tool, waiting));
+  if (e.mark && (e.mark.kind === "begin" || e.mark.kind === "end")) return changeLine(e);
+  const inChange = e.mark && e.mark.kind === "inside" ? " in-change" : "";
+  if (e.who === "tool" && e.tool) {
+    return el("div", { class: "entry entry-tool" + (waiting ? " entry-waiting" : "") + inChange },
+      e.round ? el("div", { class: "entry-round" }, roundBits(e.round)) : null,
+      toolCard(e.tool, waiting, e.n));
+  }
   const body = e.who === "reeve" || e.who === "drafter" ? markdown(e.text) : el("div", { class: "plain" }, e.text);
   return el(
     "div",
-    { class: "entry entry-" + e.who },
+    { class: "entry entry-" + e.who + inChange },
     el(
       "div",
       { class: "entry-head" },
       el("span", { class: "entry-who" }, WHO[e.who] || e.who),
       el("span", { class: "entry-at" }, e.at),
-      e.usd !== null && e.usd !== undefined ? el("span", { class: "entry-cost mono" }, usd(e.usd)) : null,
+      e.round ? roundBits(e.round) : e.usd !== null && e.usd !== undefined ? el("span", { class: "entry-cost mono" }, usd(e.usd)) : null,
     ),
     body,
   );
 }
 
+// The words for the keys a focused approval card answers, from the shared
+// table: "y approve · a yes to the rest of this request · n or Esc deny".
+function cardKeyHints(keys) {
+  const byLabel = [];
+  for (const k of keys || []) {
+    const name = k.key === "Escape" ? "Esc" : k.key;
+    const had = byLabel.find((x) => x.label === k.label);
+    if (had) had.keys.push(name);
+    else byLabel.push({ label: k.label, keys: [name] });
+  }
+  return byLabel;
+}
+
+// What a key pressed on the focused card answers: a decision, or null.
+// Keys typed into the card's fields are the fields', and a modifier means
+// some other shortcut.
+function cardKey(a, ev) {
+  if (ev.ctrlKey || ev.altKey || ev.metaKey) return null;
+  const t = ev.target;
+  if (t && t.closest && t.closest("input, textarea, select")) return null;
+  const k = (a.keys || []).find((x) => x.key === ev.key);
+  return k ? k.decision : null;
+}
+
 // The chat is redrawn entry by entry: only entries that changed are
 // rebuilt, so a streaming reply doesn't redraw the whole conversation and
 // an open tool card stays open.
-const chatView = { root: null, list: null, keys: [], approvalKey: null, approval: null, working: null, setupKey: null };
+const chatView = { root: null, earlier: null, list: null, keys: [], firstN: null, approvalKey: null, approval: null, working: null, setupKey: null };
 
 // An approval's details: sentences as a list, code (an AUR package's
 // PKGBUILD) as a code block, cut and scrolled, never reflowed.
@@ -466,7 +557,21 @@ function verifiedBlock(v, rb) {
 }
 
 function approvalCard(a) {
-  const card = el("div", { class: "approval" + (a.floor ? " approval-floor" : "") });
+  const card = el("div", { class: "approval" + (a.floor ? " approval-floor" : ""), tabindex: "0", "aria-label": "Reeve is asking: " + a.summary });
+  // The TUI's keys, from the same table, once the card has the focus (a
+  // click on it, or Tab): never while typing in the message box.
+  card.addEventListener("keydown", (ev) => {
+    // A sheet or dialog over the chat has the keys: Esc closes it, and
+    // y/a/s/n answer nothing behind it.
+    if (document.querySelector(".modal:not([hidden])")) return;
+    const d = cardKey(a, ev);
+    if (!d) return;
+    // Esc with the Allow menu open closes the menu, as everywhere else.
+    if (ev.key === "Escape" && [...card.querySelectorAll(".menu")].some((m) => !m.hidden)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    call("answer", { id: a.id, decision: d });
+  });
   card.append(
     el(
       "div",
@@ -521,16 +626,28 @@ function approvalCard(a) {
   }
   buttons.append(el("span", { class: "fill" }), el("button", { type: "button", class: "btn btn-ghost-danger", onclick: () => call("answer", { id: a.id, decision: "deny", reason: reason.value }) }, "Deny"));
   card.append(el("label", { class: "approval-reason" }, el("span", {}, "Why not?"), reason), buttons);
+  const hints = cardKeyHints(a.keys).filter((h) => !a.floor || h.keys.join("") !== "Esc");
+  if (hints.length) {
+    const parts = [];
+    hints.forEach((h, i) => {
+      if (i) parts.push(" · ");
+      h.keys.forEach((k, j) => { if (j) parts.push(" or "); parts.push(el("kbd", {}, k)); });
+      parts.push(" " + h.label);
+    });
+    card.append(el("div", { class: "approval-keys" }, "With the card selected: ", parts));
+  }
   return card;
 }
 
 function drawChat(s, content) {
   if (!chatView.root || chatView.root.parentNode !== content) {
     chatView.list = el("div", { class: "chat-list" });
+    chatView.earlier = el("div", { class: "chat-earlier", hidden: true });
     chatView.approval = el("div", { class: "chat-approval" });
     chatView.working = el("div", { class: "working", hidden: true }, el("span", { class: "spinner" }), el("span", {}, "Reeve is working…"));
-    chatView.root = el("div", { class: "chat" }, chatView.list, chatView.working, chatView.approval);
+    chatView.root = el("div", { class: "chat" }, chatView.earlier, chatView.list, chatView.working, chatView.approval);
     chatView.keys = [];
+    chatView.firstN = null;
     chatView.approvalKey = null;
     chatView.setupKey = null;
     content.replaceChildren(chatView.root);
@@ -548,6 +665,7 @@ function drawChat(s, content) {
     if (chatView.setupKey !== key) {
       chatView.setupKey = key;
       chatView.keys = [];
+      chatView.firstN = null;
       list.replaceChildren(el("div", { class: "empty empty-setup" },
         el("span", { class: "mark mark-lg", "aria-hidden": "true" }),
         el("h2", {}, "Connect a model to start"),
@@ -558,7 +676,7 @@ function drawChat(s, content) {
         ...kept.map((e) => chatEntry(e, false)));
     }
   } else {
-    if (chatView.setupKey) { chatView.setupKey = null; list.replaceChildren(); chatView.keys = []; }
+    if (chatView.setupKey) { chatView.setupKey = null; list.replaceChildren(); chatView.keys = []; chatView.firstN = null; }
     // The step an approval is about: the last tool still without a result.
     let waitingAt = -1;
     if (s.approval) {
@@ -568,11 +686,32 @@ function drawChat(s, content) {
       }
     }
     const keys = s.chat.map((e, i) => JSON.stringify(e) + (i === waitingAt ? "|waiting" : ""));
-    // Entries dropped from the front (the window keeps the last few hundred).
-    while (chatView.keys.length && list.firstChild && chatView.keys.length > keys.length) {
-      list.firstChild.remove();
-      chatView.keys.shift();
+    // The window is sent the last few hundred entries: when the first one
+    // sent moves on, entries leave the front; when earlier ones were
+    // loaded, they go in at the front. Either way the view stays on the
+    // entry the reader was looking at: its place on screen is noted
+    // before, and the scroll put back after (whether or not the browser
+    // anchors the scroll itself).
+    const first = s.chat.length ? s.chat[0].n : 0;
+    let anchor = null, anchorTop = 0;
+    if (chatView.firstN !== null && chatView.keys.length && list.children.length === chatView.keys.length) {
+      const shift = chatView.firstN - first;
+      if (shift !== 0 && !nearBottom) {
+        const top = content.getBoundingClientRect().top;
+        for (let i = Math.max(0, -shift); i < list.children.length; i++) {
+          const r = list.children[i].getBoundingClientRect();
+          if (r.bottom > top) { anchor = list.children[i]; anchorTop = r.top; break; }
+        }
+      }
+      if (shift < 0) {
+        for (let i = 0; i < -shift && list.firstChild; i++) { list.firstChild.remove(); chatView.keys.shift(); }
+      } else if (shift > 0 && shift <= keys.length) {
+        const at = list.firstChild;
+        s.chat.slice(0, shift).forEach((e, i) => list.insertBefore(chatEntry(e, i === waitingAt), at));
+        chatView.keys.unshift(...keys.slice(0, shift));
+      }
     }
+    chatView.firstN = first;
     keys.forEach((k, i) => {
       if (chatView.keys[i] === k) return;
       const node = chatEntry(s.chat[i], i === waitingAt);
@@ -583,6 +722,17 @@ function drawChat(s, content) {
     while (list.children.length > keys.length) list.lastChild.remove();
     chatView.keys.length = keys.length;
     if (!s.chat.length && !list.children.length) list.append(el("div", { class: "empty" }, el("h2", {}, "What should Reeve look into?"), el("p", {}, "Ask about this machine, or ask Reeve to change something. Every change is approved by you first, receipted, and can usually be undone.")));
+    if (anchor && anchor.parentNode === list) content.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+  }
+  // Earlier entries of this session, fetched when asked for.
+  const earlier = setup ? 0 : s.chat_earlier || 0;
+  chatView.earlier.hidden = !earlier;
+  const ek = String(earlier);
+  if (chatView.earlier.dataset.n !== ek) {
+    chatView.earlier.dataset.n = ek;
+    chatView.earlier.replaceChildren(earlier
+      ? el("button", { type: "button", class: "btn btn-secondary btn-sm", onclick: () => call("chat_earlier") }, `Load earlier (${earlier} more)`)
+      : "");
   }
   chatView.working.hidden = !(s.busy && !s.streaming && !s.approval);
   const ak = s.approval ? JSON.stringify(s.approval) : null;

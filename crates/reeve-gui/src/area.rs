@@ -429,7 +429,7 @@ pub struct System {
     pub changed: bool,
     pub days: u32,
     pub loading: bool,
-    pub report: Option<Report>,
+    pub report: Option<Box<Report>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -440,6 +440,24 @@ pub struct Report {
     /// CPU % over the window, a point per bucket (`None`: no data).
     pub cpu: Vec<Option<f64>>,
     pub mem: Vec<Option<f64>>,
+    /// Peak °C per bucket (`None`: no data, or no sensor).
+    pub temp: Vec<Option<f64>>,
+    /// Bytes/s in per bucket.
+    pub rx: Vec<Option<f64>>,
+    /// The temperature chart's caption (`avg 52 · peak 81°C`, empty with
+    /// no sensor). The charts show the window, not the second: the board's
+    /// Health tile has the live numbers, so the page isn't redrawn each
+    /// second.
+    pub temp_caption: String,
+    /// The network chart's caption (`peak 2.3M/s`), its top in bytes/s,
+    /// and the top's label.
+    pub net_caption: String,
+    pub net_top: f64,
+    pub net_top_label: String,
+    /// Half the top, labelled.
+    pub net_mid_label: String,
+    /// Each disk's use and forecast, the TUI's "grows/day" and "full in".
+    pub disks: Vec<DiskRow>,
     pub coverage: f64,
     pub installed: Vec<String>,
     pub upgraded: Vec<String>,
@@ -451,6 +469,20 @@ pub struct Report {
     pub units_enabled: Vec<String>,
     pub units_disabled: Vec<String>,
     pub receipts: usize,
+}
+
+/// A disk on the Health page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DiskRow {
+    pub mount: String,
+    /// Used now, 0–1.
+    pub used: f64,
+    /// `+1.2G`, `—`.
+    pub grows: String,
+    /// `12 days`, `5 months`, `years`.
+    pub full_in: String,
+    /// Full within two months.
+    pub soon: bool,
 }
 
 // ── spend ───────────────────────────────────────────────────────────────────
@@ -632,6 +664,7 @@ fn names(p: &[reeve_observer::report::drift::Pkg]) -> Vec<String> {
 }
 
 fn report(r: &reeve_observer::report::Report) -> Report {
+    use reeve_app::vitals;
     use reeve_observer::report::Tone;
     let mut stats = vec![
         ("CPU %", r.cpu.min, r.cpu.avg, r.cpu.max),
@@ -667,6 +700,35 @@ fn report(r: &reeve_observer::report::Report) -> Report {
             .points
             .iter()
             .map(|(_, p)| p.as_ref().map(|p| p.mem))
+            .collect(),
+        temp: r
+            .points
+            .iter()
+            .map(|(_, p)| p.as_ref().and_then(|p| p.temp))
+            .collect(),
+        rx: r
+            .points
+            .iter()
+            .map(|(_, p)| p.as_ref().map(|p| p.rx))
+            .collect(),
+        temp_caption: r.temp.as_ref().map_or(String::new(), vitals::temp_caption),
+        net_caption: vitals::net_caption(r),
+        net_top: vitals::net_peak(r).max(1.0),
+        net_top_label: vitals::rate(vitals::net_peak(r).max(1.0)),
+        net_mid_label: vitals::rate(vitals::net_peak(r).max(1.0) / 2.0),
+        disks: r
+            .disks
+            .iter()
+            .map(|d| {
+                let f = vitals::forecast(d);
+                DiskRow {
+                    mount: d.mount.clone(),
+                    used: d.now,
+                    grows: f.grows,
+                    full_in: f.full_in,
+                    soon: f.soon,
+                }
+            })
             .collect(),
         coverage: r.coverage,
         installed: names(&d.installed),
@@ -917,7 +979,7 @@ pub fn of(v: &View) -> Option<Area> {
             changed: p.changed,
             days: p.days,
             loading: p.loading,
-            report: p.report.as_deref().map(report),
+            report: p.report.as_deref().map(|r| Box::new(report(r))),
         }),
         Overlay::Spend(p) => Area::Spend(Spend {
             range: match p.range {
@@ -1321,5 +1383,69 @@ mod tests {
             (2.0, 0.5, 30.0)
         );
         assert_eq!(s.caps.drafter, Some(1.0));
+    }
+
+    /// The Health page's history has the TUI's temperature and network
+    /// charts and its disk forecast, in the same words.
+    #[test]
+    fn health_history_has_temperature_network_and_the_disk_forecast() {
+        use reeve_observer::report::{DiskTrend, Point, Stat};
+        let home = tempfile::tempdir().unwrap();
+        let mut r = reeve_observer::report::gather(home.path(), 1);
+        let t = chrono::Utc::now();
+        r.points = vec![
+            (
+                t,
+                Some(Point {
+                    temp: Some(61.0),
+                    rx: 2_300_000.0,
+                    ..Default::default()
+                }),
+            ),
+            (t, None),
+            (
+                t,
+                Some(Point {
+                    temp: None,
+                    rx: 500.0,
+                    ..Default::default()
+                }),
+            ),
+        ];
+        r.temp = Some(Stat {
+            min: 40.0,
+            avg: 52.0,
+            max: 81.0,
+            max_at: None,
+        });
+        r.disks = vec![DiskTrend {
+            mount: "/home".into(),
+            now: 0.8,
+            total: 100 << 30,
+            used: 80 << 30,
+            per_day: 0.01,
+            days_to_full: Some(20.0),
+            series: vec![],
+        }];
+        let g = report(&r);
+        assert_eq!(g.temp, [Some(61.0), None, None]);
+        assert_eq!(g.rx, [Some(2_300_000.0), None, Some(500.0)]);
+        assert_eq!(g.temp_caption, "avg 52 · peak 81°C");
+        assert_eq!(g.net_caption, "peak 2.3M/s");
+        assert_eq!(g.net_top, 2_300_000.0);
+        assert_eq!(g.net_top_label, "2.3M/s");
+        assert_eq!(g.net_mid_label, "1.1M/s");
+        assert_eq!(
+            g.disks,
+            [DiskRow {
+                mount: "/home".into(),
+                used: 0.8,
+                grows: "+1.0G".into(),
+                full_in: "20 days".into(),
+                soon: true,
+            }]
+        );
+        r.temp = None;
+        assert_eq!(report(&r).temp_caption, "", "no sensor: no chart");
     }
 }
