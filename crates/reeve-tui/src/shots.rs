@@ -1058,6 +1058,28 @@ fn every_screen_fits_80x24() {
             &mut failed,
         );
     }
+
+    // A long target just copied: all of it in view, to select by hand.
+    let long =
+        "/etc/systemd/system/a-rather-long-unit-name-that-will-not-fit.service.d/override.conf";
+    let mut rc = Receipt::draft(
+        "s",
+        "file_write",
+        serde_json::json!({ "path": long }),
+        Tier::T2,
+    );
+    rc.seq = 7;
+    // Noon UTC: the same day in every zone the clock mask leaves alone.
+    rc.ts = "2026-12-01T12:00:00Z".parse().unwrap();
+    let mut p = crate::overlay::ReceiptsPanel::new(vec![rc]);
+    p.copied = Some(long.into());
+    let mut v = ledger();
+    v.overlays.push(Overlay::Receipts(p));
+    check(
+        "activity-copied-80x24",
+        &text(&frame(&v, &t, w, h)),
+        &mut failed,
+    );
     finish(failed);
 }
 

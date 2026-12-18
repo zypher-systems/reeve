@@ -359,6 +359,33 @@ impl Overlay {
         }
     }
 
+    /// The arrow keys move this panel's pick (or scroll it), so the wheel
+    /// over it may press them. Not where the arrows mean something else:
+    /// help closes on any key, the forms and the observer move between
+    /// fields, the key and password entries take text, and health and
+    /// what changed don't use them.
+    pub fn wheel_moves_pick(&self) -> bool {
+        match self {
+            Self::Providers(_)
+            | Self::Models(_)
+            | Self::Receipts(_)
+            | Self::Memory(_)
+            | Self::Findings(_)
+            | Self::Orders(_)
+            | Self::Spend(_)
+            | Self::Everything(_)
+            | Self::Needs(_)
+            | Self::Privacy(_) => !self.typing(),
+            Self::Key(_)
+            | Self::Add(_)
+            | Self::Password(_)
+            | Self::Observer(_)
+            | Self::System(_)
+            | Self::OrderForm(_)
+            | Self::Help => false,
+        }
+    }
+
     /// The tile this panel is, when it's one of the board's screens.
     pub fn tile(&self) -> Option<crate::view::Tile> {
         use crate::view::Tile;
@@ -404,6 +431,7 @@ impl Overlay {
             Self::Receipts(r) if r.list.typing => {
                 paste_line(&mut r.list.query, s, FILTER_MAX);
                 r.sel = settle(&r.shown(), r.sel);
+                r.scroll = 0;
             }
             _ => {}
         }
@@ -420,7 +448,10 @@ impl Overlay {
     pub fn select(&mut self, i: usize) -> bool {
         match self {
             Self::Providers(p) if i <= p.rows.len() => p.sel = i,
-            Self::Receipts(r) if r.items.get(i).is_some_and(|x| r.shows(x)) => r.sel = i,
+            Self::Receipts(r) if r.items.get(i).is_some_and(|x| r.shows(x)) => {
+                r.sel = i;
+                r.scroll = 0;
+            }
             Self::Findings(f) if f.items.get(i).is_some_and(|x| f.shows(x)) => {
                 f.sel = i;
                 f.scroll = 0;
@@ -475,6 +506,7 @@ impl Overlay {
             Self::Findings(f) => &mut f.scroll,
             Self::Needs(n) => &mut n.scroll,
             Self::Privacy(p) => &mut p.scroll,
+            Self::Receipts(r) => &mut r.scroll,
             _ => return false,
         };
         *scroll = if down {
@@ -686,6 +718,9 @@ pub struct ReceiptsPanel {
     /// The target last copied, shown in full under the receipt so it can
     /// be selected by hand where the terminal blocks OSC 52.
     pub copied: Option<String>,
+    /// Detail scroll (the wheel over the detail pane), back to the top
+    /// whenever the pick moves.
+    pub scroll: usize,
 }
 
 /// What the terminal says under a receipt whose target it copied. Some
@@ -756,6 +791,15 @@ impl ReceiptsPanel {
     }
 
     pub fn on_key(&mut self, k: KeyEvent) -> Action {
+        let before = self.sel;
+        let act = self.key(k);
+        if self.sel != before {
+            self.scroll = 0;
+        }
+        act
+    }
+
+    fn key(&mut self, k: KeyEvent) -> Action {
         if self.list.typing {
             if self.list.type_key(k) {
                 self.sel = settle(&self.shown(), self.sel);
@@ -1992,6 +2036,53 @@ mod tests {
         };
         assert_eq!(f.scroll, 0, "never above the top");
         assert!(!Overlay::Help.scroll_detail(true, 3));
+    }
+
+    #[test]
+    fn the_receipts_detail_scrolls_and_goes_back_up_when_the_pick_moves() {
+        use reeve_core::policy::Tier;
+        use reeve_core::receipts::Receipt;
+        let r = |seq| {
+            let mut r = Receipt::draft("s", "survey", serde_json::json!({}), Tier::T0);
+            r.seq = seq;
+            r
+        };
+        let mut o = Overlay::Receipts(ReceiptsPanel::new(vec![r(2), r(1)]));
+        assert!(o.scroll_detail(true, 3));
+        assert!(o.scroll_detail(true, 3));
+        let Overlay::Receipts(p) = &o else {
+            unreachable!()
+        };
+        assert_eq!(p.scroll, 6);
+        // A key that doesn't move the pick keeps the place.
+        o.on_key(key(KeyCode::Char('v')));
+        let Overlay::Receipts(p) = &o else {
+            unreachable!()
+        };
+        assert_eq!(p.scroll, 6);
+        o.on_key(key(KeyCode::Down));
+        let Overlay::Receipts(p) = &o else {
+            unreachable!()
+        };
+        assert_eq!((p.sel, p.scroll), (1, 0));
+        o.scroll_detail(true, 3);
+        assert!(o.select(0));
+        let Overlay::Receipts(p) = &o else {
+            unreachable!()
+        };
+        assert_eq!((p.sel, p.scroll), (0, 0));
+    }
+
+    #[test]
+    fn the_wheel_presses_arrows_only_where_they_move_a_pick() {
+        assert!(Overlay::Receipts(ReceiptsPanel::default()).wheel_moves_pick());
+        assert!(Overlay::Findings(FindingsPanel::default()).wheel_moves_pick());
+        let mut typing = FindingsPanel::default();
+        typing.list.typing = true;
+        assert!(!Overlay::Findings(typing).wheel_moves_pick());
+        assert!(!Overlay::Help.wheel_moves_pick(), "any key closes help");
+        assert!(!Overlay::Key(KeyEntry::new("openrouter", false)).wheel_moves_pick());
+        assert!(!Overlay::Add(AddForm::new()).wheel_moves_pick());
     }
 
     #[test]

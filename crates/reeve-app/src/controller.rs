@@ -1937,7 +1937,9 @@ impl App {
     /// The wheel over the chat, a list, or a detail pane: the chat scrolls
     /// three lines; a list moves its pick a row, as the arrow keys do; a
     /// detail scrolls three lines where it scrolls, and otherwise moves the
-    /// list beside it.
+    /// list beside it. Over a panel whose arrows don't move a pick (help,
+    /// a form, a key or password entry) it does nothing
+    /// ([`Overlay::wheel_moves_pick`]).
     pub fn wheel(&mut self, view: &mut View, over: Wheel, down: bool) {
         match over {
             Wheel::Chat => {
@@ -1956,9 +1958,10 @@ impl App {
                 {
                     return;
                 }
-                // Not while a filter or a secret is typed: the arrows end
-                // the typing there.
-                if view.overlays.last().is_none_or(Overlay::typing) {
+                // Only where the arrows move a pick: not while a filter or
+                // a secret is typed, not on a form, and not on help, which
+                // any key closes.
+                if !view.overlays.last().is_some_and(Overlay::wheel_moves_pick) {
                     return;
                 }
                 let code = if down { KeyCode::Down } else { KeyCode::Up };
@@ -2727,6 +2730,26 @@ mod tests {
             panic!()
         };
         assert_eq!((p.sel, p.scroll), (0, 0));
+    }
+
+    #[test]
+    fn the_wheel_leaves_help_and_the_forms_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let panels = [
+            Overlay::Help,
+            Overlay::Key(crate::overlay::KeyEntry::new("openrouter", false)),
+            Overlay::Add(crate::overlay::AddForm::new()),
+        ];
+        for o in panels {
+            view.overlays = vec![o.clone()];
+            for down in [true, false] {
+                app.wheel(&mut view, Wheel::List, down);
+                app.wheel(&mut view, Wheel::Detail, down);
+            }
+            assert_eq!(view.overlays, vec![o], "the wheel changed nothing");
+        }
     }
 
     #[test]

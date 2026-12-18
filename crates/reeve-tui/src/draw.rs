@@ -938,9 +938,103 @@ mod tests {
         v.overlays = vec![Overlay::Receipts(p)];
         let s = render(&v, 140, 36);
         assert!(s.contains("OSC 52"), "{s}");
-        // The whole target once more, wrapped, its end included.
+        // The whole target, wrapped, its end included; it stands in for
+        // the "tool target" lines, so the count stays.
         let ends = |s: &str| s.matches("override.conf").count();
-        assert_eq!(ends(&s), ends(&before) + 1, "{s}");
+        assert_eq!(ends(&s), ends(&before), "{s}");
+    }
+
+    #[test]
+    fn a_copied_target_is_whole_and_every_key_is_there_at_80x24() {
+        use crate::mouse::{Mouse, on_mouse};
+        use crate::overlay::{Overlay, ReceiptsPanel};
+        use reeve_core::receipts::Receipt;
+        let long =
+            "/etc/systemd/system/a-rather-long-unit-name-that-will-not-fit.service.d/override.conf";
+        let r = Receipt::draft(
+            "s",
+            "file_write",
+            serde_json::json!({ "path": long }),
+            reeve_core::policy::Tier::T2,
+        );
+        let mut p = ReceiptsPanel::new(vec![r]);
+        p.copied = Some(long.into());
+        let mut v = View::new(HostInfo::default());
+        v.overlays.push(Overlay::Receipts(p));
+        // The detail pane's rows from the note to the tool's name, joined:
+        // the copied target, all of it in view.
+        let shown = |v: &View, t: &Theme| {
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| draw(f, v, t)).unwrap();
+            let buf = term.backend().buffer().clone();
+            let (dx, _) = find(v, 80, 24, "receipt #", 0);
+            let rows: Vec<String> = (0..24)
+                .map(|y| (dx..80).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            let from = rows.iter().position(|r| r.contains("select it here:"));
+            let from = from.expect("the note is drawn") + 1;
+            let mut got = String::new();
+            for r in &rows[from..] {
+                let r: String = r
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || "/._-".contains(*c))
+                    .collect();
+                if r == "file_write" {
+                    return got;
+                }
+                got.push_str(&r);
+            }
+            panic!("the pane ends inside the target: {got:?}");
+        };
+        for t in [Theme::slate(), Theme::brass()] {
+            assert_eq!(shown(&v, &t), long, "the whole target is in view");
+        }
+        let s = render(&v, 80, 24);
+        for k in [" c  copy ", " s  search ", " ?  ask"] {
+            assert!(s.contains(k), "{k:?} fell off the footer:\n{s}");
+        }
+        // The wheel over the detail scrolls it, so a longer one is reached.
+        let (mut app, _dir, _rx) = app_for_wheel();
+        let (dx, dy) = find(&v, 80, 24, "receipt #", 0);
+        on_mouse(&mut app, &mut v, Mouse::WheelDown, dx, dy);
+        assert!(matches!(v.overlays.last(), Some(Overlay::Receipts(p)) if p.scroll == 3));
+        // Wide enough, the long words.
+        let wide = render(&v, 160, 40);
+        assert!(wide.contains("copy the target") && wide.contains("ask about it"));
+    }
+
+    type Started = (
+        reeve_app::App,
+        tempfile::TempDir,
+        std::sync::mpsc::Receiver<reeve_app::UiMsg>,
+    );
+
+    fn app_for_wheel() -> Started {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _v, rx) = reeve_app::App::start(
+            reeve_core::config::Config::default(),
+            dir.path().to_path_buf(),
+            "tui",
+        )
+        .unwrap();
+        (app, dir, rx)
+    }
+
+    #[test]
+    fn the_wheel_over_help_leaves_it_open() {
+        use crate::mouse::{Mouse, on_mouse};
+        use crate::overlay::Overlay;
+        let (mut app, _dir, _rx) = app_for_wheel();
+        let mut v = View::new(HostInfo::default());
+        v.overlays.push(Overlay::Help);
+        render(&v, 160, 44);
+        assert!(matches!(
+            crate::mouse::pane_at(80, 22),
+            Some(crate::mouse::Hit::Pane(_))
+        ));
+        on_mouse(&mut app, &mut v, Mouse::WheelDown, 80, 22);
+        on_mouse(&mut app, &mut v, Mouse::WheelUp, 80, 22);
+        assert_eq!(v.overlays, vec![Overlay::Help]);
     }
 
     #[test]

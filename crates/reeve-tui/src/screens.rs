@@ -124,6 +124,17 @@ fn keys(pairs: &[(&str, &str)], t: &Theme) -> Line<'static> {
     Line::from(hints(pairs, t))
 }
 
+/// `long`'s hints if they fit in `w` columns, otherwise `short`'s (the
+/// same keys in fewer words), so no key falls off the end.
+fn fit_keys(long: &[(&str, &str)], short: &[(&str, &str)], w: usize, t: &Theme) -> Line<'static> {
+    let line = keys(long, t);
+    if line.width() <= w {
+        line
+    } else {
+        keys(short, t)
+    }
+}
+
 fn ago(t: DateTime<Utc>) -> String {
     let s = (Utc::now() - t).num_seconds().max(0);
     match s {
@@ -761,11 +772,30 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
             ],
             dw,
         ));
-        for l in plain_wrap(&format!("{} {}", rc.tool, rc.target()), dw)
-            .into_iter()
-            .take(3)
-        {
-            out.push(Line::from(Span::styled(l, Style::default().fg(t.code))));
+        // Just copied: the whole target, first under the title so it's in
+        // view, to select by hand where the terminal blocked OSC 52. It
+        // stands in for the cut-short "tool target" lines.
+        if p.copied.as_deref() == Some(rc.target().as_str()) {
+            for l in plain_wrap(crate::overlay::COPIED_NOTE, dw) {
+                out.push(Line::from(Span::styled(l, Style::default().fg(t.good))));
+            }
+            for l in crate::draw::char_wrap(&rc.target(), dw) {
+                out.push(Line::from(Span::styled(
+                    l,
+                    Style::default().fg(t.code).bg(t.code_bg),
+                )));
+            }
+            out.push(Line::from(Span::styled(
+                truncate(&rc.tool, dw),
+                Style::default().fg(t.code),
+            )));
+        } else {
+            for l in plain_wrap(&format!("{} {}", rc.tool, rc.target()), dw)
+                .into_iter()
+                .take(3)
+            {
+                out.push(Line::from(Span::styled(l, Style::default().fg(t.code))));
+            }
         }
         let exit = rc
             .outcome
@@ -785,20 +815,6 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
             ),
             t.ghost(),
         )));
-        // Just copied: the whole target, to select by hand where the
-        // terminal blocked OSC 52.
-        if p.copied.as_deref() == Some(rc.target().as_str()) {
-            out.push(Line::raw(""));
-            for l in plain_wrap(crate::overlay::COPIED_NOTE, dw) {
-                out.push(Line::from(Span::styled(l, Style::default().fg(t.good))));
-            }
-            for l in crate::draw::char_wrap(&rc.target(), dw) {
-                out.push(Line::from(Span::styled(
-                    l,
-                    Style::default().fg(t.code).bg(t.code_bg),
-                )));
-            }
-        }
         out.push(Line::raw(""));
         out.push(field("result", rc.outcome.summary.clone(), t.text()));
         if let Some(why) = &rc.why {
@@ -860,11 +876,17 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
         }
     }
     let _ = v;
+    // The wheel scrolls the detail (a long target, copied, can run past
+    // its foot); the last line always stays.
+    let skip = p.scroll.min(out.len().saturating_sub(1));
+    let out: Vec<Line> = out.into_iter().skip(skip).collect();
     f.render_widget(Paragraph::new(out), detail);
-    let mut foot_line = keys(
-        if p.list.typing {
-            &[("⏎", "keep these words"), ("esc", "clear them")]
-        } else {
+    let mut foot_line = if p.list.typing {
+        keys(&[("⏎", "keep these words"), ("esc", "clear them")], t)
+    } else {
+        // Every key stays on the line, so each keeps its button: the
+        // short words where the long ones don't fit.
+        fit_keys(
             &[
                 ("↑↓", "move"),
                 ("u", "undo"),
@@ -873,10 +895,20 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
                 ("f", "filter"),
                 ("s", "search"),
                 ("?", "ask about it"),
-            ]
-        },
-        t,
-    );
+            ],
+            &[
+                ("↑↓", "move"),
+                ("u", "undo"),
+                ("c", "copy"),
+                ("v", "verify"),
+                ("f", "filter"),
+                ("s", "search"),
+                ("?", "ask"),
+            ],
+            foot.width as usize,
+            t,
+        )
+    };
     match &p.note {
         Some(Ok(m)) => foot_line.spans.push(Span::styled(
             format!("   ✓ {m}"),
