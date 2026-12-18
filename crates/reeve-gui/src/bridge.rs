@@ -26,14 +26,15 @@ pub const STATE_EVENT: &str = "state";
 pub const NOTICE_EVENT: &str = "notice";
 
 /// What the window asks of the controller.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Cmd {
     /// The page loaded (or reloaded): send the state even if unchanged.
     Hello,
     /// Open a sidebar item by id (`chat`, `board`, `needs`, …).
     Open(String),
-    /// Send a message to Reeve.
-    Send(String),
+    /// Send a message to Reeve. `reply` hears whether it was taken: the
+    /// composer clears its box only then (see [`ask_send`]).
+    Send { text: String, reply: Option<Reply> },
     /// Stop the running turn.
     Stop,
     /// Start a new session.
@@ -61,6 +62,65 @@ pub enum Cmd {
     Pick { index: usize, round: u64 },
     /// Save the file open in the window's editor (`None`: close it).
     EditSave(Option<String>),
+}
+
+/// Where the answer to the window's send goes.
+#[derive(Debug, Clone)]
+pub struct Reply(pub Sender<Result<(), Refused>>);
+
+/// Why a message wasn't taken. The window keeps the text in its box.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Refused {
+    pub message: String,
+    /// Refused because a turn is running: the composer says to send it
+    /// again when Reeve is done (the state's `busy_hinted`), as the TUI does.
+    pub busy: bool,
+}
+
+impl Refused {
+    fn because(message: impl Into<String>) -> Self {
+        Refused {
+            message: message.into(),
+            busy: false,
+        }
+    }
+}
+
+/// Hand `text` to the controller and wait for its answer. No answer (the
+/// controller is gone, or dropped the request) is a refusal, never a send,
+/// so the window never clears text that went nowhere.
+pub fn ask_send(cmds: &Sender<Cmd>, text: String) -> Result<(), Refused> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gone = || Refused::because("Reeve isn't running in this window. Nothing was sent.");
+    cmds.send(Cmd::Send {
+        text,
+        reply: Some(Reply(tx)),
+    })
+    .map_err(|_| gone())?;
+    rx.recv().unwrap_or_else(|_| Err(gone()))
+}
+
+/// Send what the window's composer sent: a command typed whole, or a
+/// message for Reeve. Refused, the text stays in the window's box.
+fn send_text(app: &mut App, view: &mut View, text: String) -> Result<(), Refused> {
+    // A command typed whole (`/observer`) does what it does in the TUI,
+    // rather than going to the model as words.
+    if let Some(c) = reeve_app::overlay::COMMANDS
+        .iter()
+        .find(|c| c.name == text.trim())
+    {
+        if app.pw_reply.is_some() {
+            return Err(Refused::because("Answer sudo's password question first."));
+        }
+        app.perform(view, Action::Command(c.name));
+        return Ok(());
+    }
+    app.send_message(view, text).map_err(|message| Refused {
+        message,
+        busy: view.busy,
+    })?;
+    app.go(view, reeve_app::view::Screen::Chat);
+    Ok(())
 }
 
 /// The event that opens the window's editor.
@@ -469,21 +529,15 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<Option<String>
             let screen = state::screen_for(&id).ok_or_else(|| format!("no such area: {id}"))?;
             app.go(view, screen);
         }
-        Cmd::Send(text) => {
-            // A command typed whole (`/observer`) does what it does in the
-            // TUI, rather than going to the model as words.
-            if let Some(c) = reeve_app::overlay::COMMANDS
-                .iter()
-                .find(|c| c.name == text.trim())
-            {
-                if app.pw_reply.is_some() {
-                    return Err("Answer sudo's password question first.".into());
+        Cmd::Send { text, reply } => {
+            let sent = send_text(app, view, text);
+            match reply {
+                // The window hears the answer, and keeps or clears its box.
+                Some(Reply(tx)) => {
+                    let _ = tx.send(sent);
                 }
-                app.perform(view, Action::Command(c.name));
-                return Ok(None);
+                None => sent.map_err(|r| r.message)?,
             }
-            app.send_message(view, text)?;
-            app.go(view, reeve_app::view::Screen::Chat);
         }
         Cmd::Stop => app.stop(view),
         Cmd::NewSession => app.new_session(view),
@@ -941,8 +995,16 @@ fn blocked(why: String, handle: &AppHandle, cmds: &Receiver<Cmd>) {
     let s = state::blocked(why);
     send(handle, &s);
     while let Ok(cmd) = cmds.recv() {
-        if cmd == Cmd::Hello {
-            send(handle, &s);
+        match cmd {
+            Cmd::Hello => send(handle, &s),
+            Cmd::Send {
+                reply: Some(Reply(tx)),
+                ..
+            } => {
+                let why = s.blocked.clone().unwrap_or_default();
+                let _ = tx.send(Err(Refused::because(why)));
+            }
+            _ => {}
         }
     }
 }
@@ -1648,7 +1710,15 @@ mod tests {
         let (mut app, mut view) = test_app(dir.path());
         view.ready = true;
         handle_cmd(&mut app, &mut view, Cmd::NewSession).unwrap();
-        handle_cmd(&mut app, &mut view, Cmd::Send("is the disk ok?".into())).unwrap();
+        handle_cmd(
+            &mut app,
+            &mut view,
+            Cmd::Send {
+                text: "is the disk ok?".into(),
+                reply: None,
+            },
+        )
+        .unwrap();
         app.receive(&mut view, reeve_app::UiMsg::SessionReset("s2".into()));
         assert_eq!(asked(&view, "is the disk ok?"), 1);
         assert!(state::of(&view).busy, "Stop stays up: the question runs");
@@ -1658,7 +1728,15 @@ mod tests {
             reeve_app::UiMsg::Agent(reeve_core::agent::AgentEvent::TurnDone { truncated: false }),
         );
         handle_cmd(&mut app, &mut view, Cmd::NewSession).unwrap();
-        handle_cmd(&mut app, &mut view, Cmd::Send("and memory?".into())).unwrap();
+        handle_cmd(
+            &mut app,
+            &mut view,
+            Cmd::Send {
+                text: "and memory?".into(),
+                reply: None,
+            },
+        )
+        .unwrap();
         app.receive(&mut view, reeve_app::UiMsg::ResetFailed("no".into()));
         assert_eq!(asked(&view, "and memory?"), 1);
         assert_eq!(asked(&view, "is the disk ok?"), 1);
@@ -1670,7 +1748,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut view) = test_app(dir.path());
         view.ready = true;
-        handle_cmd(&mut app, &mut view, Cmd::Send("A".into())).unwrap();
+        handle_cmd(
+            &mut app,
+            &mut view,
+            Cmd::Send {
+                text: "A".into(),
+                reply: None,
+            },
+        )
+        .unwrap();
         let a = app.turn;
         // A ended on the worker; the window still shows Stop and it's pressed.
         handle_cmd(&mut app, &mut view, Cmd::Stop).unwrap();
@@ -1679,10 +1765,81 @@ mod tests {
             &mut view,
             reeve_app::UiMsg::Agent(AgentEvent::TurnDone { truncated: false }),
         );
-        handle_cmd(&mut app, &mut view, Cmd::Send("B".into())).unwrap();
+        handle_cmd(
+            &mut app,
+            &mut view,
+            Cmd::Send {
+                text: "B".into(),
+                reply: None,
+            },
+        )
+        .unwrap();
         let b = app.turn;
         assert!(b != a && app.cancel.is_stopped(a) && !app.cancel.is_stopped(b));
         handle_cmd(&mut app, &mut view, Cmd::Stop).unwrap();
         assert!(app.cancel.is_stopped(b));
+    }
+
+    /// Send `text` as the window does, and hear the answer.
+    fn window_sends(app: &mut App, view: &mut View, text: &str) -> Result<(), Refused> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        handle_cmd(
+            app,
+            view,
+            Cmd::Send {
+                text: text.into(),
+                reply: Some(Reply(tx)),
+            },
+        )
+        .unwrap();
+        rx.try_recv().expect("every send is answered")
+    }
+
+    /// The window clears its box only on `Ok` (#152): a refusal says why,
+    /// and one made because a turn runs says to send again when done.
+    #[test]
+    fn the_windows_send_is_answered_and_a_busy_refusal_says_send_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        let no = window_sends(&mut app, &mut view, "hello").unwrap_err();
+        assert!(!no.busy && no.message.contains("connected"), "{no:?}");
+        assert!(!state::of(&view).busy_hinted);
+        view.ready = true;
+        window_sends(&mut app, &mut view, "is the disk ok?").unwrap();
+        assert_eq!(asked(&view, "is the disk ok?"), 1);
+        let busy = window_sends(&mut app, &mut view, "and memory?").unwrap_err();
+        assert!(busy.busy, "{busy:?}");
+        assert_eq!(asked(&view, "and memory?"), 0, "nothing sent");
+        assert!(state::of(&view).busy_hinted, "the composer says it waits");
+        // Once the turn ends the hint goes; the next send is taken once.
+        app.receive(
+            &mut view,
+            reeve_app::UiMsg::Agent(reeve_core::agent::AgentEvent::TurnDone { truncated: false }),
+        );
+        assert!(!state::of(&view).busy_hinted);
+        window_sends(&mut app, &mut view, "and memory?").unwrap();
+        assert_eq!(asked(&view, "and memory?"), 1);
+        // A question during New session is held, and taken: `Ok`.
+        app.receive(
+            &mut view,
+            reeve_app::UiMsg::Agent(reeve_core::agent::AgentEvent::TurnDone { truncated: false }),
+        );
+        handle_cmd(&mut app, &mut view, Cmd::NewSession).unwrap();
+        window_sends(&mut app, &mut view, "held?").unwrap();
+        assert_eq!(asked(&view, "held?"), 1);
+    }
+
+    /// A send nobody answers is a refusal, never a send: the window keeps
+    /// its text.
+    #[test]
+    fn a_send_the_controller_never_answers_fails_closed() {
+        let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
+        drop(rx);
+        assert!(ask_send(&tx, "hi".into()).is_err(), "controller gone");
+        let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
+        let t = std::thread::spawn(move || drop(rx.recv().unwrap()));
+        let r = ask_send(&tx, "hi".into());
+        t.join().unwrap();
+        assert!(r.is_err_and(|e| !e.busy), "dropped unanswered");
     }
 }

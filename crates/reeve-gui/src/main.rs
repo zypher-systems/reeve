@@ -29,10 +29,23 @@ fn open(id: String, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
     let _ = cmds.send(Cmd::Open(id));
 }
 
-/// Send a message to Reeve.
+/// Send a message to Reeve, and say whether it was taken: the composer
+/// clears its box only on `Ok` (a question held through New session is
+/// taken). Waited for off the main thread.
 #[tauri::command]
-fn send(text: String, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
-    let _ = cmds.send(Cmd::Send(text));
+async fn send(
+    text: String,
+    cmds: tauri::State<'_, mpsc::Sender<Cmd>>,
+) -> Result<(), bridge::Refused> {
+    let cmds = cmds.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || bridge::ask_send(&cmds, text))
+        .await
+        .unwrap_or_else(|_| {
+            Err(bridge::Refused {
+                message: "Reeve couldn't take that message. Nothing was sent.".into(),
+                busy: false,
+            })
+        })
 }
 
 /// Stop the running turn.
