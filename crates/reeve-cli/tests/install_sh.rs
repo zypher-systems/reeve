@@ -220,3 +220,253 @@ fn the_tray_restart_clears_its_start_limit_first() {
         "systemctl --user reset-failed reeve-tray.service >/dev/null 2>&1 || true"
     );
 }
+
+/// Run `body` in `sh` with install.sh's own helpers defined, passing
+/// `args` as `$1…`: its stdout, or `None` when it exits non-zero.
+fn with_helpers(body: &str, args: &[&str]) -> Option<String> {
+    let script = format!(
+        "set -eu\n{}{}{}{}{body}\n",
+        sh_fn("systemd_quote"),
+        sh_fn("desktop_quote"),
+        sh_fn("replace_line"),
+        line_starts_fn(),
+    );
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .args(args)
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8(out.stdout).unwrap())
+}
+
+const PACKAGED_REEVED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packaging/systemd/reeved.service"
+);
+
+/// The unit install.sh writes for `$1` (a bindir): its reeved.service with
+/// the ExecStart line replaced the way the script replaces it.
+fn sh_unit(bindir: &str) -> Option<String> {
+    let line = sh_line("replace_line \"$src/reeved.service\"")
+        .replace("$src/reeved.service", "$2")
+        .replace("$tmp/reeved.service", "/dev/stdout");
+    with_helpers(
+        &format!("bindir=$1\nreeve_q=$(systemd_quote \"$bindir/reeve\")\n{line}"),
+        &[bindir, PACKAGED_REEVED],
+    )
+}
+
+/// A bindir with spaces, `%`, `$`, `|` and `&` reaches install.sh's units as
+/// the one path it is, in the same words `reeve daemon install` writes, and
+/// `reeve doctor` reads it back (#151).
+#[test]
+fn a_bindir_with_spaces_reaches_the_units_as_one_word() {
+    let d = tempfile::tempdir().unwrap();
+    for bindir in [
+        "/usr/local/bin",
+        "/home/a b/.local/bin",
+        "/opt/100% sure %h/bin",
+        "/opt/$HOME ${X}/bin",
+        "/opt/a|b & c;d/bin",
+        "/opt/ünï/bin",
+    ] {
+        let exe = format!("{bindir}/reeve");
+        let unit = sh_unit(bindir).unwrap_or_else(|| panic!("{bindir}: refused"));
+        let line = unit.lines().find(|l| l.starts_with("ExecStart=")).unwrap();
+        // The same line `reeve daemon install` writes for that binary.
+        let ours = reeve_observer::service::unit_text(Path::new(&exe), None).unwrap();
+        assert!(ours.lines().any(|l| l == line), "{line}\n{ours}");
+        assert_eq!(
+            unit.lines().filter(|l| l.starts_with("ExecStart")).count(),
+            1
+        );
+        assert!(unit.contains("Reeve observer"), "the uninstall's mark");
+        let p = d.path().join("reeved.service");
+        std::fs::write(&p, &unit).unwrap();
+        assert_eq!(
+            reeve_observer::service::unit_exec(&p),
+            Some(exe.clone().into())
+        );
+        // The uninstall finds this install's units, `reeve daemon
+        // install`'s too, and not another bindir's.
+        let q = with_helpers("systemd_quote \"$1\"", &[&exe]).unwrap();
+        assert!(line_starts(&p, &format!("ExecStart={q} ")), "{q}");
+        let other = with_helpers("systemd_quote \"$1\"", &[&format!("{bindir}x/reeve")]).unwrap();
+        assert!(!line_starts(&p, &format!("ExecStart={other} ")));
+        std::fs::write(&p, &ours).unwrap();
+        assert!(line_starts(&p, &format!("ExecStart={q} ")), "{ours}");
+        // The tray icon's unit runs this bindir's reeve-gui, and the
+        // uninstall finds it.
+        let tray = sh_line("replace_line \"$gsrc/reeve-tray.service\"")
+            .replace("$gsrc/reeve-tray.service", "$2")
+            .replace("$tmp/reeve-tray.service", "/dev/stdout");
+        let tray = with_helpers(
+            &format!("bindir=$1\ngui_q=$(systemd_quote \"$bindir/reeve-gui\")\n{tray}"),
+            &[bindir, PACKAGED_TRAY],
+        )
+        .unwrap();
+        let gui = format!("{bindir}/reeve-gui");
+        let q = with_helpers("systemd_quote \"$1\"", &[&gui]).unwrap();
+        assert!(
+            tray.lines().any(|l| l == format!("ExecStart={q} \"tray\"")),
+            "{tray}"
+        );
+        assert!(tray.contains("PartOf=reeved.service"), "{tray}");
+        std::fs::write(&p, &tray).unwrap();
+        assert_eq!(reeve_observer::service::unit_exec(&p), Some(gui.into()));
+    }
+}
+
+const PACKAGED_TRAY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packaging/systemd/reeve-tray.service"
+);
+
+/// A bindir systemd won't run a command from is refused, never written
+/// into a unit that fails to load (#151).
+#[test]
+fn a_bindir_systemd_refuses_is_refused() {
+    for bindir in [
+        "/opt/say \"hi\"/bin",
+        "/opt/it's/bin",
+        "/opt/back\\slash/bin",
+        "/opt/a*b/bin",
+        "/opt/a?b/bin",
+        "/opt/a[1]/bin",
+        "/opt/line\nExecStartPre=/bin/evil/bin",
+        "/opt/tab\there/bin",
+    ] {
+        assert_eq!(sh_unit(bindir), None, "{bindir:?}");
+        assert!(
+            reeve_observer::service::unit_text(Path::new(&format!("{bindir}/reeve")), None)
+                .is_err(),
+            "{bindir:?}"
+        );
+    }
+    // And the script says so before installing anything.
+    let check = SCRIPT
+        .find("if [ \"$service\" -eq 1 ] && [ -z \"$reeve_q\" ]; then")
+        .expect("install.sh refuses a bindir no unit can run");
+    assert!(check < SCRIPT.find("as_root install -m 755").unwrap());
+}
+
+/// How a desktop entry's `Exec=` is read: the string's own escapes first
+/// (`\\` is `\`), then `%%` is `%`, then the words as the spec quotes them
+/// (inside double quotes, `\` escapes `"`, `` ` ``, `$` and `\`).
+fn desktop_exec(value: &str) -> Vec<String> {
+    let mut s = String::new();
+    let mut it = value.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.next().expect("an escape ends the value") {
+                '\\' => s.push('\\'),
+                e => panic!("\\{e} in {value}"),
+            }
+        } else {
+            s.push(c);
+        }
+    }
+    let s = s.replace("%%", "\u{0}");
+    assert!(!s.contains('%'), "a field code: {value}");
+    let s = s.replace('\u{0}', "%");
+    let (mut out, mut cur, mut quoted, mut word) = (vec![], String::new(), false, false);
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word = true;
+            }
+            '\\' if quoted => {
+                let e = it.next().unwrap();
+                assert!(matches!(e, '"' | '`' | '$' | '\\'), "\\{e}: {value}");
+                cur.push(e);
+            }
+            c if c == ' ' && !quoted => {
+                if word {
+                    out.push(std::mem::take(&mut cur));
+                    word = false;
+                }
+            }
+            c => {
+                assert!(
+                    quoted || !"\"'\\><~|&;$*?#()`".contains(c),
+                    "{c} unquoted: {value}"
+                );
+                cur.push(c);
+                word = true;
+            }
+        }
+    }
+    assert!(!quoted, "an open quote: {value}");
+    if word {
+        out.push(cur);
+    }
+    out
+}
+
+/// The window's desktop entry runs the reeve-gui under any bindir, quoted
+/// the way desktop entries are, and the uninstall finds it again (#151).
+#[test]
+fn the_desktop_entry_names_the_window_as_one_word() {
+    let d = tempfile::tempdir().unwrap();
+    let src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packaging/desktop/systems.zypher.reeve.desktop"
+    );
+    let line = sh_line("replace_line \"$gsrc/systems.zypher.reeve.desktop\"")
+        .replace("$gsrc/systems.zypher.reeve.desktop", "$2")
+        .replace("$tmp/reeve.desktop", "/dev/stdout");
+    for bindir in [
+        "/usr/local/bin",
+        "/home/a b/.local/bin",
+        "/opt/say \"hi\" `id` $HOME/bin",
+        "/opt/back\\slash\\/bin",
+        "/opt/it's & | ;/bin",
+    ] {
+        let entry = with_helpers(
+            &format!("bindir=$1\nentry_q=$(desktop_quote \"$bindir/reeve-gui\")\n{line}"),
+            &[bindir, src],
+        )
+        .unwrap_or_else(|| panic!("{bindir}: refused"));
+        let exec = entry
+            .lines()
+            .find_map(|l| l.strip_prefix("Exec="))
+            .expect("an Exec line");
+        assert_eq!(
+            desktop_exec(exec),
+            [format!("{bindir}/reeve-gui")],
+            "{exec}"
+        );
+        assert!(entry.contains("[Desktop Entry]"), "{entry}");
+        let p = d.path().join("reeve.desktop");
+        std::fs::write(&p, &entry).unwrap();
+        let found = with_helpers(
+            "q=$(desktop_quote \"$1\") && grep -qxF \"Exec=$q\" \"$2\"",
+            &[&format!("{bindir}/reeve-gui"), p.to_str().unwrap()],
+        );
+        assert!(found.is_some(), "{exec}");
+    }
+    // GLib looks for the program before it reads `%%` as `%`, so no entry
+    // can start one whose path holds a `%`; a control character can't be
+    // held at all. Both are refused, and before anything is installed.
+    for bad in [
+        "/opt/a\nb/reeve-gui",
+        "/opt/100%/reeve-gui",
+        "/opt/%f/reeve-gui",
+    ] {
+        assert_eq!(
+            with_helpers("desktop_quote \"$1\"", &[bad]),
+            None,
+            "{bad:?}"
+        );
+    }
+    let check = SCRIPT
+        .find("if [ \"$gui\" -eq 1 ] && [ -z \"$entry_q\" ]; then")
+        .expect("install.sh refuses a bindir no entry can run");
+    assert!(check < SCRIPT.find("as_root install -m 755").unwrap());
+}

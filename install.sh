@@ -58,6 +58,37 @@ line_starts() {
     return 1
 }
 
+# $1 as one word of a systemd unit's ExecStart= line, the way `reeve daemon
+# install` writes it: in double quotes, with % doubled so it isn't read as
+# a specifier. systemd refuses a command's path holding a quote, a
+# backslash or a glob character (* ? [), and no unit line can hold a
+# control character, so those fail rather than write a unit that won't load.
+systemd_quote() {
+    case "$1" in
+        *[\"\'\\*?[]* | *[[:cntrl:]]*) return 1 ;;
+    esac
+    printf '"%s"' "$(printf '%s.' "$1" | sed 's/%/%%/g' | sed '$ s/\.$//')"
+}
+# $1 as the program of a desktop entry's Exec= line: in double quotes, with
+# " ` $ and \ escaped, and each \ doubled again for the entry's own string
+# escapes. A % fails: GLib looks for the program before it reads %% as %,
+# so no entry can run a program whose path holds one (GLib 2.90); nor can
+# an entry hold a control character.
+desktop_quote() {
+    case "$1" in *%* | *[[:cntrl:]]*) return 1 ;; esac
+    printf '"%s"' "$(printf '%s.' "$1" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' | sed '$ s/\.$//')"
+}
+# Copy file $1 to $2 with every line starting $3 replaced by the line $4.
+# Text, not a sed replacement: a bindir can hold | & and the like.
+replace_line() {
+    while IFS= read -r l || [ -n "$l" ]; do
+        case "$l" in
+            "$3"*) printf '%s\n' "$4" ;;
+            *) printf '%s\n' "$l" ;;
+        esac
+    done < "$1" > "$2"
+}
+
 mode=system
 prefix=""
 version="${REEVE_VERSION:-}"
@@ -125,6 +156,12 @@ user_systemd() {
     [ "$(id -u)" -ne 0 ] && systemctl --user show-environment >/dev/null 2>&1
 }
 
+# The binaries as the units and the desktop entry name them; empty when no
+# unit could run them from this bindir.
+reeve_q=$(systemd_quote "$bindir/reeve") || reeve_q=""
+gui_q=$(systemd_quote "$bindir/reeve-gui") || gui_q=""
+entry_q=$(desktop_quote "$bindir/reeve-gui") || entry_q=""
+
 if [ "$uninstall" -eq 1 ]; then
     # Stop reeved only when it runs the copy being removed: another install's
     # observer (a system one, say, during a --user uninstall) keeps running.
@@ -135,7 +172,7 @@ if [ "$uninstall" -eq 1 ]; then
         f="$d/reeved.service"
         # Only the unit for the copy being removed: another install's (a
         # system one during a --user uninstall, or the reverse) stays.
-        if [ -f "$f" ] && grep -qF "$MARK" "$f" && line_starts "$f" "ExecStart=$bindir/reeve "; then
+        if [ -f "$f" ] && grep -qF "$MARK" "$f" && { line_starts "$f" "ExecStart=$bindir/reeve " || { [ -n "$reeve_q" ] && line_starts "$f" "ExecStart=$reeve_q "; }; }; then
             case "$f" in
                 "$HOME"/*) rm -f "$f" ;;
                 *) as_root rm -f "$f" ;;
@@ -146,7 +183,7 @@ if [ "$uninstall" -eq 1 ]; then
     # The tray icon's unit and drop-in, where they run this bindir's window.
     for d in "$unitdir" /usr/local/lib/systemd/user /etc/systemd/user "${XDG_DATA_HOME:-$HOME/.local/share}/systemd/user"; do
         f="$d/reeve-tray.service"
-        if [ -f "$f" ] && grep -qF "ExecStart=$bindir/reeve-gui tray" "$f"; then
+        if [ -f "$f" ] && { grep -qF "ExecStart=$bindir/reeve-gui tray" "$f" || { [ -n "$gui_q" ] && line_starts "$f" "ExecStart=$gui_q "; }; }; then
             user_systemd && systemctl --user stop reeve-tray.service >/dev/null 2>&1 || true
             for t in "$f" "$d/reeved.service.d/tray.conf"; do
                 [ -f "$t" ] || continue
@@ -157,7 +194,7 @@ if [ "$uninstall" -eq 1 ]; then
         fi
     done
     # The window, where this script put it: its entry runs this bindir's copy.
-    if [ -f "$appfile" ] && grep -qxF "Exec=$bindir/reeve-gui" "$appfile"; then
+    if [ -f "$appfile" ] && { grep -qxF "Exec=$bindir/reeve-gui" "$appfile" || { [ -n "$entry_q" ] && grep -qxF "Exec=$entry_q" "$appfile"; }; }; then
         for f in "$appfile" "$iconfile"; do
             [ -f "$f" ] || continue
             case "$f" in "$HOME"/*) rm -f "$f" ;; *) as_root rm -f "$f" ;; esac
@@ -173,6 +210,11 @@ if [ "$uninstall" -eq 1 ]; then
     user_systemd && systemctl --user daemon-reload || true
     say "Reeve is uninstalled. Your settings, keys, receipts, and memory are still in ~/.reeve; remove that folder to forget everything."
     exit 0
+fi
+
+# A unit that can't run the binary is refused before anything is installed.
+if [ "$service" -eq 1 ] && [ -z "$reeve_q" ]; then
+    die "systemd can't run a command from $bindir (it refuses quotes, backslashes, * ? [ and control characters in a command's path): choose another --prefix, or install with --no-service"
 fi
 
 need tar
@@ -301,6 +343,9 @@ elif [ -z "$gui" ]; then
         if [ "$cpu" = x86_64 ]; then say "  to add the window later: $gui_cmd"; fi
     fi
 fi
+if [ "$gui" -eq 1 ] && [ -z "$entry_q" ]; then
+    die "the applications menu can't start a program from $bindir (it can't hold a % or a control character): choose another --prefix, or install with --no-gui"
+fi
 if [ "$gui" -eq 1 ] && command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q libwebkit2gtk-4.1; then
     warn "the window needs webkit2gtk 4.1 to start; install webkit2gtk4.1 (Fedora), libwebkit2gtk-4.1-0 (Debian, Ubuntu) or webkit2gtk-4.1 (Arch)"
 fi
@@ -362,7 +407,7 @@ else
 fi
 
 if [ "$service" -eq 1 ]; then
-    sed "s|^ExecStart=.*|ExecStart=$bindir/reeve daemon run|" "$src/reeved.service" > "$tmp/reeved.service"
+    replace_line "$src/reeved.service" "$tmp/reeved.service" "ExecStart=" "ExecStart=$reeve_q \"daemon\" \"run\""
     as_root mkdir -p "$unitdir"
     as_root install -m 644 "$tmp/reeved.service" "$unitdir/reeved.service"
     say "installed $unitdir/reeved.service"
@@ -388,7 +433,7 @@ if [ "$gui" -eq 1 ]; then
     gsrc="$tmp/reeve-gui-$gui_target"
     [ -x "$gsrc/reeve-gui" ] || die "the window's archive has no reeve-gui binary"
     as_root install -m 755 "$gsrc/reeve-gui" "$bindir/reeve-gui"
-    sed "s|^Exec=.*|Exec=$bindir/reeve-gui|" "$gsrc/systems.zypher.reeve.desktop" > "$tmp/reeve.desktop"
+    replace_line "$gsrc/systems.zypher.reeve.desktop" "$tmp/reeve.desktop" "Exec=" "Exec=$entry_q"
     as_root mkdir -p "$(dirname "$appfile")" "$(dirname "$iconfile")"
     as_root install -m 644 "$tmp/reeve.desktop" "$appfile"
     as_root install -m 644 "$gsrc/systems.zypher.reeve.png" "$iconfile"
@@ -396,7 +441,7 @@ if [ "$gui" -eq 1 ]; then
     # The tray icon: a unit that's part of reeved's, and the drop-in that
     # has reeved start it. Older archives (before 0.15.0) have neither.
     if [ "$service" -eq 1 ] && [ -f "$gsrc/reeve-tray.service" ] && [ -f "$gsrc/tray.conf" ]; then
-        sed "s|^ExecStart=.*|ExecStart=$bindir/reeve-gui tray|" "$gsrc/reeve-tray.service" > "$tmp/reeve-tray.service"
+        replace_line "$gsrc/reeve-tray.service" "$tmp/reeve-tray.service" "ExecStart=" "ExecStart=$gui_q \"tray\""
         as_root mkdir -p "$unitdir/reeved.service.d"
         as_root install -m 644 "$tmp/reeve-tray.service" "$unitdir/reeve-tray.service"
         as_root install -m 644 "$gsrc/tray.conf" "$unitdir/reeved.service.d/tray.conf"
