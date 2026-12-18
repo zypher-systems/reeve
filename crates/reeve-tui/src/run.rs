@@ -33,29 +33,56 @@ type Term = Terminal<CrosstermBackend<Stdout>>;
 /// Run the TUI until the user quits.
 pub fn run(cfg: Config, home: PathBuf) -> io::Result<()> {
     let mode = ColorMode::detect(&cfg.ui.colors, |k| std::env::var(k).ok());
-    let mut theme_source = crate::theme::ThemeSource::new(
-        &cfg.ui.theme,
-        mode,
-        &home,
-        reeve_core::update::user_home().as_deref(),
-    );
-    let mut theme = theme_source
-        .changed()
-        .unwrap_or_else(|| Theme::named(&cfg.ui.theme, mode));
     let (mut app, mut view, ui_rx) = App::start(cfg, home, "tui").map_err(io::Error::other)?;
+    let mut shown = Shown::new(&view, mode);
 
-    let mouse = app.cfg.ui.mouse;
+    let mut mouse = app.cfg.ui.mouse;
     let mut term = setup(mouse)?;
     let result = event_loop(
-        &mut term,
-        &mut view,
-        &mut theme,
-        &mut theme_source,
-        &ui_rx,
-        &mut app,
+        &mut term, &mut view, &mut shown, &mut mouse, &ui_rx, &mut app,
     );
     restore(mouse);
     result
+}
+
+/// The theme on screen, made again only when what it's made from changes:
+/// the setting (Omarchy's current theme, a custom file), or the pick in
+/// `/appearance`, which the screen previews while it's open.
+pub(crate) struct Shown {
+    mode: ColorMode,
+    look: reeve_app::ui::Look,
+    pub(crate) theme: Theme,
+}
+
+impl Shown {
+    pub(crate) fn new(view: &View, mode: ColorMode) -> Self {
+        let look = wanted(view).clone();
+        Self {
+            mode,
+            theme: Theme::for_look(&look, mode),
+            look,
+        }
+    }
+
+    /// In step with `view`.
+    pub(crate) fn update(&mut self, view: &View) {
+        let want = wanted(view);
+        if *want != self.look {
+            self.look = want.clone();
+            self.theme = Theme::for_look(want, self.mode);
+        }
+    }
+}
+
+/// The look to draw: the theme picked in `/appearance` while it's on top,
+/// else the one in use.
+pub(crate) fn wanted(view: &View) -> &reeve_app::ui::Look {
+    match view.overlays.last() {
+        Some(reeve_app::overlay::Overlay::Appearance(p)) => {
+            p.preview().map_or(&view.appearance.look, |c| &c.look)
+        }
+        _ => &view.appearance.look,
+    }
 }
 
 fn setup(mouse: bool) -> io::Result<Term> {
@@ -87,6 +114,19 @@ pub(crate) fn modes_on(out: &mut impl io::Write, mouse: bool) -> io::Result<()> 
     Ok(())
 }
 
+/// Turn terminal mouse capture on or off when `[ui] mouse` changed.
+pub(crate) fn mouse_follows(out: &mut impl io::Write, mouse: &mut bool, want: bool) {
+    if want == *mouse {
+        return;
+    }
+    *mouse = want;
+    let _ = if want {
+        out.execute(EnableMouseCapture).map(|_| ())
+    } else {
+        out.execute(DisableMouseCapture).map(|_| ())
+    };
+}
+
 fn restore(mouse: bool) {
     modes_off(&mut io::stdout(), mouse);
     let _ = disable_raw_mode();
@@ -105,8 +145,8 @@ pub(crate) fn modes_off(out: &mut impl io::Write, mouse: bool) {
 fn event_loop(
     term: &mut Term,
     view: &mut View,
-    theme: &mut Theme,
-    theme_source: &mut crate::theme::ThemeSource,
+    shown: &mut Shown,
+    mouse: &mut bool,
     ui_rx: &Receiver<UiMsg>,
     app: &mut App,
 ) -> io::Result<()> {
@@ -134,10 +174,10 @@ fn event_loop(
                 app.reload_settings(view);
             }
             // omarchy-theme-set, or an edited theme file.
-            if let Some(t) = theme_source.changed() {
-                *theme = t;
-            }
+            app.refresh_appearance(view);
         }
+        shown.update(view);
+        let theme = &shown.theme;
         if std::mem::take(&mut view.redraw) {
             term.clear()?;
         }
@@ -174,6 +214,8 @@ fn event_loop(
                 }
             }
         }
+        // `[ui] mouse` changed in /appearance: from now on.
+        mouse_follows(&mut io::stdout(), mouse, app.cfg.ui.mouse);
         // "Copy the target": OSC 52, and the text stays on screen for
         // terminals that block it.
         if let Some(text) = view.copy.take() {
@@ -239,6 +281,20 @@ fn key(k: crossterm::event::KeyEvent) -> KeyEvent {
 mod tests {
     use super::*;
     use crossterm::event::{KeyCode as C, KeyModifiers as M};
+
+    #[test]
+    fn the_mouse_setting_takes_effect_at_once() {
+        let mut mouse = true;
+        let mut out = Vec::new();
+        mouse_follows(&mut out, &mut mouse, true);
+        assert!(out.is_empty(), "unchanged: nothing sent");
+        mouse_follows(&mut out, &mut mouse, false);
+        assert!(!mouse);
+        assert!(String::from_utf8_lossy(&out).contains("?1000l"), "{out:?}");
+        out.clear();
+        mouse_follows(&mut out, &mut mouse, true);
+        assert!(mouse && String::from_utf8_lossy(&out).contains("?1000h"));
+    }
 
     #[test]
     fn crossterm_keys_reach_the_controller_unchanged() {

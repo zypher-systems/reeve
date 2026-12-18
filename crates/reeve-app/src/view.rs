@@ -310,6 +310,9 @@ pub struct View {
     pub frame: u64,
     /// Whether to animate.
     pub animate: bool,
+    /// The theme, mouse and animate settings, and the theme picker's rows
+    /// (both front ends draw from it; see [`crate::ui`]).
+    pub appearance: crate::ui::Appearance,
     /// Auto-approve mode.
     pub yolo: bool,
     /// Changes Reeve can undo run without asking (`[approvals] undoable`).
@@ -414,6 +417,7 @@ impl View {
             pending_cost: None,
             frame: 0,
             animate: true,
+            appearance: crate::ui::Appearance::default(),
             yolo: false,
             auto_undo: false,
             host,

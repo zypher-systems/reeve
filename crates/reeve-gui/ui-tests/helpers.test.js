@@ -437,3 +437,99 @@ test("the keys sheet's table (keys.js) is reeve-app's, with every area's id", ()
   assert.equal(KEYS[KEYS.length - 1].id, "commands");
   for (const s of KEYS) for (const r of s.rows) assert.ok(r.keys.length && r.keys.every((a) => a.length), `${s.id}: ${r.about}`);
 });
+
+// ── appearance ────────────────────────────────────────────────────────────
+
+const CSS = fs.readFileSync(path.join(UI, "style.css"), "utf8");
+// The shared theme list, read from reeve-app (ui::THEMES), so the page
+// can't fall behind it.
+const UI_RS = fs.readFileSync(path.join(__dirname, "..", "..", "reeve-app", "src", "ui.rs"), "utf8");
+const SHARED = [...UI_RS.slice(UI_RS.indexOf("pub const THEMES"), UI_RS.indexOf("pub const CUSTOM")).matchAll(/id: "([^"]+)"/g)].map((m) => m[1]);
+const BUILTIN = JSON.parse(UI_RS.match(/pub const BUILTIN: &\[&str\] = &(\[[^\]]*\]);/)[1]);
+// A theme's variables, from its rule in style.css.
+function cssVars(name) {
+  const sel = name === "slate" ? ':root, [data-theme="slate"] {' : `[data-theme="${name}"] {`;
+  const at = CSS.indexOf(sel);
+  assert.ok(at >= 0, `style.css has no variable set for ${name}`);
+  const body = CSS.slice(at + sel.length, CSS.indexOf("}", at));
+  const vars = {};
+  for (const m of body.matchAll(/(--[a-z-]+):\s*([^;]+);/g)) vars[m[1]] = m[2].trim();
+  return vars;
+}
+
+test("every theme on the shared list has a CSS set, with every variable slate has", () => {
+  assert.deepEqual(SHARED, ["auto", "slate", "ink", "brass", "light", "high-contrast", "omarchy"]);
+  const want = Object.keys(cssVars("slate")).filter((v) => !["--radius", "--ui", "--mono"].includes(v));
+  for (const name of BUILTIN) {
+    const vars = cssVars(name);
+    for (const v of want) {
+      if (name !== "slate" && (v === "--shadow")) continue;
+      assert.ok(v in vars, `${name} sets ${v}`);
+    }
+  }
+  // Omarchy and custom themes: themeVars sets the same variables.
+  const tv = page().get("themeVars")({ background: "#1a1b26", foreground: "#a9b1d6" });
+  for (const v of want) assert.ok(v in tv, `themeVars sets ${v}`);
+});
+
+test("high contrast passes WCAG AAA: 7:1 for every text colour on every ground", () => {
+  const contrast = page().get("contrast");
+  const v = cssVars("high-contrast");
+  const grounds = ["--bg", "--panel", "--raised", "--hover", "--inset"];
+  const texts = ["--fg", "--muted", "--faint", "--sky", "--good", "--warn", "--bad", "--violet", "--teal", "--code"];
+  for (const g of grounds) for (const t of texts) {
+    const r = contrast(v[t], v[g]);
+    assert.ok(r >= 7, `${t} ${v[t]} on ${g} ${v[g]}: ${r.toFixed(2)}:1`);
+  }
+  for (const [t, g] of [["--on-accent", "--sky"], ["--on-bad", "--bad"], ["--fg", "--add-bg"], ["--fg", "--del-bg"]]) {
+    assert.ok(contrast(v[t], v[g]) >= 7, `${t} on ${g}: ${contrast(v[t], v[g]).toFixed(2)}:1`);
+  }
+  assert.ok(contrast(v["--border"], v["--bg"]) >= 7, "borders show");
+});
+
+test("light passes AA for its text, and every set keeps body text above AAA", () => {
+  const contrast = page().get("contrast");
+  const l = cssVars("light");
+  for (const g of ["--bg", "--panel", "--raised", "--inset"]) {
+    for (const t of ["--fg", "--muted", "--faint", "--sky", "--good", "--warn", "--bad", "--teal", "--code"]) {
+      assert.ok(contrast(l[t], l[g]) >= 4.5, `light ${t} on ${g}: ${contrast(l[t], l[g]).toFixed(2)}:1`);
+    }
+  }
+  assert.ok(contrast(l["--on-accent"], l["--sky"]) >= 4.5);
+  for (const name of BUILTIN) {
+    const v = cssVars(name);
+    assert.ok(contrast(v["--fg"], v["--bg"]) >= 7, `${name} body text`);
+  }
+});
+
+test("auto follows the desktop's scheme; the rest are themselves", () => {
+  const eff = page().get("effectiveTheme");
+  assert.equal(eff("auto", true), "light");
+  assert.equal(eff("auto", false), "slate");
+  assert.equal(eff("ink", true), "ink");
+  assert.equal(eff("high-contrast", false), "high-contrast");
+  assert.equal(eff("", false), "slate");
+});
+
+test("an Omarchy palette maps to the page's variables as the TUI maps it", () => {
+  const { get } = page();
+  const tv = get("themeVars"), contrast = get("contrast");
+  const tokyo = { background: "#1a1b26", foreground: "#a9b1d6", accent: "#7aa2f7", selection: "#292e42", muted: "#414868", lighter_background: "#24283b", red: "#f7768e", green: "#9ece6a", yellow: "#e0af68", cyan: "#449dab", bright_cyan: "#0db9d7", magenta: "#ad8ee6" };
+  const v = plain(tv(tokyo));
+  assert.equal(v["--bg"], "#1a1b26");
+  assert.equal(v["--panel"], "#24283b");
+  assert.equal(v["--raised"], "#292e42");
+  assert.equal(v["--border"], "#414868");
+  assert.equal(v["--sky"], "#7aa2f7");
+  assert.equal(v["--bad"], "#f7768e");
+  assert.equal(v["--code"], "#0db9d7");
+  assert.equal(v["color-scheme"], "dark");
+  // Text on the accent is whichever of the two ends reads better.
+  assert.ok(contrast(v["--on-accent"], v["--sky"]) >= contrast("#a9b1d6", "#7aa2f7"));
+  // A light one, with only a few keys: the rest is mixed, and light.
+  const latte = plain(tv({ background: "#eff1f5", foreground: "#4c4f69", accent: "#1e66f5" }));
+  assert.equal(latte["color-scheme"], "light");
+  assert.equal(latte["--good"], "#4c4f69", "no green: the foreground");
+  assert.ok(get("luminance")(latte["--panel"]) > 0.6, latte["--panel"]);
+  assert.equal(tv({ accent: "#ffffff" }), null, "no background and foreground: nothing");
+});

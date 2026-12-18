@@ -491,6 +491,8 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
             last_sample = Instant::now();
             app.poll_observer(&mut view);
             app.refresh_board(&mut view);
+            // omarchy-theme-set, or an edited theme file.
+            app.refresh_appearance(&mut view);
         }
         settle_settings(&mut app, &mut view);
         // The TUI's `/help` (from search): the window's own sheet.
@@ -1002,6 +1004,22 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<S
         "save_privacy" => {
             let p = privacy(&app.cfg, v)?;
             app.perform(view, Action::SavePrivacy(p));
+        }
+        // Appearance: the theme passes the same check as the TUI's picker.
+        "theme" => {
+            let id = reeve_app::ui::validate_theme(&text(v, "name")?, &app.home)?;
+            app.perform(view, Action::SetTheme(id));
+        }
+        "animate" | "mouse" => {
+            let on = v.get("on").and_then(|x| x.as_bool()).ok_or("missing on")?;
+            app.perform(
+                view,
+                if what == "animate" {
+                    Action::SetAnimate(on)
+                } else {
+                    Action::SetMouse(on)
+                },
+            );
         }
         // reeved is `reeve daemon run`: a unit written for this binary
         // would open a window instead. Start it with `reeve`.
@@ -1549,8 +1567,102 @@ mod tests {
             front_lock: reeve_app::frontlock::take(home, "gui").unwrap(),
             settings_stamp: None,
             front: "gui".into(),
+            user_home: None,
         };
         (app, View::new(reeve_observer::HostInfo::default()))
+    }
+
+    #[test]
+    fn appearance_from_the_page_is_checked_saved_and_drawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        open_settings(&mut app, &mut view, "appearance");
+        let settings = |view: &View| match crate::area::of(view) {
+            Some(crate::area::Area::Settings(s)) => s,
+            _ => panic!("settings isn't showing"),
+        };
+        assert_eq!(settings(&view).focus, "appearance");
+        let ids: Vec<String> = settings(&view)
+            .appearance
+            .choices
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        let shared: Vec<&str> = reeve_app::ui::THEMES.iter().map(|t| t.id).collect();
+        assert_eq!(ids, shared, "the TUI's list");
+
+        let e = act(
+            &mut app,
+            &mut view,
+            &serde_json::json!({"do": "theme", "name": "neon"}),
+        )
+        .unwrap_err();
+        assert!(e.contains("neon"), "{e}");
+        assert!(!reeve_core::settings::Settings::path(dir.path()).exists());
+
+        act(
+            &mut app,
+            &mut view,
+            &serde_json::json!({"do": "theme", "name": "light"}),
+        )
+        .unwrap();
+        let s = crate::state::of(&view);
+        assert_eq!((s.ui.theme.as_str(), s.ui.animate), ("light", true));
+        assert_eq!(settings(&view).appearance.theme, "light");
+        act(
+            &mut app,
+            &mut view,
+            &serde_json::json!({"do": "animate", "on": false}),
+        )
+        .unwrap();
+        act(
+            &mut app,
+            &mut view,
+            &serde_json::json!({"do": "mouse", "on": false}),
+        )
+        .unwrap();
+        assert!(!crate::state::of(&view).ui.animate);
+        let a = settings(&view).appearance;
+        assert!(!a.animate && !a.mouse);
+        let saved = reeve_core::settings::Settings::load(dir.path())
+            .unwrap()
+            .ui
+            .unwrap();
+        assert_eq!(
+            (saved.theme.as_deref(), saved.animate, saved.mouse),
+            (Some("light"), Some(false), Some(false))
+        );
+
+        // A custom theme reaches the page as its colors.
+        std::fs::create_dir_all(dir.path().join("themes")).unwrap();
+        std::fs::write(
+            dir.path().join("themes/dusk.toml"),
+            "background = \"#101820\"\nforeground = \"#f0f0f0\"\naccent = \"#ff8800\"\n",
+        )
+        .unwrap();
+        act(
+            &mut app,
+            &mut view,
+            &serde_json::json!({"do": "theme", "name": "custom:dusk"}),
+        )
+        .unwrap();
+        let s = crate::state::of(&view);
+        assert_eq!(s.ui.theme, "palette");
+        let p = s.ui.palette.unwrap();
+        assert_eq!(p.get("accent").map(String::as_str), Some("#ff8800"));
+
+        // A name the page doesn't know (written by hand) shows as auto, and
+        // says so.
+        app.cfg.ui.theme = "neon".into();
+        app.refresh_appearance(&mut view);
+        assert_eq!(crate::state::of(&view).ui.theme, "auto");
+        assert!(
+            settings(&view)
+                .appearance
+                .fallback
+                .unwrap()
+                .contains("neon")
+        );
     }
 
     /// The form's values, as the page would draw them.

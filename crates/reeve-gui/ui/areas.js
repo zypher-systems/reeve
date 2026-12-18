@@ -1027,13 +1027,44 @@ function addressForm(c, form) {
   return el("div", { class: "row" }, input, button("Save", "btn-primary", save), button("Cancel", "btn-ghost", () => { ui.settings.addrFor = null; redraw(); }));
 }
 
+// The theme picker over the shared list (the TUI's /appearance), animate,
+// and the terminal's mouse setting, shown here so it can be seen and set.
+function themeSwatch(look) {
+  const sw = el("span", { class: "theme-swatch", "aria-hidden": "true" },
+    el("span", { class: "sw-fg" }, "Aa"), el("span", { class: "sw-dot sw-accent" }), el("span", { class: "sw-dot sw-good" }), el("span", { class: "sw-dot sw-warn" }), el("span", { class: "sw-dot sw-bad" }));
+  paintTheme(sw, look);
+  return sw;
+}
+function appearanceSection(p) {
+  const picker = el("div", { class: "theme-grid", role: "radiogroup", "aria-label": "Theme" },
+    p.choices.map((c) => el("button", {
+      type: "button", role: "radio", class: "theme-choice", "data-theme-id": c.id,
+      "aria-checked": c.id === p.theme ? "true" : "false",
+      title: c.about,
+      // The row in use sends nothing, unless it's only shown because the
+      // saved name fell back (an unknown name, a theme file gone): then
+      // picking it saves it, as the TUI's Enter does, and the note goes.
+      onclick: () => { if (c.id !== p.theme || p.fallback) act({ do: "theme", name: c.id }); },
+    }, themeSwatch(c.look), el("span", { class: "theme-text" }, el("strong", {}, c.label), el("span", { class: "muted small" }, c.about)))));
+  return el("div", { class: "stack" },
+    el("div", { class: "card" },
+      el("div", { class: "card-head" }, el("strong", {}, "Theme"), el("span", { class: "fill" }), el("span", { class: "muted small" }, "the terminal app offers the same list")),
+      p.fallback ? el("div", { class: "area-note err" }, p.fallback) : null,
+      picker,
+      el("div", { class: "muted small" }, "Saved in ~/.reeve/settings.toml. Your own themes: ~/.reeve/themes/<name>.toml, with the keys of an Omarchy colors.toml.")),
+    el("div", { class: "card" },
+      el("div", { class: "check" }, toggle(p.animate, (on) => act({ do: "animate", on }), "Animation"), el("span", {}, el("strong", {}, "Animation"), el("br"), el("span", { class: "muted small" }, "Transitions and the approval card's pulse. Your desktop's reduced-motion setting turns them off too."))),
+      el("div", { class: "check" }, toggle(p.mouse, (on) => act({ do: "mouse", on }), "Mouse in the terminal app"), el("span", {}, el("strong", {}, "Mouse"), el("span", { class: "pill pill-term" }, "applies to the terminal app"), el("br"), el("span", { class: "muted small" }, "Off lets the terminal select text as usual. This window always takes the pointer.")))));
+}
+
 // Bring a section into view when it was asked for (search, /observer).
 let settingsFocus = "connections";
 // Connections is the top of the page: there, the section buttons show too.
 function showSection(id) {
-  if (id === "connections") { $("content").scrollTo({ top: 0, behavior: "smooth" }); return; }
+  const behavior = motionOK() ? "smooth" : "auto";
+  if (id === "connections") { $("content").scrollTo({ top: 0, behavior }); return; }
   const h = document.getElementById("sec-" + id);
-  if (h) h.scrollIntoView({ block: "start", behavior: "smooth" });
+  if (h) h.scrollIntoView({ block: "start", behavior });
 }
 function focusSection(focus) {
   if (focus === settingsFocus) return;
@@ -1072,10 +1103,10 @@ function drawSettings(s, a) {
   const form = a.form;
   const isConn = (f) => f.key.startsWith("connection:");
   // The sections: the page's own, then any the form adds (Appearance).
-  const nav = [["connections", "Connections"], ["observer", "Observer"], ["privacy", "Privacy"], ["approvals", "Approvals"], ["spend", "Spend"]];
+  const nav = [["connections", "Connections"], ["observer", "Observer"], ["privacy", "Privacy"], ["approvals", "Approvals"], ["spend", "Spend"], ["appearance", "Appearance"]];
   for (const [id, title] of form ? form.sections : []) if (!nav.some(([n]) => n === id)) nav.push([id, title]);
   if (!nav.some(([n]) => n === "updates")) nav.push(["updates", "Updates"]);
-  const extra = (form ? form.sections : []).filter(([id]) => !["connections", "observer", "privacy", "approvals", "spend", "updates"].includes(id));
+  const extra = (form ? form.sections : []).filter(([id]) => !["connections", "observer", "privacy", "approvals", "spend", "appearance", "updates"].includes(id));
   return el("div", { class: "area" },
     head("Settings", "Model connections, reeved and the drafter, privacy, approvals, what Reeve may spend, and updates.",
       el("div", { class: "seg", role: "navigation", "aria-label": "Settings sections" },
@@ -1102,6 +1133,9 @@ function drawSettings(s, a) {
     el("h3", { class: "section", id: "sec-spend" }, "Spend"),
     el("div", { class: "card" }, el("div", { class: "muted" }, `Today ${usd(s.spend.today_usd)}${s.spend.daily_cap ? " of " + usd(s.spend.daily_cap) : " (no daily cap)"} · this month ${usd(s.spend.month_usd)}${s.spend.monthly_cap ? " of " + usd(s.spend.monthly_cap) : " (no monthly cap)"}. Lowering a cap saves at once; raising one asks first.`)),
     settingsCard(form, "spend"),
+    el("h3", { class: "section", id: "sec-appearance" }, "Appearance"),
+    appearanceSection(a.appearance),
+    settingsCard(form, "appearance"),
     ...extra.flatMap(([id, title]) => [el("h3", { class: "section", id: "sec-" + id }, title), settingsCard(form, id)]),
     el("h3", { class: "section", id: "sec-updates" }, "Updates"),
     settingsCard(form, "updates"),

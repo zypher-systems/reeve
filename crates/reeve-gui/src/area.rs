@@ -535,12 +535,14 @@ pub struct Settings {
     pub drafter_models: Option<Models>,
     /// Masking and OpenRouter routing: the TUI's `/privacy`.
     pub privacy: Option<Privacy>,
-    /// The section asked for last (`connections`, `observer`, `privacy`),
-    /// for the page to bring into view.
+    /// The section asked for last (`connections`, `observer`, `privacy`,
+    /// `appearance`), for the page to bring into view.
     pub focus: &'static str,
     /// Every setting config.toml has, as the TUI's `/settings` lists them,
     /// and the question it's asking.
     pub form: Option<SettingsForm>,
+    /// The theme picker, animate, and the terminal's mouse setting.
+    pub appearance: Appearance,
 }
 
 /// The settings form: the same fields, checks and questions as the TUI's
@@ -648,6 +650,52 @@ fn settings_form(p: &reeve_app::settings::SettingsPanel) -> SettingsForm {
             },
         }),
         note: note(&p.note),
+    }
+}
+
+/// Appearance: the shared theme list, and the `[ui]` toggles.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Appearance {
+    /// The picker's row in use (`custom:` spelled out).
+    pub theme: String,
+    /// The shared list's rows, in its order, then custom themes.
+    pub choices: Vec<ThemeChoice>,
+    pub animate: bool,
+    /// `[ui] mouse`: shown, but it's the terminal app's.
+    pub mouse: bool,
+    /// Why the theme shows as something else (an unknown name).
+    pub fallback: Option<String>,
+}
+
+/// One row of the theme picker, with what its swatch shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ThemeChoice {
+    pub id: String,
+    pub label: String,
+    pub about: String,
+    /// What it shows as here: as [`crate::state::Ui`]'s `theme`.
+    pub look: crate::state::Ui,
+}
+
+fn appearance(a: &reeve_app::ui::Appearance) -> Appearance {
+    Appearance {
+        theme: a
+            .choices
+            .get(a.chosen())
+            .map_or_else(|| "auto".into(), |c| c.id.clone()),
+        choices: a
+            .choices
+            .iter()
+            .map(|c| ThemeChoice {
+                id: c.id.clone(),
+                label: c.label.clone(),
+                about: c.about.clone(),
+                look: crate::state::look(&c.look, a.animate),
+            })
+            .collect(),
+        animate: a.animate,
+        mouse: a.mouse,
+        fallback: a.note.clone(),
     }
 }
 
@@ -1130,6 +1178,7 @@ pub fn is_settings(o: &Overlay) -> bool {
             | Overlay::Observer(_)
             | Overlay::Privacy(_)
             | Overlay::Settings(_)
+            | Overlay::Appearance(_)
     )
 }
 
@@ -1142,6 +1191,7 @@ pub fn section(o: &Overlay) -> Option<&'static str> {
         }) => "observer",
         Overlay::Privacy(_) => "privacy",
         Overlay::Settings(p) => p.section.id(),
+        Overlay::Appearance(_) => "appearance",
         o if is_settings(o) => "connections",
         _ => return None,
     })
@@ -1278,6 +1328,7 @@ fn settings(v: &View) -> Settings {
             Overlay::Settings(p) => Some(settings_form(p)),
             _ => None,
         }),
+        appearance: appearance(&v.appearance),
     }
 }
 

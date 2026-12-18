@@ -557,6 +557,17 @@ fn shots() {
         write(&dir, name, html(&v, &t, name));
     }
 
+    // The two themes added for Appearance, and its picker.
+    for name in ["light", "high-contrast"] {
+        let t = Theme::named(name, crate::theme::ColorMode::TrueColor);
+        write(&dir, &format!("0e-board-{name}"), html(&v, &t, name));
+    }
+    v.overlays.push(Overlay::Appearance(
+        reeve_app::appearance::AppearancePanel::new(&v.appearance),
+    ));
+    write(&dir, "0f-appearance", html(&v, &t, "appearance"));
+    v.overlays.pop();
+
     // An AUR install on Arch: the PKGBUILD on the card, asked every time.
     let mut aur = ledger();
     aur.chat = true;
@@ -1663,4 +1674,85 @@ fn settings_fit_80x24() {
     p.row = 9;
     shot("settings-observer-scrolled-80x24", p, SMALL, &mut failed);
     finish(failed);
+}
+
+#[test]
+fn appearance_fits_80x24() {
+    let (w, h) = SMALL;
+    let mut v = board_asking();
+    v.overlays.push(Overlay::Appearance(
+        reeve_app::appearance::AppearancePanel::new(&v.appearance),
+    ));
+    let mut failed = Vec::new();
+    let got = text(&frame(&v, &Theme::slate(), w, h));
+    for t in reeve_app::ui::THEMES {
+        assert!(got.contains(t.label), "{} is listed:\n{got}", t.label);
+    }
+    assert!(got.contains("animate  on"), "{got}");
+    check("appearance-80x24", &got, &mut failed);
+    finish(failed);
+}
+
+/// A dozen themes of one's own and a fallback note: the list scrolls, and
+/// the toggles and the hints stay on the panel.
+#[test]
+fn appearance_with_many_themes_fits_80x24() {
+    let (w, h) = SMALL;
+    let mut v = board_asking();
+    for c in 'a'..='l' {
+        v.appearance.choices.push(reeve_app::ui::Choice {
+            id: format!("custom:{c}"),
+            label: format!("theme-{c}"),
+            about: format!("~/.reeve/themes/{c}.toml"),
+            look: reeve_app::ui::Look::Auto,
+        });
+    }
+    v.appearance.note = Some("theme \"neon\" isn't one Reeve knows, so it shows as auto".into());
+    let mut p = reeve_app::appearance::AppearancePanel::new(&v.appearance);
+    p.sel = 12;
+    v.overlays.push(Overlay::Appearance(p));
+    let mut failed = Vec::new();
+    let got = text(&frame(&v, &Theme::slate(), w, h));
+    for want in [
+        "neon",
+        "theme-f",
+        "more",
+        "mouse  on",
+        "animate  on",
+        " esc ",
+    ] {
+        assert!(got.contains(want), "{want}:\n{got}");
+    }
+    check("appearance-many-80x24", &got, &mut failed);
+    finish(failed);
+}
+
+#[test]
+fn high_contrast_uses_the_16_colors_with_weight_and_reads_in_mono() {
+    use crate::theme::ColorMode;
+    let (w, h) = SMALL;
+    let v = board_asking();
+    let hc = Theme::named("high-contrast", ColorMode::TrueColor);
+    let buf = frame(&v, &hc, w, h);
+    let mut bold = 0;
+    for c in &buf.content {
+        for color in [c.fg, c.bg] {
+            assert!(
+                !matches!(
+                    color,
+                    Color::Rgb(..) | Color::Indexed(_) | Color::DarkGray | Color::Gray
+                ),
+                "{:?} has {color:?}: only the strong 16, no grays",
+                c.symbol()
+            );
+        }
+        bold += usize::from(c.modifier.contains(Modifier::BOLD));
+    }
+    assert!(bold > 20, "emphasis is weight: {bold} bold cells");
+    // With no color, the same words in the same weight.
+    let mono = frame(&v, &Theme::named("high-contrast", ColorMode::Mono), w, h);
+    assert_eq!(text(&mono), text(&buf));
+    for (a, b) in mono.content.iter().zip(&buf.content) {
+        assert_eq!(a.modifier, b.modifier, "{:?}", a.symbol());
+    }
 }

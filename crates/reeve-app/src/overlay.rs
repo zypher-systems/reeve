@@ -63,6 +63,10 @@ pub const COMMANDS: &[Command] = &[
         about: "spend caps, approvals, notifications, thresholds, updates",
     },
     Command {
+        name: "/appearance",
+        about: "theme (previewed as you pick), mouse, animation",
+    },
+    Command {
         name: "/memory",
         about: "what Reeve knows: facts, runbooks, preferences",
     },
@@ -285,6 +289,12 @@ pub enum Action {
     },
     /// Drop the question `/settings` is asking.
     SettingsCancel,
+    /// Save `[ui] theme` (checked by [`crate::ui::validate_theme`]).
+    SetTheme(String),
+    /// Save `[ui] mouse`.
+    SetMouse(bool),
+    /// Save `[ui] animate`.
+    SetAnimate(bool),
     /// Save a new connection.
     AddConnection {
         /// Name (also the key's file name).
@@ -329,6 +339,8 @@ pub enum Overlay {
     OrderForm(Box<crate::orderform::OrderForm>),
     /// `/privacy`.
     Privacy(PrivacyPanel),
+    /// `/appearance`.
+    Appearance(crate::appearance::AppearancePanel),
     /// `/help`.
     Help(HelpPanel),
     /// `/settings`.
@@ -375,6 +387,7 @@ impl Overlay {
             Self::Needs(n) => n.on_key(k),
             Self::OrderForm(f) => f.on_key(k),
             Self::Privacy(p) => p.on_key(k),
+            Self::Appearance(a) => a.on_key(k),
             Self::Help(h) => h.on_key(k),
             Self::Settings(p) => p.on_key(k),
         }
@@ -408,7 +421,8 @@ impl Overlay {
             | Self::Everything(_)
             | Self::Needs(_)
             | Self::Privacy(_)
-            | Self::Settings(_) => !self.typing(),
+            | Self::Settings(_)
+            | Self::Appearance(_) => !self.typing(),
             Self::Key(_)
             | Self::Add(_)
             | Self::Password(_)
@@ -520,6 +534,7 @@ impl Overlay {
             Self::Settings(p) if i < p.rows().len() && p.edit.is_none() && p.confirm.is_none() => {
                 p.row = i;
             }
+            Self::Appearance(a) if i < a.rows() => a.sel = i,
             _ => return false,
         }
         true

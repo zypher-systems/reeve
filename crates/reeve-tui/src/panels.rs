@@ -53,6 +53,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
         ),
         Overlay::Observer(_) => (92, 26),
         Overlay::Privacy(_) => (88, 28),
+        Overlay::Appearance(a) => crate::appearance::size(a),
         Overlay::Orders(_) => (
             area.width.saturating_sub(6).min(130),
             area.height.saturating_sub(4),
@@ -83,6 +84,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
         Overlay::Findings(_) => "findings",
         Overlay::Observer(_) => "observer",
         Overlay::Privacy(_) => "privacy",
+        Overlay::Appearance(_) => "appearance",
         Overlay::Orders(_) => "standing orders",
         Overlay::Help(_) => "help",
         Overlay::Spend(_) => "spend",
@@ -112,6 +114,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
         Overlay::Findings(_) => {}
         Overlay::Observer(o) => observer(f, inner, o, t),
         Overlay::Privacy(p) => privacy(f, inner, p, t),
+        Overlay::Appearance(a) => crate::appearance::draw(f, inner, a, t),
         Overlay::Orders(_) => {}
         Overlay::Help(h) => help(f, inner, h, t),
         Overlay::Settings(p) => crate::settings::draw(f, inner, p, t),

@@ -76,6 +76,14 @@ pub struct Settings {
     /// included. Adding one by the same name brings it back.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub removed_connections: BTreeSet<String>,
+    /// `[ui]`, as set in Appearance (`/appearance`, Settings → Appearance).
+    /// Each value left out keeps config.toml's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<UiSettings>,
+    /// Keys this version doesn't know (a newer Reeve's), kept as read so a
+    /// save here never drops them.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other: BTreeMap<String, toml::Value>,
 }
 
 fn is_default<T: Default + PartialEq>(t: &T) -> bool {
@@ -149,6 +157,26 @@ pub struct MemorySettings {
 pub struct UpdatesSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<bool>,
+}
+
+/// `[ui]` choices made in a front end. Every field is optional: one set
+/// here wins over config.toml, one left out keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    /// A name from `reeve_app::ui::THEMES`, or `custom:<name>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Terminal mouse capture (the TUI's; the window always has a pointer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<bool>,
+    /// Pulses, shimmer and transitions, in both front ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub animate: Option<bool>,
+    /// `[ui]` keys this version doesn't know (a newer Reeve's, such as a
+    /// later `[ui.window]`), kept as read so a save here never drops them.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other: BTreeMap<String, toml::Value>,
 }
 
 impl Settings {
@@ -311,6 +339,17 @@ impl Settings {
                 cfg.pricing.remove(model);
             } else {
                 cfg.pricing.insert(model.clone(), p.clone());
+            }
+        }
+        if let Some(ui) = &self.ui {
+            if let Some(t) = &ui.theme {
+                cfg.ui.theme.clone_from(t);
+            }
+            if let Some(on) = ui.mouse {
+                cfg.ui.mouse = on;
+            }
+            if let Some(on) = ui.animate {
+                cfg.ui.animate = on;
             }
         }
         // A model picked in the TUI for the active connection beats a
@@ -569,6 +608,103 @@ output_per_million = 4.0
         Settings::default().save(home.path()).unwrap();
         let text = fs::read_to_string(Settings::path(home.path())).unwrap();
         assert!(text.lines().all(|l| l.starts_with('#')), "{text}");
+    }
+
+    #[test]
+    fn appearance_layers_over_config_and_never_writes_it() {
+        let home = tempfile::tempdir().unwrap();
+        let config = "[ui]\ntheme = \"ink\"\nmouse = false\nanimate = true\n";
+        fs::write(home.path().join("config.toml"), config).unwrap();
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert_eq!(
+            (cfg.ui.theme.as_str(), cfg.ui.mouse, cfg.ui.animate),
+            ("ink", false, true)
+        );
+
+        // Only the theme set: mouse and animate keep config.toml's.
+        Settings::modify(home.path(), |s| {
+            s.ui.get_or_insert_with(Default::default).theme = Some("light".into());
+        })
+        .unwrap();
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert_eq!(
+            (cfg.ui.theme.as_str(), cfg.ui.mouse, cfg.ui.animate),
+            ("light", false, true)
+        );
+        Settings::modify(home.path(), |s| {
+            let ui = s.ui.get_or_insert_with(Default::default);
+            ui.animate = Some(false);
+            ui.mouse = Some(true);
+        })
+        .unwrap();
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert_eq!(
+            (cfg.ui.theme.as_str(), cfg.ui.mouse, cfg.ui.animate),
+            ("light", true, false)
+        );
+
+        // Round trip: what was saved reads back the same, and only what
+        // was set is written.
+        let s = Settings::load(home.path()).unwrap();
+        let ui = s.ui.clone().unwrap();
+        assert_eq!(
+            ui,
+            UiSettings {
+                theme: Some("light".into()),
+                mouse: Some(true),
+                animate: Some(false),
+                ..UiSettings::default()
+            }
+        );
+        s.save(home.path()).unwrap();
+        assert_eq!(Settings::load(home.path()).unwrap(), s);
+        let text = fs::read_to_string(Settings::path(home.path())).unwrap();
+        assert!(
+            text.contains("[ui]") && text.contains("theme = \"light\""),
+            "{text}"
+        );
+        assert!(!text.contains("colors"), "only what was set: {text}");
+
+        assert_eq!(
+            fs::read_to_string(home.path().join("config.toml")).unwrap(),
+            config,
+            "config.toml is never rewritten"
+        );
+    }
+
+    #[test]
+    fn keys_a_newer_version_wrote_survive_a_save() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            Settings::path(home.path()),
+            "tray = false\nfuture_top = \"x\"\n\n[ui]\ntheme = \"ink\"\nfuture_key = 1\n\n\
+             [ui.window]\nwidth = 900\n\n[later]\nthing = true\n",
+        )
+        .unwrap();
+        Settings::modify(home.path(), |s| {
+            s.ui.get_or_insert_with(UiSettings::default).animate = Some(false);
+        })
+        .unwrap();
+        let s = Settings::load(home.path()).unwrap();
+        let ui = s.ui.clone().unwrap();
+        assert_eq!(
+            (ui.theme.as_deref(), ui.animate),
+            (Some("ink"), Some(false))
+        );
+        assert_eq!(ui.other["future_key"], toml::Value::Integer(1));
+        assert_eq!(
+            ui.other["window"].get("width"),
+            Some(&toml::Value::Integer(900))
+        );
+        assert_eq!(s.tray, Some(false));
+        assert_eq!(s.other["future_top"], toml::Value::String("x".into()));
+        assert_eq!(
+            s.other["later"].get("thing"),
+            Some(&toml::Value::Boolean(true))
+        );
+        // And what this version knows isn't read twice into `other`.
+        assert!(!s.other.contains_key("ui") && !s.other.contains_key("tray"));
+        assert!(!ui.other.contains_key("theme"));
     }
 
     #[test]

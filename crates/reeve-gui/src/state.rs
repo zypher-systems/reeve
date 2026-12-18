@@ -65,6 +65,42 @@ pub struct State {
     pub update: Option<String>,
     /// The pager: a whole diff or a tool's whole output, a page at a time.
     pub pager: Option<PagerView>,
+    /// The theme and motion the page draws with.
+    pub ui: Ui,
+}
+
+/// What the page's look comes from (the shared `reeve_app::ui`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Ui {
+    /// The CSS variable set: `slate`, `ink`, `brass`, `light`,
+    /// `high-contrast`; `palette` for Omarchy's or a custom theme's colors
+    /// (in `palette`); `auto` for Slate or Light by `prefers-color-scheme`.
+    pub theme: String,
+    /// Omarchy's `colors.toml` keys and `#rrggbb` values, for `palette`.
+    pub palette: Option<std::collections::BTreeMap<String, String>>,
+    /// Transitions and the approval pulse (`prefers-reduced-motion` turns
+    /// them off too).
+    pub animate: bool,
+}
+
+/// The page's look from the shared appearance.
+pub fn ui(a: &reeve_app::ui::Appearance) -> Ui {
+    look(&a.look, a.animate)
+}
+
+/// A resolved theme as the page takes it.
+pub fn look(l: &reeve_app::ui::Look, animate: bool) -> Ui {
+    use reeve_app::ui::Look;
+    let (theme, palette) = match l {
+        Look::Builtin(name) => ((*name).to_string(), None),
+        Look::Palette(p) => ("palette".to_string(), Some(p.css())),
+        Look::Auto => ("auto".to_string(), None),
+    };
+    Ui {
+        theme,
+        palette,
+        animate,
+    }
 }
 
 /// The pager as the window draws it (the TUI's `v` and ⌃O).
@@ -568,6 +604,7 @@ fn of_at(v: &View, first: usize) -> State {
             reeve_core::update::Badge::Restart(ver) => format!("restart for {ver}"),
         }),
         pager: v.pager.as_deref().map(pager),
+        ui: ui(&v.appearance),
     }
 }
 

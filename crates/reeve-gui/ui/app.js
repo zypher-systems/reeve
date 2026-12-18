@@ -1065,11 +1065,109 @@ function wirePager() {
 
 // ── drawing it all ────────────────────────────────────────────────────────
 
+// ── appearance ────────────────────────────────────────────────────────────
+
+// Colors as [r, g, b] 0–255, from "#rrggbb".
+const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(String(hex).slice(i, i + 2), 16));
+const hexOf = (c) => "#" + c.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
+// `a` blended toward `b` by `t` (0–1).
+function mixHex(a, b, t) {
+  const x = rgbOf(a), y = rgbOf(b);
+  return hexOf(x.map((v, i) => v + (y[i] - v) * t));
+}
+// WCAG relative luminance and contrast ratio.
+function luminance(hex) {
+  const [r, g, b] = rgbOf(hex).map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrast(a, b) {
+  const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m);
+  return (x + 0.05) / (y + 0.05);
+}
+
+// The CSS variables an Omarchy colors.toml (or a custom theme, same keys)
+// sets: the TUI's Theme::from_palette, for the page. Missing keys are
+// mixed from the background and foreground.
+const PALETTE_VARS = ["--bg", "--panel", "--raised", "--hover", "--inset", "--border", "--fg", "--muted", "--faint", "--sky", "--sky-strong", "--sky-hover", "--sky-soft", "--on-accent", "--good", "--warn", "--bad", "--bad-hover", "--on-bad", "--violet", "--teal", "--code", "--add-bg", "--del-bg", "--backdrop", "--shadow", "color-scheme"];
+function themeVars(p) {
+  if (!p || !p.background || !p.foreground) return null;
+  const bg = p.background, fg = p.foreground;
+  const accent = p.accent || p.blue || fg;
+  const light = luminance(bg) > 0.5;
+  const on = (c) => (contrast(c, bg) >= contrast(c, fg) ? bg : fg);
+  const raised = p.selection || mixHex(bg, fg, 0.12);
+  const bad = p.red || fg;
+  const v = {
+    "--bg": bg,
+    "--panel": p.lighter_background || mixHex(bg, fg, 0.06),
+    "--raised": raised,
+    "--hover": mixHex(raised, fg, 0.08),
+    "--inset": p.dark_background || p.darker_background || mixHex(bg, fg, 0.03),
+    "--border": p.muted || mixHex(bg, fg, 0.2),
+    "--fg": fg,
+    "--muted": mixHex(fg, bg, 0.25),
+    "--faint": mixHex(fg, bg, 0.42),
+    "--sky": accent,
+    "--sky-strong": accent,
+    "--sky-hover": mixHex(accent, fg, 0.2),
+    "--sky-soft": `color-mix(in srgb, ${accent} 14%, transparent)`,
+    "--on-accent": on(accent),
+    "--good": p.green || fg,
+    "--warn": p.yellow || fg,
+    "--bad": bad,
+    "--bad-hover": mixHex(bad, fg, 0.2),
+    "--on-bad": on(bad),
+    "--violet": p.magenta || accent,
+    "--teal": p.cyan || accent,
+    "--code": p.bright_cyan || p.cyan || accent,
+    "--add-bg": mixHex(bg, p.green || fg, 0.16),
+    "--del-bg": mixHex(bg, bad, 0.16),
+    "--backdrop": `color-mix(in srgb, ${bg} 80%, transparent)`,
+    "--shadow": light ? "rgba(0, 0, 0, 0.14)" : "rgba(0, 0, 0, 0.4)",
+    "color-scheme": light ? "light" : "dark",
+  };
+  return v;
+}
+
+// The variable set a theme name draws with: `auto` with no Omarchy is
+// Slate or Light, as the desktop prefers (the TUI can't ask, so it's Slate
+// there).
+function effectiveTheme(theme, prefersLight) {
+  if (theme === "auto") return prefersLight ? "light" : "slate";
+  return theme || "slate";
+}
+const prefersLight = () => !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+// Transitions and smooth scrolling: off with [ui] animate = false, and
+// with the desktop's reduced motion.
+const motionOK = () => document.documentElement.dataset.animate !== "off" && !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+// Put a theme's variables on `node` (the page's root, or a swatch).
+function paintTheme(node, look) {
+  const vars = look.theme === "palette" ? themeVars(look.palette) : null;
+  node.setAttribute("data-theme", vars ? "palette" : effectiveTheme(look.theme, prefersLight()));
+  for (const name of PALETTE_VARS) {
+    if (vars) node.style.setProperty(name, vars[name]);
+    else node.style.removeProperty(name);
+  }
+}
+
+let uiShown = null;
+function applyUi(ui, force) {
+  ui = ui || { theme: "auto", palette: null, animate: true };
+  const key = JSON.stringify([ui, prefersLight()]);
+  if (key === uiShown && !force) return;
+  uiShown = key;
+  const root = document.documentElement;
+  paintTheme(root, ui);
+  root.setAttribute("data-animate", ui.animate === false ? "off" : "on");
+}
+
 let state = null;
 let boardKey = null;
 
 function draw(s, force) {
   state = s;
+  applyUi(s.ui);
   // Typing still waiting to be sent goes before its form leaves the page.
   const form = s.area && s.area.kind === "orders" ? s.area.form : null;
   if (typeof flushForm === "function" && (!form || (formShown && form.editing !== formShown.editing))) flushForm();
@@ -1209,6 +1307,10 @@ function redraw() { if (state) draw(state, true); }
 // ── wiring ────────────────────────────────────────────────────────────────
 
 function wire() {
+  // `auto` follows the desktop's light or dark preference as it changes.
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { if (state) { applyUi(state.ui, true); redraw(); } });
+  }
   const box = $("input");
   box.addEventListener("input", autosize);
   box.addEventListener("keydown", (ev) => {

@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+ ╭ appearance ────────────────────────────────────────────────────────────────╮
+ │                                                                            │
+ │  The screen shows the pick. ⏎ uses it; esc puts back the one in use.       │
+ │  ! theme "neon" isn't one Reeve knows, so it shows as auto                 │
+ │     ↑ 7 more                                                               │
+ │     ○ theme-a          ~/.reeve/themes/a.toml                              │
+ │     ○ theme-b          ~/.reeve/themes/b.toml                              │
+ │     ○ theme-c          ~/.reeve/themes/c.toml                              │
+ │     ○ theme-d          ~/.reeve/themes/d.toml                              │
+ │     ○ theme-e          ~/.reeve/themes/e.toml                              │
+ │   ▸ ○ theme-f          ~/.reeve/themes/f.toml                              │
+ │     ○ theme-g          ~/.reeve/themes/g.toml                              │
+ │     ○ theme-h          ~/.reeve/themes/h.toml                              │
+ │     ○ theme-i          ~/.reeve/themes/i.toml                              │
+ │     ○ theme-j          ~/.reeve/themes/j.toml                              │
+ │     ↓ 2 more                                                               │
+ │     ● mouse  on        m · off lets the terminal select text               │
+ │     ● animate  on      a · the approval pulse, the YOLO badge              │
+ │                                                                            │
+ │  Saved in ~/.reeve/settings.toml. Your own: ~/.reeve/themes/<name>.toml    │
+ │   ↑↓  pick   ⏎  use / flip   m  mouse   a  animate   esc  close            │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

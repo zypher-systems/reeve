@@ -358,8 +358,11 @@ impl Default for DrafterConfig {
 #[serde(default)]
 pub struct UiConfig {
     /// `auto` (the default: Omarchy's current theme on Omarchy, followed live;
-    /// Slate elsewhere), `omarchy`, `slate`, `ink`, `brass`, or a name from
-    /// `~/.reeve/themes/<name>.toml` (Omarchy's `colors.toml` keys).
+    /// elsewhere Slate in the terminal, Slate or Light in the window by the
+    /// desktop's scheme), `slate`, `ink`, `brass`, `light`, `high-contrast`,
+    /// `omarchy`, or `custom:<name>` for `~/.reeve/themes/<name>.toml`
+    /// (Omarchy's `colors.toml` keys; a bare `<name>` still works). The list
+    /// is `reeve_app::ui::THEMES`; anything else shows as `auto`, with a note.
     pub theme: String,
     /// `auto`, `truecolor`, `256`, or `16`. `NO_COLOR` always wins.
     pub colors: String,

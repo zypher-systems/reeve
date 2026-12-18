@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod appearance;
 pub mod board;
 pub mod cards;
 pub mod draw;

@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod appearance;
 pub mod approval;
 pub mod board;
 pub mod controller;
@@ -18,6 +19,7 @@ pub mod overlay;
 pub mod pager;
 pub mod safety;
 pub mod settings;
+pub mod ui;
 pub mod view;
 pub mod vitals;
 pub mod worker;
