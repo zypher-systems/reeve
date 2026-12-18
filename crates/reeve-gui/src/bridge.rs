@@ -1075,7 +1075,10 @@ mod tests {
             cfg: Config::default(),
             home: home.to_path_buf(),
             work,
-            cancel: std::sync::Arc::new(tokio::sync::Notify::new()),
+            cancel: Default::default(),
+            turn: 0,
+            resets_pending: 0,
+            carried: Vec::new(),
             catalog: Default::default(),
             yolo: Default::default(),
             reply: None,
@@ -1369,5 +1372,58 @@ mod tests {
         );
         act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
         assert_eq!(drawn(&view)["name"], json!(""));
+    }
+
+    /// The window's chat, as the page draws it: user lines reading `text`.
+    fn asked(view: &View, text: &str) -> usize {
+        state::of(view)
+            .chat
+            .iter()
+            .filter(|e| e.who == "user" && e.text == text)
+            .count()
+    }
+
+    #[test]
+    fn the_windows_question_sent_during_new_session_stays_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        view.ready = true;
+        handle_cmd(&mut app, &mut view, Cmd::NewSession).unwrap();
+        handle_cmd(&mut app, &mut view, Cmd::Send("is the disk ok?".into())).unwrap();
+        app.receive(&mut view, reeve_app::UiMsg::SessionReset("s2".into()));
+        assert_eq!(asked(&view, "is the disk ok?"), 1);
+        assert!(state::of(&view).busy, "Stop stays up: the question runs");
+        // A failed reset leaves it where it was, once.
+        app.receive(
+            &mut view,
+            reeve_app::UiMsg::Agent(reeve_core::agent::AgentEvent::TurnDone { truncated: false }),
+        );
+        handle_cmd(&mut app, &mut view, Cmd::NewSession).unwrap();
+        handle_cmd(&mut app, &mut view, Cmd::Send("and memory?".into())).unwrap();
+        app.receive(&mut view, reeve_app::UiMsg::ResetFailed("no".into()));
+        assert_eq!(asked(&view, "and memory?"), 1);
+        assert_eq!(asked(&view, "is the disk ok?"), 1);
+    }
+
+    #[test]
+    fn the_windows_late_stop_does_not_cancel_the_next_turn() {
+        use reeve_core::agent::AgentEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        view.ready = true;
+        handle_cmd(&mut app, &mut view, Cmd::Send("A".into())).unwrap();
+        let a = app.turn;
+        // A ended on the worker; the window still shows Stop and it's pressed.
+        handle_cmd(&mut app, &mut view, Cmd::Stop).unwrap();
+        handle_cmd(&mut app, &mut view, Cmd::Stop).unwrap();
+        app.receive(
+            &mut view,
+            reeve_app::UiMsg::Agent(AgentEvent::TurnDone { truncated: false }),
+        );
+        handle_cmd(&mut app, &mut view, Cmd::Send("B".into())).unwrap();
+        let b = app.turn;
+        assert!(b != a && app.cancel.is_stopped(a) && !app.cancel.is_stopped(b));
+        handle_cmd(&mut app, &mut view, Cmd::Stop).unwrap();
+        assert!(app.cancel.is_stopped(b));
     }
 }
