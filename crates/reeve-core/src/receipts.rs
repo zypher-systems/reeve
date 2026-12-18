@@ -133,6 +133,11 @@ pub struct Receipt {
     /// Snapper snapshots taken around it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<crate::snapshots::SnapPair>,
+    /// snapper covers `/` but the snapshot before it failed: why. Absent
+    /// on older receipts (and when there was nothing to fail), so their
+    /// hashes still verify.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_failed: Option<String>,
     /// The verified change (transaction) it belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<String>,
@@ -162,6 +167,7 @@ impl Receipt {
             undo: None,
             undoes: None,
             snapshot: None,
+            snapshot_failed: None,
             txn: None,
         }
     }
@@ -618,6 +624,60 @@ mod tests {
         );
         assert_eq!(b.recent(2)[0].seq, 5);
         assert_eq!(b.find(3).unwrap().target(), "/etc/f2");
+    }
+
+    #[test]
+    fn a_failed_snapshot_is_on_the_receipt_and_the_chain_still_verifies() {
+        let (_d, b) = book();
+        // A receipt sealed before the field existed: no key in its line.
+        let old = r#"{"seq":1,"ts":"2000-01-01T10:00:00Z","session":"s","prev":"","tool":"shell","args":{"command":"sudo dnf install htop"},"tier":"T2","approved_by":"user","outcome":{"status":"ok","exit":0,"summary":"done"},"snapshot":{"config":"root","pre":4,"post":5}}"#;
+        let mut r: Receipt = serde_json::from_str(old).unwrap();
+        assert_eq!(r.snapshot_failed, None);
+        r.hash = r.compute_hash().unwrap();
+        let mut line = serde_json::to_value(&r).unwrap();
+        assert!(line.get("snapshot_failed").is_none(), "{line}");
+        line["hash"] = r.hash.clone().into();
+        fs::create_dir_all(&b.dir).unwrap();
+        fs::write(b.dir.join("2000-01.jsonl"), format!("{line}\n")).unwrap();
+
+        let mut r = Receipt::draft(
+            "s",
+            "shell",
+            json!({"command": "sudo dnf install x"}),
+            Tier::T2,
+        );
+        r.snapshot_failed = Some("Creating snapshot failed.".into());
+        let sealed = b.append(r).unwrap();
+        assert_eq!(sealed.seq, 2);
+        b.append(Receipt::draft(
+            "s",
+            "fs_read",
+            json!({"path": "/etc/x"}),
+            Tier::T0,
+        ))
+        .unwrap();
+        assert_eq!(
+            b.verify(),
+            Verify {
+                count: 3,
+                problem: None
+            }
+        );
+        assert_eq!(
+            b.find(2).unwrap().snapshot_failed.as_deref(),
+            Some("Creating snapshot failed.")
+        );
+        assert_eq!(b.find(1).unwrap().snapshot.unwrap().pre, 4);
+        assert_eq!(b.find(3).unwrap().snapshot_failed, None);
+
+        // The reason is under the hash: changing it breaks the chain.
+        let file = b.months().pop().unwrap();
+        let text =
+            fs::read_to_string(&file)
+                .unwrap()
+                .replacen("Creating snapshot failed.", "fine", 1);
+        fs::write(&file, text).unwrap();
+        assert!(b.verify().problem.is_some());
     }
 
     #[test]

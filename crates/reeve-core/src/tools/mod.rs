@@ -5,7 +5,7 @@ mod fs;
 mod mem;
 pub mod obs;
 pub mod order;
-mod shell;
+pub(crate) mod shell;
 mod skill;
 mod sys;
 
