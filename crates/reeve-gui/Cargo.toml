@@ -23,6 +23,9 @@ tauri = { version = "2", features = [] }
 # Rust, so the icon needs no GTK, display or appindicator library.
 ksni = { version = "0.3", features = ["blocking"] }
 png = "0.17"
+# The version Tauri's wry links. Only for `REEVE_GUI_SMOKE` (src/smoke.rs):
+# the page's console on stdout for CI's smoke run.
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -32,8 +35,7 @@ tempfile.workspace = true
 # A controller with no worker behind it, for the bridge's tests.
 tokio.workspace = true
 # examples/wkharness: the page's tests in WebKitGTK (ui-tests/run.sh), with
-# the versions Tauri's wry already links.
-webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+# the versions Tauri's wry already links (webkit2gtk is a dependency above).
 gtk = "0.18"
 glib = "0.18"
 

@@ -73,7 +73,11 @@ fn setup(mouse: bool) -> io::Result<Term> {
 /// Take the terminal: raw mode, alternate screen, paste, mouse.
 fn enter(mouse: bool) -> io::Result<()> {
     enable_raw_mode()?;
-    let mut out = io::stdout();
+    modes_on(&mut io::stdout(), mouse)
+}
+
+/// The alternate screen, paste, and the mouse only when `[ui] mouse` is on.
+pub(crate) fn modes_on(out: &mut impl io::Write, mouse: bool) -> io::Result<()> {
     out.execute(EnterAlternateScreen)?;
     out.execute(EnableBracketedPaste)?;
     if mouse {
@@ -83,14 +87,18 @@ fn enter(mouse: bool) -> io::Result<()> {
 }
 
 fn restore(mouse: bool) {
-    let mut out = io::stdout();
+    modes_off(&mut io::stdout(), mouse);
+    let _ = disable_raw_mode();
+    let _ = io::stdout().execute(crossterm::cursor::Show);
+}
+
+/// Undo [`modes_on`].
+pub(crate) fn modes_off(out: &mut impl io::Write, mouse: bool) {
     if mouse {
         let _ = out.execute(DisableMouseCapture);
     }
     let _ = out.execute(DisableBracketedPaste);
     let _ = out.execute(LeaveAlternateScreen);
-    let _ = disable_raw_mode();
-    let _ = out.execute(crossterm::cursor::Show);
 }
 
 fn event_loop(

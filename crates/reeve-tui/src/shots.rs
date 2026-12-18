@@ -1,8 +1,20 @@
-//! Screens rendered to colored HTML, for looking at the design without a
-//! terminal. Test-only, and only when `REEVE_SHOTS` names an output folder:
+//! Screens rendered off a terminal, test-only.
+//!
+//! Every run checks the screens as the design promises they degrade: at
+//! 80×24, in 256 colors, 16 colors, none (mono and `NO_COLOR`), with the
+//! mouse off, and with reeved not running. Each screen's text is compared
+//! with its snapshot in `crates/reeve-tui/snapshots/`; after a change meant
+//! to move them, write them again and read the diff:
 //!
 //! ```sh
-//! REEVE_SHOTS=/tmp/shots REEVE_SHOTS_HOME=~/.reeve cargo test -p reeve-tui shots -- --ignored
+//! REEVE_BLESS=1 cargo test -p reeve-tui shots
+//! ```
+//!
+//! For looking at the design, the same screens as colored HTML, only when
+//! `REEVE_SHOTS` names an output folder:
+//!
+//! ```sh
+//! REEVE_SHOTS=/tmp/shots REEVE_SHOTS_HOME=~/.reeve cargo test -p reeve-tui shots
 //! ```
 //!
 //! With `REEVE_SHOTS_HOME`, the board and the tiles read that Reeve home
@@ -479,8 +491,8 @@ fn fill(v: &mut View, home: Option<&Path>) {
     }
 }
 
+/// Does nothing unless `REEVE_SHOTS` names a folder.
 #[test]
-#[ignore = "writes HTML for looking at; needs REEVE_SHOTS"]
 fn shots() {
     let Some(dir) = std::env::var_os("REEVE_SHOTS").map(PathBuf::from) else {
         return;
@@ -777,8 +789,8 @@ fn shots() {
     write(&dir, "f8-memory", html(&v, &t, "memory"));
 }
 
+/// Does nothing unless `REEVE_SHOTS_HOME` names a Reeve home.
 #[test]
-#[ignore = "needs REEVE_SHOTS_HOME"]
 fn everything_with_a_real_home() {
     let Some(home) = std::env::var_os("REEVE_SHOTS_HOME").map(PathBuf::from) else {
         return;
@@ -832,4 +844,342 @@ fn everything_with_a_real_home() {
             .collect();
         println!("{w}x{h}:\n{text}");
     }
+}
+
+// ---- The checks every run makes: screens as text, against snapshots ----
+
+/// One frame of `w`×`h` cells.
+fn frame(v: &View, t: &Theme, w: u16, h: u16) -> ratatui::buffer::Buffer {
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    term.draw(|f| crate::draw::draw(f, v, t)).unwrap();
+    term.backend().buffer().clone()
+}
+
+/// A frame as plain text, one line a row, trailing blanks dropped. The
+/// clock (`HH:MM`, from the wall clock) reads `hh:mm`, so a snapshot holds
+/// still whatever the time and zone.
+fn text(buf: &ratatui::buffer::Buffer) -> String {
+    let a = buf.area;
+    let mut out = String::new();
+    for y in a.top()..a.bottom() {
+        let mut line = String::new();
+        let mut x = a.left();
+        while x < a.right() {
+            let sym = buf[(x, y)].symbol();
+            line.push_str(sym);
+            // A wide glyph's second cell holds nothing of its own.
+            x += (unicode_width::UnicodeWidthStr::width(sym) as u16).max(1);
+        }
+        out.push_str(mask_clock(line.trim_end()).as_str());
+        out.push('\n');
+    }
+    out
+}
+
+/// `12:34` (two digits each side, not part of a longer number) → `hh:mm`.
+fn mask_clock(line: &str) -> String {
+    let c: Vec<char> = line.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        let starts = i == 0 || !c[i - 1].is_ascii_digit();
+        if starts
+            && digit(i)
+            && digit(i + 1)
+            && c.get(i + 2) == Some(&':')
+            && digit(i + 3)
+            && digit(i + 4)
+            && !digit(i + 5)
+        {
+            out.push_str("hh:mm");
+            i += 5;
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Where the snapshots are kept.
+fn snapshots() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("snapshots")
+}
+
+/// Compare `got` with the snapshot `name`, or write it with `REEVE_BLESS`.
+/// A mismatch is added to `failed`, so one run reports every screen.
+fn check(name: &str, got: &str, failed: &mut Vec<String>) {
+    let path = snapshots().join(format!("{name}.txt"));
+    if std::env::var_os("REEVE_BLESS").is_some_and(|v| !v.is_empty()) {
+        std::fs::create_dir_all(snapshots()).unwrap();
+        std::fs::write(&path, got).unwrap();
+        return;
+    }
+    let want = match std::fs::read_to_string(&path) {
+        Ok(w) => w,
+        Err(e) => {
+            failed.push(format!(
+                "{name}: no snapshot ({}: {e}); write it with REEVE_BLESS=1",
+                path.display()
+            ));
+            return;
+        }
+    };
+    if want == got {
+        return;
+    }
+    let mut diff = String::new();
+    for (i, (w, g)) in want.lines().zip(got.lines()).enumerate() {
+        if w != g {
+            let _ = writeln!(diff, "  row {i}\n    want |{w}|\n    got  |{g}|");
+        }
+    }
+    let (wn, gn) = (want.lines().count(), got.lines().count());
+    if wn != gn {
+        let _ = writeln!(diff, "  {wn} rows wanted, {gn} drawn");
+    }
+    failed.push(format!(
+        "{name} differs from {} (REEVE_BLESS=1 to accept):\n{diff}",
+        path.display()
+    ));
+}
+
+fn finish(failed: Vec<String>) {
+    assert!(failed.is_empty(), "\n{}", failed.join("\n"));
+}
+
+/// The smallest terminal Reeve promises to fit.
+const SMALL: (u16, u16) = (80, 24);
+
+/// The board with an approval asking, as a person first sees it.
+fn board_asking() -> View {
+    let mut v = ledger();
+    v.approval = Some(asking());
+    v
+}
+
+/// The color mode a terminal's environment picks, with `[ui] colors =
+/// "auto"`.
+fn mode_for(vars: &[(&str, &str)]) -> crate::theme::ColorMode {
+    crate::theme::ColorMode::detect("auto", |k| {
+        vars.iter()
+            .find(|(name, _)| *name == k)
+            .map(|(_, v)| (*v).to_string())
+    })
+}
+
+#[test]
+fn every_screen_fits_80x24() {
+    let (w, h) = SMALL;
+    let t = Theme::slate();
+    let mut failed = Vec::new();
+
+    let v = board_asking();
+    check("board-80x24", &text(&frame(&v, &t, w, h)), &mut failed);
+
+    let mut chat = board_asking();
+    chat.chat = true;
+    check("chat-80x24", &text(&frame(&chat, &t, w, h)), &mut failed);
+
+    // Each area over the board, empty as on a new install.
+    let tmp = tempfile::tempdir().unwrap();
+    let skills = reeve_core::skills::Skills::new(tmp.path());
+    let areas: Vec<(&str, Overlay)> = vec![
+        (
+            "needs",
+            Overlay::Needs(crate::overlay::NeedsPanel {
+                asking: true,
+                fixes: Vec::new(),
+                reboot: None,
+                sel: 0,
+                scroll: 0,
+            }),
+        ),
+        (
+            "health",
+            Overlay::System(crate::overlay::SystemPanel {
+                changed: false,
+                days: 1,
+                report: None,
+                loading: false,
+            }),
+        ),
+        (
+            "findings",
+            Overlay::Findings(crate::overlay::FindingsPanel::default()),
+        ),
+        (
+            "activity",
+            Overlay::Receipts(crate::overlay::ReceiptsPanel::new(Vec::new())),
+        ),
+        (
+            "spend",
+            Overlay::Spend(crate::overlay::SpendPanel {
+                range: crate::overlay::SpendRange::Day,
+                records: Vec::new(),
+                month: Vec::new(),
+                sel: 0,
+                current: String::new(),
+                caps: (0.0, 0.0, 0.0, 1.0),
+                drafter_cap: None,
+                note: None,
+            }),
+        ),
+        (
+            "changed",
+            Overlay::System(crate::overlay::SystemPanel {
+                changed: true,
+                days: 1,
+                report: None,
+                loading: false,
+            }),
+        ),
+        (
+            "orders",
+            Overlay::Orders(crate::overlay::OrdersPanel::load(
+                &reeve_core::orders::Orders::new(tmp.path()),
+            )),
+        ),
+        (
+            "memory",
+            Overlay::Memory(crate::overlay::MemoryPanel::load(
+                &reeve_core::memory::Memory::new(tmp.path()),
+                &skills,
+            )),
+        ),
+    ];
+    for (name, o) in areas {
+        let mut v = ledger();
+        v.overlays.push(o);
+        check(
+            &format!("{name}-80x24"),
+            &text(&frame(&v, &t, w, h)),
+            &mut failed,
+        );
+    }
+    finish(failed);
+}
+
+#[test]
+fn colors_degrade_to_what_the_terminal_has() {
+    use crate::theme::ColorMode;
+    let (w, h) = SMALL;
+    let v = board_asking();
+    let mut failed = Vec::new();
+    let mut mono = None;
+    for (name, vars, want) in [
+        ("256", &[("TERM", "xterm-256color")][..], ColorMode::Ansi256),
+        ("16", &[("TERM", "xterm")][..], ColorMode::Ansi16),
+        ("mono", &[("TERM", "dumb")][..], ColorMode::Mono),
+        (
+            "no-color",
+            &[
+                ("NO_COLOR", "1"),
+                ("COLORTERM", "truecolor"),
+                ("TERM", "xterm-256color"),
+            ][..],
+            ColorMode::Mono,
+        ),
+    ] {
+        let mode = mode_for(vars);
+        assert_eq!(mode, want, "{name}: the mode {vars:?} picks");
+        let t = Theme::named("slate", mode);
+        let buf = frame(&v, &t, w, h);
+        for (i, c) in buf.content.iter().enumerate() {
+            let at = (i % w as usize, i / w as usize);
+            for (what, color) in [("fg", c.fg), ("bg", c.bg)] {
+                let fits = match mode {
+                    ColorMode::TrueColor => true,
+                    ColorMode::Ansi256 => !matches!(color, Color::Rgb(..)),
+                    ColorMode::Ansi16 => !matches!(color, Color::Rgb(..) | Color::Indexed(_)),
+                    ColorMode::Mono => color == Color::Reset,
+                };
+                assert!(
+                    fits,
+                    "{name}: cell {at:?} {:?} has {what} {color:?}",
+                    c.symbol()
+                );
+            }
+        }
+        check(&format!("board-80x24-{name}"), &text(&buf), &mut failed);
+        if mode == ColorMode::Mono {
+            match &mono {
+                None => mono = Some(buf),
+                Some(m) => assert_eq!(m, &buf, "NO_COLOR draws exactly as mono"),
+            }
+        }
+    }
+    finish(failed);
+}
+
+#[test]
+fn without_reeved_the_board_says_so() {
+    let (w, h) = SMALL;
+    let mut v = base();
+    v.observer_alive = false;
+    let got = text(&frame(&v, &Theme::slate(), w, h));
+    assert!(
+        got.contains("reeved ○"),
+        "the pill shows reeved down:\n{got}"
+    );
+    let mut failed = Vec::new();
+    check("board-80x24-no-reeved", &got, &mut failed);
+    // And with no color, the hollow mark still tells it apart.
+    let mono = text(&frame(
+        &v,
+        &Theme::named("slate", crate::theme::ColorMode::Mono),
+        w,
+        h,
+    ));
+    assert!(mono.contains("reeved ○"), "{mono}");
+    finish(failed);
+}
+
+#[test]
+fn with_the_mouse_off_the_terminal_is_never_asked_for_it() {
+    // xterm's mouse reporting modes; crossterm turns on a set of them.
+    let mouse_modes = ["?1000h", "?1002h", "?1003h", "?1006h", "?1015h"];
+    let has_mouse = |bytes: &[u8]| {
+        let s = String::from_utf8_lossy(bytes);
+        mouse_modes.iter().any(|m| s.contains(m))
+    };
+    let mut on = Vec::new();
+    crate::run::modes_on(&mut on, true).unwrap();
+    assert!(has_mouse(&on), "the check sees the mouse when it's on");
+    let mut off = Vec::new();
+    crate::run::modes_on(&mut off, false).unwrap();
+    assert!(!has_mouse(&off), "{:?}", String::from_utf8_lossy(&off));
+    assert!(
+        String::from_utf8_lossy(&off).contains("?2004h"),
+        "paste is still on"
+    );
+    let mut back = Vec::new();
+    crate::run::modes_off(&mut back, false);
+    assert!(
+        !String::from_utf8_lossy(&back).contains("?100"),
+        "and not turned off either: {:?}",
+        String::from_utf8_lossy(&back)
+    );
+    // Without a mouse every area is a key away, and the screens say which,
+    // even at 80×24: the board's tiles, and the strip over the chat.
+    let (w, h) = SMALL;
+    let board = text(&frame(&board_asking(), &Theme::slate(), w, h));
+    for key in ["F1  needs you", "F2  health", "F3  findings"] {
+        assert!(board.contains(key), "{key:?} on the board:\n{board}");
+    }
+    let mut chat = board_asking();
+    chat.chat = true;
+    let chat = text(&frame(&chat, &Theme::slate(), w, h));
+    let strip = chat.lines().nth(1).unwrap_or_default();
+    for key in ["F1", "F2", "F3", "F4", "F5"] {
+        assert!(strip.contains(key), "{key} over the chat: {strip:?}");
+    }
+}
+
+#[test]
+fn clocks_are_masked_and_nothing_else() {
+    assert_eq!(mask_clock("  12:34 x"), "  hh:mm x");
+    assert_eq!(mask_clock("123:45 1:23 12:345"), "123:45 1:23 12:345");
+    assert_eq!(mask_clock("at 09:05"), "at hh:mm");
 }

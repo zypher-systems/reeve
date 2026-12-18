@@ -7,6 +7,7 @@
 mod area;
 mod bridge;
 mod single;
+mod smoke;
 mod state;
 mod tray;
 
@@ -182,6 +183,7 @@ fn main() -> ExitCode {
             edit_save
         ])
         .setup(move |app| {
+            smoke::console(app.handle());
             bridge::spawn(start(), app.handle().clone(), rx, socket_tx);
             Ok(())
         })

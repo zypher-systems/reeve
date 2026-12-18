@@ -129,7 +129,8 @@ pub fn listen(home: &Path, cmds: Sender<Cmd>, handle: AppHandle) {
                 match request(&line) {
                     Ok(area) => {
                         if !area.is_empty() {
-                            let _ = cmds.send(Cmd::Open(area));
+                            let _ = cmds.send(Cmd::Open(area.clone()));
+                            crate::smoke::report_shown(&handle, &area);
                         }
                         come_forward(&handle);
                         let _ = writeln!(s, "ok");
