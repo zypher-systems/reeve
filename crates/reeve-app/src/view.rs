@@ -249,6 +249,10 @@ pub struct Entry {
     pub at: DateTime<Local>,
     /// Setup chatter that goes away once Reeve is connected.
     pub transient: bool,
+    /// A note that says no model is connected. The window's setup panel
+    /// says the same with the way to fix it, so it leaves this one out
+    /// and keeps every other system line.
+    pub no_model: bool,
     /// For [`Speaker::Tool`].
     pub tool: Option<ToolView>,
     /// For a Reeve round (or a drafter's draft): what it cost.
@@ -491,6 +495,7 @@ impl View {
             text: text.into(),
             at: now(),
             transient: false,
+            no_model: false,
             tool: None,
             cost: None,
         });
@@ -516,6 +521,15 @@ impl View {
         self.push(Speaker::System, text);
         if let Some(e) = self.entries.last_mut() {
             e.transient = true;
+        }
+    }
+
+    /// A setup note saying no model is connected yet: transient, and
+    /// marked so the window's setup panel stands in for it.
+    pub fn push_no_model(&mut self, text: impl Into<String>) {
+        self.push_transient(text);
+        if let Some(e) = self.entries.last_mut() {
+            e.no_model = true;
         }
     }
 
@@ -631,6 +645,7 @@ impl View {
                             text: String::new(),
                             at: now(),
                             transient: false,
+                            no_model: false,
                             tool: None,
                             cost: None,
                         },

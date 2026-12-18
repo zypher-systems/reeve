@@ -691,11 +691,18 @@ function drawSystem(s, a) {
     body);
 }
 
+// The middle of a chart's span, exactly: 7 days is "3½ days ago", not 4 (#26).
+function midAgo(days) {
+  if (days === 1) return "12 h ago";
+  const half = days / 2;
+  return Number.isInteger(half) ? `${half} days ago` : `${Math.floor(half)}½ days ago`;
+}
+
 // A percentage over the window, with its scale (0–100%) and its span of time.
 function chartCard(title, points, days) {
   const vals = points.filter((p) => p !== null);
   const peak = vals.length ? Math.max(...vals) : null;
-  const span = days === 1 ? ["24 h ago", "12 h ago"] : [`${days} days ago`, `${Math.round(days / 2)} days ago`];
+  const span = [days === 1 ? "24 h ago" : `${days} days ago`, midAgo(days)];
   return el("div", { class: "card" },
     el("div", { class: "card-head" }, el("strong", {}, title + " %"), peak !== null && peak > 100 ? el("span", { class: "muted small" }, "above 100% is drawn at the top") : null),
     el("div", { class: "chart-wrap" },

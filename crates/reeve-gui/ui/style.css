@@ -674,7 +674,10 @@ select.field-input { padding: 6px 8px; }
 .chart path.grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; fill: none; }
 .chart-wrap { display: grid; grid-template-columns: auto 1fr; grid-template-areas: "y plot" ". x"; column-gap: 8px; row-gap: 4px; }
 .chart-y { grid-area: y; display: flex; flex-direction: column; justify-content: space-between; color: var(--faint); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
-.chart-x { grid-area: x; display: flex; justify-content: space-between; color: var(--faint); font-size: 11px; }
+/* Three columns, the outer two equal, so the middle label sits at the
+   chart's true middle whatever the end labels' widths. */
+.chart-x { grid-area: x; display: grid; grid-template-columns: 1fr auto 1fr; color: var(--faint); font-size: 11px; }
+.chart-x > :last-child { text-align: right; }
 .chart path.line { fill: none; stroke: var(--sky); stroke-width: 2; vector-effect: non-scaling-stroke; }
 
 .picker { border-color: rgba(56, 189, 248, 0.45); }
@@ -781,3 +784,22 @@ select.field-input option { background: var(--raised); color: var(--fg); }
   .tile .spark { height: 32px; }
   .tiles { gap: 12px; }
 }
+
+/* ── resizing the frameless window ───────────────────────── */
+
+/* 5px, the band Tauri's own GTK hook treats as the edge, over everything
+   (modals included), with the cursor that says which way it pulls. */
+.rz { position: fixed; z-index: 100; }
+.rz-n, .rz-s { left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.rz-n { top: 0; }
+.rz-s { bottom: 0; }
+.rz-w, .rz-e { top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.rz-w { left: 0; }
+.rz-e { right: 0; }
+.rz-nw, .rz-ne, .rz-sw, .rz-se { width: 10px; height: 10px; }
+.rz-nw { top: 0; left: 0; cursor: nwse-resize; }
+.rz-se { bottom: 0; right: 0; cursor: nwse-resize; }
+.rz-ne { top: 0; right: 0; cursor: nesw-resize; }
+.rz-sw { bottom: 0; left: 0; cursor: nesw-resize; }
+/* A maximised window doesn't resize from its edges. */
+.maximized .resize-edges { display: none; }

@@ -169,6 +169,19 @@
     </div>
   </div>
 
+  <!-- The window draws no frame of its own (decorations: false), so these
+       thin strips along its edges and corners resize it (#70). -->
+  <div class="resize-edges" aria-hidden="true">
+    <div class="rz rz-n" data-resize="North"></div>
+    <div class="rz rz-s" data-resize="South"></div>
+    <div class="rz rz-w" data-resize="West"></div>
+    <div class="rz rz-e" data-resize="East"></div>
+    <div class="rz rz-nw" data-resize="NorthWest"></div>
+    <div class="rz rz-ne" data-resize="NorthEast"></div>
+    <div class="rz rz-sw" data-resize="SouthWest"></div>
+    <div class="rz rz-se" data-resize="SouthEast"></div>
+  </div>
+
   <script src="app.js"></script>
   <script src="areas.js"></script>
 </body>

@@ -71,6 +71,9 @@ pub struct ChatEntry {
     pub tool: Option<ToolCard>,
     /// What this round cost, USD.
     pub usd: Option<f64>,
+    /// The note that no model is connected: the setup panel stands in for
+    /// it, and every other system line still shows.
+    pub no_model: bool,
 }
 
 /// A tool call as its card shows it.
@@ -446,6 +449,7 @@ fn entry(e: &Entry) -> ChatEntry {
         at: e.at.format("%H:%M").to_string(),
         tool: e.tool.as_ref().map(card),
         usd: e.cost.and_then(|c| c.usd),
+        no_model: e.no_model,
     }
 }
 
@@ -666,6 +670,17 @@ mod tests {
         assert_eq!(s.cpu_hist.len(), CPU_POINTS);
         assert_eq!(s.cpu_hist[0], 30.0);
         assert_eq!(*s.cpu_hist.last().unwrap(), 89.0);
+    }
+
+    /// The page's setup panel leaves out only the no-model note (#26).
+    #[test]
+    fn the_chat_marks_the_no_model_note() {
+        let mut v = View::new(HostInfo::default());
+        v.push_no_model("Reeve isn't connected to a model yet. Opening /providers.");
+        v.push(Speaker::System, "reeved isn't running.");
+        let json = serde_json::to_value(of(&v)).unwrap();
+        assert_eq!(json["chat"][0]["no_model"], true);
+        assert_eq!(json["chat"][1]["no_model"], false);
     }
 
     #[test]

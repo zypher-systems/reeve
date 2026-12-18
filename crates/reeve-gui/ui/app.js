@@ -457,7 +457,6 @@ function approvalCard(a) {
       const chevron = svg("svg", { viewBox: "0 0 12 12", class: "chev", "aria-hidden": "true" }, svg("path", { d: "M3 4.5l3 3 3-3" }));
       const toggle = el("button", { type: "button", class: "btn btn-secondary", "aria-haspopup": "menu" }, "Allow", chevron);
       toggle.addEventListener("click", (ev) => { ev.stopPropagation(); menu.hidden = !menu.hidden; });
-      document.addEventListener("click", () => { menu.hidden = true; });
       buttons.append(el("div", { class: "split" }, toggle, menu));
     }
   }
@@ -480,11 +479,13 @@ function drawChat(s, content) {
   const nearBottom = content.scrollHeight - content.scrollTop - content.clientHeight < 80;
   const list = chatView.list;
   // With no model, the chat says so in the middle, with the way to fix it,
-  // in place of the system line that says the same.
+  // in place of the system line that says the same. Every other system
+  // line still shows, under it (#26).
   const setup = !s.ready && s.chat.every((e) => e.who === "system");
   chatView.root.classList.toggle("chat-setup", setup);
   if (setup) {
-    const key = "setup" + s.observer_alive;
+    const kept = s.chat.filter((e) => !e.no_model);
+    const key = "setup" + s.observer_alive + JSON.stringify(kept);
     if (chatView.setupKey !== key) {
       chatView.setupKey = key;
       chatView.keys = [];
@@ -494,7 +495,8 @@ function drawChat(s, content) {
         el("p", {}, "Reeve needs a model to talk to: an API key for OpenRouter, Anthropic or OpenAI, or a model server on this machine."),
         el("div", { class: "row row-center" },
           el("button", { type: "button", class: "btn btn-primary", onclick: () => open("settings") }, "Open Settings")),
-        el("p", { class: "empty-note" }, s.observer_alive ? "reeved is watching this machine." : "reeved isn't running yet. Once a model is connected, start it from Findings.")));
+        el("p", { class: "empty-note" }, s.observer_alive ? "reeved is watching this machine." : "reeved isn't running yet. Once a model is connected, start it from Findings.")),
+        ...kept.map((e) => chatEntry(e, false)));
     }
   } else {
     if (chatView.setupKey) { chatView.setupKey = null; list.replaceChildren(); chatView.keys = []; }
@@ -814,7 +816,13 @@ function wire() {
     );
     m.hidden = false;
   });
-  document.addEventListener("click", () => { $("plus-menu").hidden = true; });
+  // A click anywhere else closes the composer's menu and the approval's
+  // Allow menu. One handler for every approval card: one per card piled
+  // up over a session (#70).
+  document.addEventListener("click", () => {
+    $("plus-menu").hidden = true;
+    for (const m of document.querySelectorAll(".chat-approval .menu")) m.hidden = true;
+  });
   $("spend-chip").addEventListener("click", () => open("spend"));
   $("update-chip").addEventListener("click", () => call("act", { action: { do: "update_note" } }));
   $("settings-btn").addEventListener("click", () => open("settings"));
@@ -854,6 +862,20 @@ function wire() {
   $("win-max").addEventListener("click", () => win.toggleMaximize());
   $("win-close").addEventListener("click", () => win.close());
   $("blocked-close").addEventListener("click", () => win.close());
+  // The window has no frame, so its edges are the page's: a press on one
+  // asks the window manager to resize from that side (#70). Only the left
+  // button, and not when maximised (the strips are hidden then).
+  for (const h of document.querySelectorAll("[data-resize]")) {
+    h.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      win.startResizeDragging(h.dataset.resize);
+    });
+  }
+  const syncMaximized = () => win.isMaximized().then((m) => { document.body.classList.toggle("maximized", m); }, () => {});
+  syncMaximized();
+  win.onResized(syncMaximized);
   // Double-clicking the title bar maximises, as window managers do. Tauri
   // already does it on the drag regions themselves; toggling there too
   // undid it, so only the bits between them (the crumbs' text) come here.

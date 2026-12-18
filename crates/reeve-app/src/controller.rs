@@ -635,7 +635,7 @@ impl App {
             return;
         }
         if !view.ready {
-            view.push_transient("Reeve isn't connected to a model yet. Opening /providers.");
+            view.push_no_model("Reeve isn't connected to a model yet. Opening /providers.");
             self.command(view, "/providers");
             return;
         }
@@ -700,7 +700,7 @@ impl App {
                 }
                 if !view.ready {
                     if !view.input.trim().is_empty() {
-                        view.push_transient(
+                        view.push_no_model(
                             "Reeve isn't connected to a model yet. Opening /providers.",
                         );
                     }
@@ -1453,7 +1453,7 @@ impl App {
     pub fn connect_quietly(&mut self, view: &mut View) {
         match self.cfg.route() {
             Ok((name, _, _)) if config::secret_source(&self.cfg, &self.home, &name).is_none() => {
-                view.push_transient(format!(
+                view.push_no_model(format!(
                     "Welcome to Reeve. There's no API key for {name} yet: {} to add one \
                          and pick a model. The live panels work in \
                          the meantime.",
@@ -3710,6 +3710,30 @@ mod tests {
         assert_eq!(asked(&view, sent), 1);
         assert!(view.input.is_empty() && !view.composing);
         assert_eq!(view.screen(), Screen::Chat);
+    }
+
+    /// The notes that say no model is connected are marked, so the
+    /// window's setup panel can stand in for them alone; any other system
+    /// line (here /report's) is not (#26).
+    #[test]
+    fn only_the_no_model_notes_are_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.connect_quietly(&mut view);
+        type_in(&mut app, &mut view, "hello");
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        app.command(&mut view, "/report");
+        let marked: Vec<(bool, &str)> = view
+            .entries
+            .iter()
+            .map(|e| (e.no_model, e.text.as_str()))
+            .collect();
+        assert_eq!(marked.len(), 3, "{marked:?}");
+        assert!(marked[0].0 && marked[0].1.starts_with("Welcome to Reeve"));
+        assert!(marked[1].0 && marked[1].1.starts_with("Reeve isn't connected"));
+        assert!(!marked[2].0 && marked[2].1.starts_with("Drawing the state"));
+        assert!(view.entries.iter().all(|e| e.transient));
     }
 
     /// With no model, ⏎ on a tile question opens /providers over the tile
