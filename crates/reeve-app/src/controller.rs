@@ -199,7 +199,20 @@ impl App {
                     reason: None,
                     id: crate::view::next_approval_id(),
                 });
-                view.composing = false;
+                // A question being typed on a tile (or waiting there for
+                // the turn to end) moves to the chat's composer, which is
+                // where the keys go now: it takes what it's about with it,
+                // written in, so it's sent about what was selected.
+                if view.composing {
+                    view.composing = false;
+                    if !view.input.trim().is_empty() {
+                        if let Some(about) = crate::board::context(view) {
+                            let lead = format!("About {about}: ");
+                            view.input.insert_str(0, &lead);
+                            view.cursor += lead.len();
+                        }
+                    }
+                }
                 let alone = view.overlays.len() == 1;
                 match view.overlays.first_mut() {
                     // F1 is where approvals live: stay, on it.
@@ -439,6 +452,9 @@ impl App {
         // it, /providers say, which takes the keys until it closes).
         if view.composing_here() {
             match k.code {
+                // Mid-turn esc stops the turn, as the box's hint says and
+                // the chat's composer does; the question stays.
+                KeyCode::Esc if view.busy => self.stop_turn(),
                 KeyCode::Esc => {
                     view.composing = false;
                     view.input.clear();
@@ -1396,6 +1412,9 @@ impl App {
             && view.overlays.first().is_some_and(|o| o.tile().is_some())
             && !view.input.trim().is_empty();
         if !waiting {
+            // Nothing to go back to: an empty question on a tile ends
+            // with the tile, or its keys would outlive it.
+            view.composing = false;
             self.clear_overlays(view);
             return;
         }
@@ -3677,6 +3696,145 @@ mod tests {
         assert_eq!(next_send(&mut work).1, sent);
         assert_eq!(asked(&view, sent), 1);
         assert!(view.input.is_empty() && !view.composing);
+    }
+
+    /// An approval mid-turn moves a waiting tile question to the chat's
+    /// composer with what it's about written in, so it's still sent
+    /// about what was selected, once. It used to arrive bare.
+    #[test]
+    fn an_approval_keeps_a_waiting_tile_questions_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.ready = true;
+        app.send_message(&mut view, "first".into()).unwrap();
+        next_send(&mut work);
+        app.open_tile(&mut view, Tile::Health);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('?')));
+        type_in(&mut app, &mut view, "and memory?");
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        app.receive(
+            &mut view,
+            UiMsg::Approval(Box::new(asking(Tier::T1).req), tx),
+        );
+        let sent = "About this machine's health: and memory?";
+        assert_eq!(view.screen(), Screen::Chat);
+        assert!(!view.composing);
+        assert_eq!(view.input, sent);
+        assert_eq!(view.cursor, view.input.len());
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('y')));
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(rx.try_recv(), Ok(Decision::Approve)));
+        assert_eq!(view.input, sent, "answering left the question alone");
+        app.receive(
+            &mut view,
+            UiMsg::Agent(AgentEvent::TurnDone { truncated: false }),
+        );
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(next_send(&mut work).1, sent);
+        assert_eq!(asked(&view, sent), 1);
+
+        // On F1 alone the approval is asked there; the question moves
+        // to the composer the same way (F1 was empty, so it was about
+        // nothing, and stays as typed).
+        app.receive(
+            &mut view,
+            UiMsg::Agent(AgentEvent::TurnDone { truncated: false }),
+        );
+        app.send_message(&mut view, "second".into()).unwrap();
+        next_send(&mut work);
+        app.open_tile(&mut view, Tile::Needs);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('?')));
+        type_in(&mut app, &mut view, "why?");
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        app.receive(
+            &mut view,
+            UiMsg::Approval(Box::new(asking(Tier::T1).req), tx),
+        );
+        assert_eq!(view.screen(), Screen::Tile(Tile::Needs));
+        assert!(!view.composing);
+        assert_eq!(view.input, "why?");
+
+        // Nothing typed: nothing written in.
+        view.approval = None;
+        view.input.clear();
+        view.cursor = 0;
+        app.open_tile(&mut view, Tile::Health);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('?')));
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        app.receive(
+            &mut view,
+            UiMsg::Approval(Box::new(asking(Tier::T1).req), tx),
+        );
+        assert!(view.input.is_empty() && !view.composing);
+    }
+
+    /// Esc on a tile question mid-turn stops the turn, as the box's
+    /// "esc stop" says, and keeps the question. It used to clear the
+    /// question and leave the turn running.
+    #[test]
+    fn esc_on_a_tile_question_mid_turn_stops_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.ready = true;
+        app.send_message(&mut view, "first".into()).unwrap();
+        let (turn, _) = next_send(&mut work);
+        app.open_tile(&mut view, Tile::Health);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('?')));
+        type_in(&mut app, &mut view, "and memory?");
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Esc));
+        assert!(app.cancel.is_stopped(turn));
+        assert_eq!(view.input, "and memory?");
+        assert!(view.composing);
+        assert_eq!(view.screen(), Screen::Tile(Tile::Health));
+        app.receive(&mut view, UiMsg::Agent(AgentEvent::Error("stopped".into())));
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Enter));
+        let sent = "About this machine's health: and memory?";
+        assert_eq!(next_send(&mut work).1, sent);
+        // Not busy, esc still puts the question away.
+        app.open_tile(&mut view, Tile::Health);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('?')));
+        type_in(&mut app, &mut view, "x");
+        app.receive(
+            &mut view,
+            UiMsg::Agent(AgentEvent::TurnDone { truncated: false }),
+        );
+        assert!(!view.busy);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Esc));
+        assert!(view.input.is_empty() && !view.composing);
+    }
+
+    /// Choosing a model from /providers opened over an empty tile
+    /// question ends setup with no question left composing: the board's
+    /// keys work again. It used to leave `composing` set with no tile.
+    #[test]
+    fn choosing_a_model_over_an_empty_tile_question_stops_composing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.open_tile(&mut view, Tile::Health);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('?')));
+        app.on_key(
+            &mut view,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(view.overlays.last(), Some(Overlay::Providers(_))));
+        app.perform(
+            &mut view,
+            Action::ChooseModel {
+                connection: "openrouter".into(),
+                model: "some/model".into(),
+            },
+        );
+        assert!(view.overlays.is_empty());
+        assert!(!view.composing && !view.composing_here());
+        // Tab walks the screens again.
+        let before = view.screen();
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Tab));
+        assert_ne!(view.screen(), before);
     }
 
     /// Choosing a model with no question waiting still ends setup in the
