@@ -33,8 +33,15 @@ pub enum Cmd {
     /// Open a sidebar item by id (`chat`, `board`, `needs`, …).
     Open(String),
     /// Send a message to Reeve. `reply` hears whether it was taken: the
-    /// composer clears its box only then (see [`ask_send`]).
-    Send { text: String, reply: Option<Reply> },
+    /// composer clears its box only then (see [`ask_send`]). `composer`: the
+    /// text came from the composer, which keeps it on a refusal, so a busy
+    /// refusal there says to send again when done. Anything else (an area's
+    /// "Ask Reeve") has no box to send again from, and gets no such hint.
+    Send {
+        text: String,
+        composer: bool,
+        reply: Option<Reply>,
+    },
     /// Stop the running turn.
     Stop,
     /// Start a new session.
@@ -89,11 +96,12 @@ impl Refused {
 /// Hand `text` to the controller and wait for its answer. No answer (the
 /// controller is gone, or dropped the request) is a refusal, never a send,
 /// so the window never clears text that went nowhere.
-pub fn ask_send(cmds: &Sender<Cmd>, text: String) -> Result<(), Refused> {
+pub fn ask_send(cmds: &Sender<Cmd>, text: String, composer: bool) -> Result<(), Refused> {
     let (tx, rx) = std::sync::mpsc::channel();
     let gone = || Refused::because("Reeve isn't running in this window. Nothing was sent.");
     cmds.send(Cmd::Send {
         text,
+        composer,
         reply: Some(Reply(tx)),
     })
     .map_err(|_| gone())?;
@@ -102,7 +110,7 @@ pub fn ask_send(cmds: &Sender<Cmd>, text: String) -> Result<(), Refused> {
 
 /// Send what the window's composer sent: a command typed whole, or a
 /// message for Reeve. Refused, the text stays in the window's box.
-fn send_text(app: &mut App, view: &mut View, text: String) -> Result<(), Refused> {
+fn send_text(app: &mut App, view: &mut View, text: String, composer: bool) -> Result<(), Refused> {
     // A command typed whole (`/observer`) does what it does in the TUI,
     // rather than going to the model as words.
     if let Some(c) = reeve_app::overlay::COMMANDS
@@ -115,9 +123,16 @@ fn send_text(app: &mut App, view: &mut View, text: String) -> Result<(), Refused
         app.perform(view, Action::Command(c.name));
         return Ok(());
     }
-    app.send_message(view, text).map_err(|message| Refused {
-        message,
-        busy: view.busy,
+    app.send_message(view, text).map_err(|message| {
+        // Refused mid-turn: only the composer's text waits to be sent
+        // again, so only it says so.
+        if view.busy && composer {
+            view.busy_hinted = true;
+        }
+        Refused {
+            message,
+            busy: view.busy,
+        }
     })?;
     app.go(view, reeve_app::view::Screen::Chat);
     Ok(())
@@ -529,8 +544,12 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<Option<String>
             let screen = state::screen_for(&id).ok_or_else(|| format!("no such area: {id}"))?;
             app.go(view, screen);
         }
-        Cmd::Send { text, reply } => {
-            let sent = send_text(app, view, text);
+        Cmd::Send {
+            text,
+            composer,
+            reply,
+        } => {
+            let sent = send_text(app, view, text, composer);
             match reply {
                 // The window hears the answer, and keeps or clears its box.
                 Some(Reply(tx)) => {
@@ -1715,6 +1734,7 @@ mod tests {
             &mut view,
             Cmd::Send {
                 text: "is the disk ok?".into(),
+                composer: true,
                 reply: None,
             },
         )
@@ -1733,6 +1753,7 @@ mod tests {
             &mut view,
             Cmd::Send {
                 text: "and memory?".into(),
+                composer: true,
                 reply: None,
             },
         )
@@ -1753,6 +1774,7 @@ mod tests {
             &mut view,
             Cmd::Send {
                 text: "A".into(),
+                composer: true,
                 reply: None,
             },
         )
@@ -1770,6 +1792,7 @@ mod tests {
             &mut view,
             Cmd::Send {
                 text: "B".into(),
+                composer: true,
                 reply: None,
             },
         )
@@ -1782,12 +1805,23 @@ mod tests {
 
     /// Send `text` as the window does, and hear the answer.
     fn window_sends(app: &mut App, view: &mut View, text: &str) -> Result<(), Refused> {
+        sends_from(app, view, text, true)
+    }
+
+    /// Send `text` as the composer (`composer`) or an area's button does.
+    fn sends_from(
+        app: &mut App,
+        view: &mut View,
+        text: &str,
+        composer: bool,
+    ) -> Result<(), Refused> {
         let (tx, rx) = std::sync::mpsc::channel();
         handle_cmd(
             app,
             view,
             Cmd::Send {
                 text: text.into(),
+                composer,
                 reply: Some(Reply(tx)),
             },
         )
@@ -1829,16 +1863,37 @@ mod tests {
         assert_eq!(asked(&view, "held?"), 1);
     }
 
+    /// An area's "Ask Reeve" refused mid-turn never was in the composer, so
+    /// the composer must not say to send it again, nor hide that an
+    /// approval waits for an answer: the refusal (a toast) says it.
+    #[test]
+    fn an_area_ask_refused_mid_turn_leaves_the_composer_hint_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        view.ready = true;
+        window_sends(&mut app, &mut view, "first").unwrap();
+        let no = sends_from(&mut app, &mut view, "Tell me about receipt #3.", false).unwrap_err();
+        assert!(no.busy && no.message.contains("still working"), "{no:?}");
+        assert_eq!(asked(&view, "Tell me about receipt #3."), 0);
+        assert!(
+            !state::of(&view).busy_hinted,
+            "nothing in the box to send again"
+        );
+        // The composer's own refusal still hints.
+        window_sends(&mut app, &mut view, "and memory?").unwrap_err();
+        assert!(state::of(&view).busy_hinted);
+    }
+
     /// A send nobody answers is a refusal, never a send: the window keeps
     /// its text.
     #[test]
     fn a_send_the_controller_never_answers_fails_closed() {
         let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
         drop(rx);
-        assert!(ask_send(&tx, "hi".into()).is_err(), "controller gone");
+        assert!(ask_send(&tx, "hi".into(), true).is_err(), "controller gone");
         let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
         let t = std::thread::spawn(move || drop(rx.recv().unwrap()));
-        let r = ask_send(&tx, "hi".into());
+        let r = ask_send(&tx, "hi".into(), true);
         t.join().unwrap();
         assert!(r.is_err_and(|e| !e.busy), "dropped unanswered");
     }

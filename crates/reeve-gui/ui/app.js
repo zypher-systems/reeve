@@ -311,7 +311,7 @@ function sendInput() {
   // stale): the box clears only once the message is taken (`Ok`, which
   // includes a question held through New session). Refused, the text and
   // the cursor stay; mid-turn, the composer says to send again when done.
-  invoke("send", { text: command ? text.trim() : about ? `About ${about}: ${text}` : text })
+  invoke("send", { text: command ? text.trim() : about ? `About ${about}: ${text}` : text, composer: true })
     .then(
       () => {
         // What was sent leaves the box; anything typed since stays.

@@ -31,14 +31,19 @@ fn open(id: String, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
 
 /// Send a message to Reeve, and say whether it was taken: the composer
 /// clears its box only on `Ok` (a question held through New session is
-/// taken). Waited for off the main thread.
+/// taken). `composer`: sent from the composer. Waited for off the main
+/// thread.
 #[tauri::command]
 async fn send(
     text: String,
+    composer: Option<bool>,
     cmds: tauri::State<'_, mpsc::Sender<Cmd>>,
 ) -> Result<(), bridge::Refused> {
     let cmds = cmds.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || bridge::ask_send(&cmds, text))
+    // Only the composer keeps refused text to send again; anything else
+    // (an area's "Ask Reeve") gets no "send again" hint.
+    let composer = composer.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || bridge::ask_send(&cmds, text, composer))
         .await
         .unwrap_or_else(|_| {
             Err(bridge::Refused {

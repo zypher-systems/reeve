@@ -2386,10 +2386,11 @@ impl App {
             return Err("nothing to send".into());
         }
         if view.busy {
-            // The text (not empty, checked above) stays in the caller's box:
-            // the TUI's input, or the window's composer, which keeps its own
-            // text, so `enter_while_busy`'s look at `view.input` can't tell.
-            view.busy_hinted = true;
+            // Hinted only when there's a draft in `view.input` to send again
+            // (the TUI's composer). The window's composer keeps its own text
+            // and sets the hint itself; a send from elsewhere (an area's "Ask
+            // Reeve") has no box to send again from, so it gets no hint.
+            view.enter_while_busy();
             return Err("Reeve is still working on the last message".into());
         }
         if !view.ready {
@@ -2818,9 +2819,9 @@ mod tests {
             "busy"
         );
         assert!(work.try_recv().is_err());
-        // The window's composer keeps its own text, so `view.input` is
-        // empty here; the refusal still says to send again when done.
-        assert!(view.input.is_empty() && view.busy_hinted);
+        // Nothing in `view.input` to send again: no "send again" hint. The
+        // window's composer sets its own (reeve-gui's bridge).
+        assert!(view.input.is_empty() && !view.busy_hinted);
     }
 
     #[test]
