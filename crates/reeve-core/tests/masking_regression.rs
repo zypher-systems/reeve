@@ -406,6 +406,70 @@ fn short_single_case_and_long_known_secrets_stay_masked() {
     );
 }
 
+/// A long, unpatterned secret of `n` letters and digits.
+fn long_secret(n: usize) -> String {
+    const ABC: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ABC[(x % ABC.len() as u64) as usize] as char
+        })
+        .collect()
+}
+
+/// Fail if any run of six characters of `secret` is in `sent`.
+fn no_part_of(what: &str, secret: &str, sent: &str) {
+    for i in 0..=secret.len() - 6 {
+        check(what, &secret[i..i + 6], sent);
+    }
+}
+
+/// A secret over 256 bytes, read back cut short: a capped read keeps the
+/// head and the tail of long output with a marker between, and a search
+/// shows a start or end of it. None of it is sent.
+#[test]
+fn a_long_known_secret_cut_short_stays_masked() {
+    for n in [300, 1000] {
+        let v = long_secret(n);
+        let mut m = masker();
+        check(
+            "the credential itself",
+            &v[..6],
+            &m.mask(&format!("DB_PASSWORD={v}")),
+        );
+        let cut = "\n… [40 lines omitted] …\n";
+        for (what, text) in [
+            (
+                "its head",
+                format!("{}{cut}tail of the output\n", &v[..100]),
+            ),
+            (
+                "its tail",
+                format!("head of the output{cut}{}", &v[n - 100..]),
+            ),
+            (
+                "its head and tail",
+                format!("{}{cut}{}\n", &v[..100], &v[n - 100..]),
+            ),
+        ] {
+            let out = m.mask(&text);
+            no_part_of(&format!("{n} bytes, {what}"), &v, &out);
+            if m.unmask(&out, true) != text {
+                panic!("MASKING-REGRESSION: `{text}` doesn't restore whole from `{out}`");
+            }
+        }
+        for k in [10, 40] {
+            for (what, piece) in [("start", &v[..k]), ("end", &v[n - k..])] {
+                let out = m.mask(&format!("match: {piece}\n"));
+                no_part_of(&format!("a {what} of {k} of {n} bytes"), &v, &out);
+            }
+        }
+    }
+}
+
 /// A secret first seen escaped is masked when it turns up as it reads,
 /// and one first seen plain when it turns up escaped twice.
 #[test]

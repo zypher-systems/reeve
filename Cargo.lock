@@ -3114,7 +3114,7 @@ dependencies = [
 
 [[package]]
 name = "reeve-app"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3132,7 +3132,7 @@ dependencies = [
 
 [[package]]
 name = "reeve-cli"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3148,7 +3148,7 @@ dependencies = [
 
 [[package]]
 name = "reeve-core"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aho-corasick",
  "async-trait",
@@ -3178,7 +3178,7 @@ dependencies = [
 
 [[package]]
 name = "reeve-gui"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "chrono",
  "glib",
@@ -3199,7 +3199,7 @@ dependencies = [
 
 [[package]]
 name = "reeve-observer"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3214,7 +3214,7 @@ dependencies = [
 
 [[package]]
 name = "reeve-tui"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

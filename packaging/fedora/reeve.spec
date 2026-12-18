@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.18.2
+Version:        0.18.3
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.3-1
+- A secret Reeve has masked that is over 256 bytes stays masked when a read shows only its start, its end, or both with a cut between.
+
 * Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.2-1
 - The security fix released as 0.16.1 and 0.16.2 (S-1): secrets Reeve has masked stay masked wherever they turn up again; values are masked whole; .netrc, .pgpass and Wi-Fi credentials are masked.
 
