@@ -2209,10 +2209,7 @@ impl App {
             return;
         }
         if !view.ready {
-            view.push(
-                Speaker::System,
-                "Reeve isn't connected to a model yet: /providers.",
-            );
+            view.push_no_model("Reeve isn't connected to a model yet: /providers.");
             return;
         }
         let _ = FindingStore::new(&self.home).set_status(id, FindingStatus::Acknowledged);
@@ -3734,6 +3731,26 @@ mod tests {
         assert!(marked[1].0 && marked[1].1.starts_with("Reeve isn't connected"));
         assert!(!marked[2].0 && marked[2].1.starts_with("Drawing the state"));
         assert!(view.entries.iter().all(|e| e.transient));
+    }
+
+    /// A finding sent to the chat with no model says so with a no-model
+    /// note too, so the window's setup panel stands in for it rather than
+    /// listing it (and its TUI command) under "Connect a model" (#26).
+    #[test]
+    fn a_finding_sent_with_no_model_is_a_no_model_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        assert!(!view.ready);
+        app.send_from_panel(&mut view, "f1", "look into it".into());
+        let last = view.entries.last().expect("a note");
+        assert!(
+            last.text.starts_with("Reeve isn't connected"),
+            "{}",
+            last.text
+        );
+        assert!(last.no_model, "marked for the setup panel");
+        assert!(last.transient, "dropped once a model connects");
     }
 
     /// With no model, ⏎ on a tile question opens /providers over the tile

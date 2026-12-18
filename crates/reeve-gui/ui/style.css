@@ -787,16 +787,22 @@ select.field-input option { background: var(--raised); color: var(--fg); }
 
 /* ── resizing the frameless window ───────────────────────── */
 
-/* 5px, the band Tauri's own GTK hook treats as the edge, over everything
-   (modals included), with the cursor that says which way it pulls. */
+/* The page's hit areas match Tauri's own GTK hook exactly: a band of
+   --rz (5px times the display's integer scale, set by app.js) along each
+   edge, and corners --rz square where two bands cross. That hook starts the
+   resize on the press itself, before the page sees it, so a bigger corner
+   would show a diagonal cursor over a press Tauri has already made a
+   one-edge resize. Over everything (modals included), with the cursor that
+   says which way it pulls. */
+:root { --rz: 5px; }
 .rz { position: fixed; z-index: 100; }
-.rz-n, .rz-s { left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.rz-n, .rz-s { left: var(--rz); right: var(--rz); height: var(--rz); cursor: ns-resize; }
 .rz-n { top: 0; }
 .rz-s { bottom: 0; }
-.rz-w, .rz-e { top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.rz-w, .rz-e { top: var(--rz); bottom: var(--rz); width: var(--rz); cursor: ew-resize; }
 .rz-w { left: 0; }
 .rz-e { right: 0; }
-.rz-nw, .rz-ne, .rz-sw, .rz-se { width: 10px; height: 10px; }
+.rz-nw, .rz-ne, .rz-sw, .rz-se { width: var(--rz); height: var(--rz); }
 .rz-nw { top: 0; left: 0; cursor: nwse-resize; }
 .rz-se { bottom: 0; right: 0; cursor: nwse-resize; }
 .rz-ne { top: 0; right: 0; cursor: nesw-resize; }

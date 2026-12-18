@@ -72,6 +72,10 @@ function svg(tag, attrs, ...kids) {
 }
 
 const $ = (id) => document.getElementById(id);
+// The frameless window's resize band in CSS px: Tauri's 5 times the
+// display's integer scale (#70). A fractional or missing ratio rounds, never
+// below 1.
+const resizeBand = (ratio) => 5 * Math.max(1, Math.round(Number(ratio) || 1));
 
 // Line icons, 24×24, drawn with the text color.
 const ICONS = {
@@ -873,7 +877,21 @@ function wire() {
       win.startResizeDragging(h.dataset.resize);
     });
   }
-  const syncMaximized = () => win.isMaximized().then((m) => { document.body.classList.toggle("maximized", m); }, () => {});
+  // Tauri's GTK hook takes BORDERLESS_RESIZE_INSET (5) times GDK's integer
+  // scale as the edge, in the same logical pixels the page has; WebKitGTK's
+  // devicePixelRatio is that scale. The strips match it exactly.
+  const syncBand = () => document.documentElement.style.setProperty("--rz", resizeBand(window.devicePixelRatio) + "px");
+  syncBand();
+  // Moving to a display of another scale changes the ratio without a resize.
+  const watchScale = () => {
+    const q = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    if (q.addEventListener) q.addEventListener("change", () => { syncBand(); watchScale(); }, { once: true });
+  };
+  watchScale();
+  const syncMaximized = () => {
+    syncBand();
+    return win.isMaximized().then((m) => { document.body.classList.toggle("maximized", m); }, () => {});
+  };
   syncMaximized();
   win.onResized(syncMaximized);
   // Double-clicking the title bar maximises, as window managers do. Tauri

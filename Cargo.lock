@@ -3177,6 +3177,8 @@ name = "reeve-gui"
 version = "0.16.3"
 dependencies = [
  "chrono",
+ "glib",
+ "gtk",
  "ksni",
  "png 0.17.16",
  "reeve-app",
@@ -3188,6 +3190,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "tokio",
+ "webkit2gtk",
 ]
 
 [[package]]

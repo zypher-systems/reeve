@@ -31,6 +31,11 @@ tauri-build = { version = "2", features = [] }
 tempfile.workspace = true
 # A controller with no worker behind it, for the bridge's tests.
 tokio.workspace = true
+# examples/wkharness: the page's tests in WebKitGTK (ui-tests/run.sh), with
+# the versions Tauri's wry already links.
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+gtk = "0.18"
+glib = "0.18"
 
 [features]
 # Tauri's own switch: serve the bundled `ui/` instead of a dev server.
