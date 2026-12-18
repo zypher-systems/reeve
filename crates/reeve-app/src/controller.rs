@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use reeve_core::agent::{AgentEvent, Approver, Decision};
@@ -37,7 +36,14 @@ pub struct App {
     pub cfg: Config,
     pub home: PathBuf,
     pub work: UnboundedSender<Work>,
-    pub cancel: Arc<Notify>,
+    pub cancel: Arc<Cancel>,
+    /// The number of the last message sent to the worker: a Stop names it.
+    pub turn: u64,
+    /// `/new` requests the worker hasn't answered yet.
+    pub resets_pending: usize,
+    /// Messages sent while a reset was pending: the worker runs them in
+    /// the new session, so they're shown again after the chat clears.
+    pub carried: Vec<String>,
     pub catalog: HashMap<String, Vec<ModelInfo>>,
     pub yolo: Arc<AtomicBool>,
     /// Where to send the answer to the approval on screen.
@@ -101,7 +107,7 @@ impl App {
 
         let (ui_tx, ui_rx) = mpsc::channel::<UiMsg>();
         let (work_tx, work_rx) = unbounded_channel::<Work>();
-        let cancel = Arc::new(Notify::new());
+        let cancel = Arc::new(Cancel::default());
         let yolo = Arc::new(AtomicBool::new(view.yolo));
         let asker = Arc::new(Asker {
             tx: ui_tx.clone(),
@@ -127,6 +133,9 @@ impl App {
             home,
             work: work_tx,
             cancel,
+            turn: 0,
+            resets_pending: 0,
+            carried: Vec::new(),
             catalog: HashMap::new(),
             yolo,
             reply: None,
@@ -303,6 +312,21 @@ impl App {
                     "New session: the chat is cleared and Reeve starts fresh. \
                      Receipts, memory, and findings are kept.",
                 );
+                // Sent after `/new` was asked, so they run in this session.
+                for text in &self.carried {
+                    view.push(Speaker::User, text.clone());
+                }
+                self.reset_answered();
+            }
+            UiMsg::ResetFailed(e) => {
+                view.push(Speaker::Error, format!("couldn't start a new session: {e}"));
+                if !self.carried.is_empty() {
+                    view.push(
+                        Speaker::System,
+                        "Your message goes to the current session instead.",
+                    );
+                }
+                self.reset_answered();
             }
         }
     }
@@ -586,7 +610,7 @@ impl App {
         match k.code {
             KeyCode::Char('c') if ctrl => {
                 if view.busy {
-                    self.cancel.notify_one();
+                    self.stop_turn();
                 } else if !view.input.is_empty() {
                     view.input.clear();
                     view.cursor = 0;
@@ -628,7 +652,7 @@ impl App {
             }
             KeyCode::Esc => {
                 if view.busy {
-                    self.cancel.notify_one();
+                    self.stop_turn();
                 } else {
                     view.input.clear();
                     view.cursor = 0;
@@ -667,6 +691,7 @@ impl App {
                 if view.busy {
                     view.push(Speaker::System, "Stop the running turn first (esc).");
                 } else {
+                    self.resets_pending += 1;
                     let _ = self.work.send(Work::NewSession);
                 }
             }
@@ -735,9 +760,7 @@ impl App {
                 } else if !view.ready {
                     self.command(view, "/providers");
                 } else {
-                    view.push(Speaker::User, text.clone());
-                    view.busy = true;
-                    let _ = self.work.send(Work::Send(text));
+                    self.dispatch(view, text.clone(), text);
                 }
             }
             Action::Command(name) => {
@@ -2106,9 +2129,7 @@ impl App {
         let _ = FindingStore::new(&self.home).set_status(id, FindingStatus::Acknowledged);
         self.clear_overlays(view);
         view.chat = true;
-        view.push(Speaker::User, text.clone());
-        view.busy = true;
-        let _ = self.work.send(Work::Send(text));
+        self.dispatch(view, text.clone(), text);
         self.poll_observer(view);
     }
 
@@ -2195,7 +2216,7 @@ impl App {
         let floor = p.req.tier == Tier::T3;
         if k.code == KeyCode::Char('c') && ctrl {
             // Stop the whole turn; the dropped reply reads as a no.
-            self.cancel.notify_one();
+            self.stop_turn();
             self.reply = None;
             view.approval = None;
             return;
@@ -2282,13 +2303,40 @@ impl App {
         if !view.ready {
             return Err("Reeve isn't connected to a model yet".into());
         }
-        view.push(Speaker::User, text.clone());
-        view.busy = true;
         view.chat = true;
         // `/tidy-downloads only the PDFs` runs that skill.
-        let text = self.skill_typed(&text).unwrap_or(text);
-        let _ = self.work.send(Work::Send(text));
+        let sent = self.skill_typed(&text).unwrap_or_else(|| text.clone());
+        self.dispatch(view, text, sent);
         Ok(())
+    }
+
+    /// Show `shown` in the chat and send `text` to the worker as the next
+    /// turn. Every message to the model goes through here.
+    fn dispatch(&mut self, view: &mut View, shown: String, text: String) {
+        view.push(Speaker::User, shown.clone());
+        view.busy = true;
+        if self.resets_pending > 0 {
+            self.carried.push(shown);
+        }
+        self.turn += 1;
+        let _ = self.work.send(Work::Send {
+            turn: self.turn,
+            text,
+        });
+    }
+
+    /// Stop the turn sent last, by its number: a Stop that arrives after
+    /// it ended can't stop the one after it.
+    fn stop_turn(&self) {
+        self.cancel.stop(self.turn);
+    }
+
+    /// The worker answered one `/new`, done or failed.
+    fn reset_answered(&mut self) {
+        self.resets_pending = self.resets_pending.saturating_sub(1);
+        if self.resets_pending == 0 {
+            self.carried.clear();
+        }
     }
 
     /// Stop the running turn. An approval on screen is dropped, which
@@ -2298,7 +2346,7 @@ impl App {
             self.reply = None;
         }
         if view.busy {
-            self.cancel.notify_one();
+            self.stop_turn();
         }
     }
 
@@ -2437,7 +2485,10 @@ mod tests {
             cfg: Config::default(),
             home: home.to_path_buf(),
             work,
-            cancel: Arc::new(Notify::new()),
+            cancel: Arc::new(Cancel::default()),
+            turn: 0,
+            resets_pending: 0,
+            carried: Vec::new(),
             catalog: HashMap::new(),
             yolo: Arc::new(AtomicBool::new(false)),
             reply: None,
@@ -2647,7 +2698,9 @@ mod tests {
             .unwrap();
         assert!(view.busy && view.chat);
         assert_eq!(view.entries.last().unwrap().text, "what's using my disk?");
-        assert!(matches!(work.try_recv(), Ok(Work::Send(t)) if t == "what's using my disk?"));
+        assert!(
+            matches!(work.try_recv(), Ok(Work::Send { turn: 1, text: t }) if t == "what's using my disk?")
+        );
         assert!(
             app.send_message(&mut view, "and now?".into()).is_err(),
             "busy"
@@ -3231,5 +3284,236 @@ mod tests {
         let back = app.memory.get(&n.id).unwrap();
         assert_eq!(back.source, "user");
         assert!(back.body.contains("mine"));
+    }
+
+    /// The user entries reading `text`.
+    fn asked(view: &View, text: &str) -> usize {
+        view.entries
+            .iter()
+            .filter(|e| e.who == Speaker::User && e.text == text)
+            .count()
+    }
+
+    /// The worker's next `Send`, as (turn, text).
+    fn next_send(work: &mut tokio::sync::mpsc::UnboundedReceiver<Work>) -> (u64, String) {
+        loop {
+            match work.try_recv() {
+                Ok(Work::Send { turn, text }) => return (turn, text),
+                Ok(_) => {}
+                Err(e) => panic!("no Send queued: {e:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_sent_while_a_new_session_starts_stays_in_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.ready = true;
+        view.push(Speaker::User, "the old question");
+        app.command(&mut view, "/new");
+        assert!(matches!(work.try_recv(), Ok(Work::NewSession)));
+        // The worker is still reflecting: the reset hasn't happened.
+        app.send_message(&mut view, "what's using my disk?".into())
+            .unwrap();
+        assert_eq!(next_send(&mut work).1, "what's using my disk?");
+        assert!(view.busy);
+        app.receive(
+            &mut view,
+            UiMsg::Notice(Speaker::System, "Reflecting on this session…".into()),
+        );
+        // Released: the worker resets, then runs the question.
+        app.receive(&mut view, UiMsg::SessionReset("s2".into()));
+        assert_eq!(asked(&view, "what's using my disk?"), 1);
+        assert_eq!(asked(&view, "the old question"), 0);
+        assert_eq!(view.session_id, "s2");
+        assert!(view.busy, "the question is still on its way");
+        assert!(
+            view.entries.last().unwrap().text == "what's using my disk?",
+            "after the new-session note"
+        );
+        app.receive(&mut view, UiMsg::Agent(AgentEvent::TurnStarted));
+        app.receive(
+            &mut view,
+            UiMsg::Agent(AgentEvent::Text("Mostly logs.".into())),
+        );
+        app.receive(
+            &mut view,
+            UiMsg::Agent(AgentEvent::TurnDone { truncated: false }),
+        );
+        assert_eq!(asked(&view, "what's using my disk?"), 1);
+        assert!(!view.busy && app.carried.is_empty() && app.resets_pending == 0);
+        // A later reset doesn't bring it back.
+        app.command(&mut view, "/new");
+        app.receive(&mut view, UiMsg::SessionReset("s3".into()));
+        assert_eq!(asked(&view, "what's using my disk?"), 0);
+    }
+
+    #[test]
+    fn a_failed_reset_keeps_the_question_once_and_the_turn_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.ready = true;
+        view.push(Speaker::User, "the old question");
+        app.command(&mut view, "/new");
+        app.send_message(&mut view, "and now?".into()).unwrap();
+        next_send(&mut work);
+        app.receive(&mut view, UiMsg::ResetFailed("disk full".into()));
+        assert_eq!(asked(&view, "and now?"), 1);
+        assert_eq!(asked(&view, "the old question"), 1, "nothing was cleared");
+        assert!(view.busy, "the question still runs, in the old session");
+        assert!(
+            view.entries
+                .iter()
+                .any(|e| e.who == Speaker::Error && e.text.contains("disk full"))
+        );
+        assert!(app.carried.is_empty() && app.resets_pending == 0);
+    }
+
+    #[test]
+    fn repeated_new_session_shows_the_question_after_every_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.ready = true;
+        app.command(&mut view, "/new");
+        app.command(&mut view, "/new");
+        app.send_message(&mut view, "hello".into()).unwrap();
+        next_send(&mut work);
+        // Busy now: a third /new waits for the turn.
+        app.command(&mut view, "/new");
+        assert_eq!(app.resets_pending, 2);
+        app.receive(&mut view, UiMsg::SessionReset("s2".into()));
+        assert_eq!(asked(&view, "hello"), 1);
+        app.receive(&mut view, UiMsg::SessionReset("s3".into()));
+        assert_eq!(asked(&view, "hello"), 1);
+        assert_eq!(view.session_id, "s3");
+        assert!(app.carried.is_empty());
+        // The first worked, the second failed: still shown once.
+        app.receive(
+            &mut view,
+            UiMsg::Agent(AgentEvent::TurnDone { truncated: false }),
+        );
+        app.command(&mut view, "/new");
+        app.command(&mut view, "/new");
+        app.send_message(&mut view, "again".into()).unwrap();
+        app.receive(&mut view, UiMsg::SessionReset("s4".into()));
+        app.receive(&mut view, UiMsg::ResetFailed("no".into()));
+        assert_eq!(asked(&view, "again"), 1);
+        assert_eq!(asked(&view, "hello"), 0);
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// Run turn `turn` as the worker does, with a turn that takes 20ms:
+    /// whether it ran to its end.
+    fn ran(app: &App, turn: u64) -> bool {
+        let cancel = app.cancel.clone();
+        rt().block_on(async move {
+            cancel
+                .run(
+                    turn,
+                    tokio::time::sleep(std::time::Duration::from_millis(20)),
+                )
+                .await
+                .is_some()
+        })
+    }
+
+    #[test]
+    fn a_late_stop_does_not_cancel_the_next_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.ready = true;
+        app.send_message(&mut view, "A".into()).unwrap();
+        let (a, _) = next_send(&mut work);
+        app.receive(&mut view, UiMsg::Agent(AgentEvent::TurnStarted));
+        // A finished on the worker; its TurnDone is still queued.
+        app.stop(&mut view);
+        app.stop(&mut view);
+        app.receive(
+            &mut view,
+            UiMsg::Agent(AgentEvent::TurnDone { truncated: false }),
+        );
+        app.send_message(&mut view, "B".into()).unwrap();
+        let (b, text) = next_send(&mut work);
+        assert_eq!(text, "B");
+        assert_ne!(a, b);
+        assert!(app.cancel.is_stopped(a));
+        assert!(ran(&app, b), "B was stopped by A's late Stop");
+    }
+
+    #[test]
+    fn stop_with_a_send_queued_stops_that_send_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.ready = true;
+        // Queued behind a reset; stopped before the worker reaches it.
+        app.command(&mut view, "/new");
+        app.send_message(&mut view, "A".into()).unwrap();
+        let (a, _) = next_send(&mut work);
+        app.stop(&mut view);
+        assert!(!ran(&app, a), "a stopped turn doesn't start");
+        app.receive(&mut view, UiMsg::SessionReset("s2".into()));
+        app.receive(&mut view, UiMsg::Agent(AgentEvent::TurnStarted));
+        app.receive(&mut view, UiMsg::Agent(AgentEvent::Error("stopped".into())));
+        assert!(!view.busy);
+        app.send_message(&mut view, "B".into()).unwrap();
+        let (b, _) = next_send(&mut work);
+        assert!(ran(&app, b));
+        // Esc and ctrl+c in the TUI stop by number too.
+        app.composer_key(&mut view, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.cancel.is_stopped(b));
+        app.receive(&mut view, UiMsg::Agent(AgentEvent::Error("stopped".into())));
+        app.send_message(&mut view, "C".into()).unwrap();
+        let (c, _) = next_send(&mut work);
+        app.composer_key(
+            &mut view,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        );
+        assert!(app.cancel.is_stopped(c) && !view.quit);
+        app.receive(&mut view, UiMsg::Agent(AgentEvent::Error("stopped".into())));
+        // ...and the stop on an approval card.
+        app.send_message(&mut view, "D".into()).unwrap();
+        let (d, _) = next_send(&mut work);
+        assert!(ran(&app, d), "C's stop is not D's");
+        view.approval = Some(asking(Tier::T1));
+        app.approval_key(
+            &mut view,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        );
+        assert!(app.cancel.is_stopped(d));
+    }
+
+    #[test]
+    fn a_stop_during_the_turn_ends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.ready = true;
+        app.send_message(&mut view, "A".into()).unwrap();
+        let (a, _) = next_send(&mut work);
+        let cancel = app.cancel.clone();
+        let stopped = rt().block_on(async move {
+            let stopper = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                stopper.stop(a);
+            });
+            cancel
+                .run(a, tokio::time::sleep(std::time::Duration::from_secs(30)))
+                .await
+                .is_none()
+        });
+        assert!(stopped);
     }
 }
