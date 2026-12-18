@@ -81,6 +81,9 @@ pub struct App {
     /// The person's home, where Omarchy keeps its current theme (`None`
     /// in tests, so they never read this machine's).
     pub user_home: Option<PathBuf>,
+    /// Each list's filter (and the window's geometry), kept between
+    /// starts. Flush it before exiting.
+    pub remember: crate::remember::Remembered,
 }
 
 /// When config.toml and settings.toml were last changed (`None`: missing).
@@ -165,6 +168,7 @@ impl App {
         spawn_unit_watch(ui_tx);
 
         let home_for_memory = home.clone();
+        let remember = crate::remember::Remembered::open(&home);
         let mut app = App {
             cfg,
             home,
@@ -185,6 +189,7 @@ impl App {
             board_at: None,
             report_at: None,
             order_drafts: HashMap::new(),
+            remember,
             front_lock,
             settings_stamp: None,
             front: front.to_string(),
@@ -540,7 +545,15 @@ impl App {
             return;
         }
         if let Some(top) = view.overlays.last_mut() {
+            let before = crate::remember::filter_of(top);
             let action = top.on_key(k);
+            // A filter picked with `f` (or a click on it) is remembered;
+            // one a jump to a receipt or finding widens isn't (that's in
+            // `perform`, after this), nor one only looked at.
+            let after = crate::remember::filter_of(top);
+            if let Some((screen, name)) = after.filter(|_| after != before) {
+                let _ = self.remember.set_filter(screen, name);
+            }
             self.perform(view, action);
             return;
         }
@@ -2260,12 +2273,19 @@ impl App {
                 self.poll_observer(view);
                 let mut p = crate::overlay::FindingsPanel::default();
                 p.refresh(FindingStore::new(&self.home).list());
+                // The filter picked last time, this start or an earlier one.
+                if let Some(k) = self.remember.filter("findings") {
+                    p.show_kind(k);
+                }
                 view.overlays.push(Overlay::Findings(p));
             }
             Tile::Activity => {
                 let book = ReceiptBook::new(&self.home);
-                view.overlays
-                    .push(Overlay::Receipts(ReceiptsPanel::new(book.recent(500))));
+                let mut p = ReceiptsPanel::new(book.recent(500));
+                if let Some(k) = self.remember.filter("activity") {
+                    p.show_kind(k);
+                }
+                view.overlays.push(Overlay::Receipts(p));
             }
             Tile::Orders => {
                 let orders = reeve_core::orders::Orders::new(&self.home);
@@ -2511,7 +2531,7 @@ impl App {
         f: impl FnOnce(&mut reeve_core::settings::UiSettings),
         said: String,
     ) {
-        let saved = Settings::modify(&self.home, |s| f(s.ui.get_or_insert_with(Default::default)));
+        let saved = Settings::modify(&self.home, |s| f(&mut s.ui));
         let note = match saved {
             Ok(_) => {
                 self.reload(view);
@@ -3124,6 +3144,7 @@ mod tests {
             order_drafts: HashMap::new(),
             front_lock: crate::frontlock::take(home, "test").unwrap(),
             settings_stamp: None,
+            remember: crate::remember::Remembered::open(home),
             front: "tui".into(),
             user_home: None,
         };
@@ -3177,7 +3198,7 @@ mod tests {
         assert!(matches!(view.appearance.look, crate::ui::Look::Palette(_)));
         assert!(panel(&view).choices.iter().any(|c| c.id == "custom:dusk"));
 
-        let saved = Settings::load(dir.path()).unwrap().ui.unwrap();
+        let saved = Settings::load(dir.path()).unwrap().ui;
         assert_eq!(
             (saved.theme.as_deref(), saved.mouse, saved.animate),
             (Some("custom:dusk"), Some(false), Some(false))
@@ -3214,7 +3235,7 @@ mod tests {
         app.perform(&mut view, Action::SetTheme("auto".into()));
         assert_eq!(app.cfg.ui.theme, "auto");
         assert_eq!(view.appearance.note, None);
-        let saved = Settings::load(dir.path()).unwrap().ui.unwrap();
+        let saved = Settings::load(dir.path()).unwrap().ui;
         assert_eq!(saved.theme.as_deref(), Some("auto"));
     }
 
@@ -4028,6 +4049,80 @@ mod tests {
             let n = p.selected().expect("a note selected");
             assert_eq!(n.title, h.title, "{:?} opened {:?}", h.action, n.layer);
         }
+    }
+
+    /// A filter picked with `f` comes back the next time the list opens,
+    /// in this start and the next; moving about the list remembers nothing.
+    #[test]
+    fn a_picked_filter_comes_back_at_the_next_start() {
+        use crate::overlay::{FINDING_FILTERS, RECEIPT_FILTERS};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.open_tile(&mut view, Tile::Findings);
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Down));
+        app.remember.flush();
+        assert_eq!(app.remember.writes(), 0, "an arrow picks no filter");
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('f')));
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('f')));
+        view.overlays.clear();
+        app.open_tile(&mut view, Tile::Activity);
+        for _ in 0..3 {
+            app.on_key(&mut view, KeyEvent::from(KeyCode::Char('f')));
+        }
+        app.remember.flush();
+        assert_eq!(app.remember.writes(), 1, "one write for every pick");
+        let text = std::fs::read_to_string(Settings::path(dir.path())).unwrap();
+        assert!(text.contains("activity = \"failed\""), "{text}");
+        assert!(text.contains("findings = \"acknowledged\""), "{text}");
+        // Reopened in this start.
+        view.overlays.clear();
+        app.open_tile(&mut view, Tile::Findings);
+        let Some(Overlay::Findings(p)) = view.overlays.last() else {
+            panic!("findings")
+        };
+        assert_eq!(FINDING_FILTERS[p.list.kind], "acknowledged");
+        // The next start (the window's too: same controller).
+        drop(app);
+        let (mut app, _work) = self::app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.open_tile(&mut view, Tile::Activity);
+        let Some(Overlay::Receipts(p)) = view.overlays.last() else {
+            panic!("receipts")
+        };
+        assert_eq!(RECEIPT_FILTERS[p.list.kind], "failed");
+        // Words typed after `s` are a one-off search, not remembered.
+        assert!(!text.contains("query"), "{text}");
+    }
+
+    /// A jump to one receipt widens the filter to show it; that isn't a
+    /// pick, so the remembered filter stays.
+    #[test]
+    fn a_jump_that_widens_the_filter_isnt_remembered() {
+        use reeve_core::receipts::{Receipt, ReceiptBook, Status};
+        let dir = tempfile::tempdir().unwrap();
+        Settings::modify(dir.path(), |s| {
+            s.ui.filters.insert("activity".into(), "failed".into());
+        })
+        .unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let book = ReceiptBook::new(dir.path());
+        let mut r = Receipt::draft("s", "pkg_install", serde_json::json!({}), Tier::T2);
+        r.outcome.status = Status::Ok;
+        let seq = book.append(r).unwrap().seq;
+        app.perform(&mut view, Action::ShowReceipt(seq));
+        let Some(Overlay::Receipts(p)) = view.overlays.last() else {
+            panic!("receipts")
+        };
+        assert_eq!(
+            p.selected().map(|r| r.seq),
+            Some(seq),
+            "shown past the filter"
+        );
+        app.remember.flush();
+        assert_eq!(app.remember.writes(), 0);
+        assert_eq!(app.remember.filter("activity"), Some(3));
     }
 
     /// Search opens the exact receipt, finding and order it found, wherever

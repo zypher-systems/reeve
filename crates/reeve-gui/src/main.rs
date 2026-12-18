@@ -6,6 +6,7 @@
 
 mod area;
 mod bridge;
+mod geometry;
 mod keys;
 mod single;
 mod smoke;
@@ -16,6 +17,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 
 use reeve_core::config;
+use tauri::Manager;
 
 use bridge::Cmd;
 
@@ -135,6 +137,17 @@ fn edit_save(text: Option<String>, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
     let _ = cmds.send(Cmd::EditSave(text));
 }
 
+/// What the page remembers between starts: each list's filter and each
+/// two-pane page's list width (`[ui.filters]`, `[ui.window]`), only the
+/// ones still valid. The page asks once, before its first draw.
+#[tauri::command]
+fn remembered(remember: tauri::State<'_, reeve_app::remember::Remembered>) -> serde_json::Value {
+    serde_json::json!({
+        "filters": remember.filters(),
+        "panes": remember.panes(),
+    })
+}
+
 /// Reeve's config and home, made private as `reeve` does.
 fn start() -> bridge::Start {
     let home = config::home_dir();
@@ -188,8 +201,15 @@ fn main() -> ExitCode {
     if let Some(a) = area {
         let _ = tx.send(Cmd::Open(a));
     }
-    let result = tauri::Builder::default()
+    // One set of saves for the window's geometry and the controller's
+    // filters, written once things go quiet, and before exiting.
+    let remember = reeve_app::remember::Remembered::open(&home);
+    let for_setup = remember.clone();
+    let for_events = remember.clone();
+    let for_exit = remember.clone();
+    let built = tauri::Builder::default()
         .manage(tx)
+        .manage(remember)
         .invoke_handler(tauri::generate_handler![
             hello,
             open,
@@ -204,14 +224,36 @@ fn main() -> ExitCode {
             edit_save,
             chat_earlier,
             full_result,
+            remembered,
             keys::keys
         ])
         .setup(move |app| {
             smoke::console(app.handle());
-            bridge::spawn(start(), app.handle().clone(), rx, socket_tx);
+            if let Some(w) = app.get_webview_window("main") {
+                geometry::restore(&w, &for_setup);
+                smoke::report_window(&w);
+            }
+            bridge::spawn(start(), app.handle().clone(), rx, socket_tx, for_setup);
             Ok(())
         })
-        .run(tauri::generate_context!());
+        .on_window_event(move |w, ev| {
+            if matches!(
+                ev,
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)
+            ) {
+                geometry::moved(w, &for_events);
+            }
+        })
+        .build(tauri::generate_context!());
+    let result = built.map(|app| {
+        app.run(move |_, ev| {
+            // A move or a filter picked in the last half second is still
+            // waiting to be saved.
+            if let tauri::RunEvent::Exit = ev {
+                for_exit.flush();
+            }
+        })
+    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

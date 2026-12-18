@@ -134,19 +134,61 @@ function twoPane(listNode, detailNode, key) {
   if (saved) left.style.width = saved + "px";
   grip.addEventListener("mousedown", (ev) => {
     ev.preventDefault();
-    const startX = ev.clientX, startW = left.getBoundingClientRect().width;
+    const startX = ev.clientX, startW = left.getBoundingClientRect().width, was = paneWidths[key];
     const move = (e) => {
       const w = Math.max(260, Math.min(startW + e.clientX - startX, wrap.clientWidth - 320));
       left.style.width = w + "px";
       paneWidths[key] = w;
     };
-    const up = () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); };
+    // Remembered once the drag ends, not at every step.
+    const up = () => {
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", up);
+      if (paneWidths[key] !== was) rememberPane(key, paneWidths[key]);
+    };
     document.addEventListener("mousemove", move);
     document.addEventListener("mouseup", up);
   });
   return wrap;
 }
 const paneWidths = {};
+
+// ── remembered between starts ─────────────────────────────────────────────
+
+// The filters on Activity and Findings, as the terminal names them too:
+// the one picked last comes back at the next start, in either front end.
+const ACTIVITY_FILTERS = [["all", "All"], ["changes", "Changes"], ["undoable", "Undoable"], ["failed", "Failed"]];
+const FINDING_FILTERS = [["live", "Live"], ["acknowledged", "Acknowledged"], ["dismissed", "Dismissed"], ["resolved", "Resolved"], ["all", "All"]];
+const REMEMBERED_FILTERS = { activity: ACTIVITY_FILTERS, findings: FINDING_FILTERS };
+// A list narrower than this, or wider, isn't taken back (the controller
+// checks the same when it's saved).
+const PANE_LIMITS = [200, 4000];
+
+// What the controller says was remembered (`remembered`): filters by page,
+// and the two-pane pages' list widths. Anything it doesn't know is skipped.
+function applyRemembered(r) {
+  if (!r || typeof r !== "object") return;
+  for (const [page, name] of Object.entries(r.filters || {})) {
+    const known = REMEMBERED_FILTERS[page];
+    if (known && known.some(([v]) => v === name)) ui[page].filter = name;
+  }
+  for (const [page, w] of Object.entries(r.panes || {})) {
+    if (page in REMEMBERED_FILTERS && Number.isFinite(w) && w >= PANE_LIMITS[0] && w <= PANE_LIMITS[1]) paneWidths[page] = w;
+  }
+}
+
+// A filter picked on a page: shown, and remembered. Widening one to show a
+// receipt or finding (a jump, a search pick) goes round this: that isn't a
+// pick, and the terminal doesn't remember those either.
+function pickFilter(page, name) {
+  ui[page].filter = name;
+  act({ do: "remember_filter", screen: page, filter: name });
+  redraw();
+}
+
+function rememberPane(page, w) {
+  act({ do: "remember_pane", page, width: Math.round(w) });
+}
 
 // ── needs you ─────────────────────────────────────────────────────────────
 
@@ -307,7 +349,7 @@ function drawActivity(s, a) {
   return el("div", { class: "area area-fill" },
     head("Activity", "Every receipt: what Reeve did, and which of it can be undone.",
       filterBox("Filter receipts", st.q, (v) => { st.q = v; redraw(); }, "activity-q"),
-      segmented([["all", "All"], ["changes", "Changes"], ["undoable", "Undoable"], ["failed", "Failed"]], st.filter, (v) => { st.filter = v; redraw(); }),
+      segmented(ACTIVITY_FILTERS, st.filter, (v) => pickFilter("activity", v)),
       button("Check the chain", "btn-secondary", () => act({ do: "verify_receipts" }), { title: "Re-hash every receipt and check none is missing or altered" })),
     noteLine(a.note),
     twoPane(list, receiptDetail(sel), "activity"));
@@ -369,7 +411,7 @@ function drawFindings(s, a) {
   return el("div", { class: "area area-fill" },
     head("Findings", s.observer_alive ? "What reeved noticed, worst first." : "What reeved noticed. reeved isn't running, so nothing new is being noticed.",
       filterBox("Filter findings", st.q, (v) => { st.q = v; redraw(); }, "findings-q"),
-      segmented([["live", "Live"], ["acknowledged", "Acknowledged"], ["dismissed", "Dismissed"], ["resolved", "Resolved"], ["all", "All"]], st.filter, (v) => { st.filter = v; redraw(); }),
+      segmented(FINDING_FILTERS, st.filter, (v) => pickFilter("findings", v)),
       !s.observer_alive ? button("Start reeved", "btn-secondary", () => act({ do: "install_daemon" })) : null),
     twoPane(list, findingDetail(sel), "findings"));
 }

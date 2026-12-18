@@ -444,10 +444,16 @@ pub type Start = Result<(Config, PathBuf), String>;
 /// The socket is bound only once this window has taken the front-end lock:
 /// a window refused because another front end is open must not answer for
 /// the window that opens after it (see `single`).
-pub fn spawn(start: Start, handle: AppHandle, cmds: Receiver<Cmd>, socket: Sender<Cmd>) {
+pub fn spawn(
+    start: Start,
+    handle: AppHandle,
+    cmds: Receiver<Cmd>,
+    socket: Sender<Cmd>,
+    remember: reeve_app::remember::Remembered,
+) {
     thread::Builder::new()
         .name("reeve-controller".into())
-        .spawn(move || run(start, &handle, &cmds, socket))
+        .spawn(move || run(start, &handle, &cmds, socket, remember))
         .expect("start the controller thread");
 }
 
@@ -456,13 +462,21 @@ fn send(handle: &AppHandle, s: &state::State) {
     let _ = handle.emit(STATE_EVENT, s);
 }
 
-fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cmd>) {
+fn run(
+    start: Start,
+    handle: &AppHandle,
+    cmds: &Receiver<Cmd>,
+    socket: Sender<Cmd>,
+    remember: reeve_app::remember::Remembered,
+) {
     let home = start.as_ref().ok().map(|(_, h)| h.clone());
     let started = start.and_then(|(cfg, home)| App::start(cfg, home, "gui"));
     let (mut app, mut view, ui_rx) = match started {
         Ok(s) => s,
         Err(why) => return blocked(why, handle, cmds),
     };
+    // The window's saves and the controller's are one set, flushed at exit.
+    app.remember = remember;
     if let Some(home) = home {
         crate::single::listen(&home, socket, handle.clone());
     }
@@ -983,6 +997,20 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<S
             app.open_tile(view, reeve_app::view::Tile::Spend);
         }
         "yolo" => app.toggle_yolo(view),
+        // A filter picked on Activity or Findings, and a pane's list width
+        // after a drag: remembered for the next start (the terminal opens
+        // its lists on the same filters).
+        "remember_filter" => app
+            .remember
+            .set_filter(&text(v, "screen")?, &text(v, "filter")?)?,
+        "remember_pane" => {
+            let width = v
+                .get("width")
+                .and_then(|x| x.as_u64())
+                .and_then(|w| u32::try_from(w).ok())
+                .ok_or("missing width")?;
+            app.remember.set_pane(&text(v, "page")?, width)?;
+        }
         // What the update badge says (the TUI's `/update`).
         "update_note" => app.command(view, "/update"),
         "models_show_all" => {
@@ -1541,6 +1569,46 @@ mod tests {
         assert!(act(&mut app, &mut view, &json!({"do": "pager_end"})).is_err());
     }
 
+    /// The page's filter picks and pane drags are checked by the shared
+    /// rules and remembered where the terminal reads them too.
+    #[test]
+    fn the_page_remembers_filters_and_pane_widths() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "remember_filter", "screen": "findings", "filter": "resolved"}),
+        )
+        .unwrap();
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "remember_pane", "page": "activity", "width": 512}),
+        )
+        .unwrap();
+        for bad in [
+            json!({"do": "remember_filter", "screen": "findings", "filter": "failed"}),
+            json!({"do": "remember_filter", "screen": "chat", "filter": "all"}),
+            json!({"do": "remember_pane", "page": "activity", "width": 5}),
+            json!({"do": "remember_pane", "page": "activity", "width": -5}),
+            json!({"do": "remember_pane", "page": "../x", "width": 400}),
+        ] {
+            assert!(act(&mut app, &mut view, &bad).is_err(), "{bad}");
+        }
+        app.remember.flush();
+        let s = reeve_core::settings::Settings::load(dir.path()).unwrap();
+        assert_eq!(
+            s.ui.filters.get("findings").map(String::as_str),
+            Some("resolved")
+        );
+        assert_eq!(s.ui.window.unwrap().panes.get("activity"), Some(&512));
+        // The next start, in the terminal: Findings opens on that filter.
+        let next = reeve_app::remember::Remembered::open(dir.path());
+        assert_eq!(next.filter("findings"), Some(4));
+    }
+
     /// A controller with no worker behind it, as the TUI's tests have.
     fn test_app(home: &std::path::Path) -> (App, View) {
         let (work, _) = tokio::sync::mpsc::unbounded_channel();
@@ -1566,6 +1634,7 @@ mod tests {
             order_drafts: Default::default(),
             front_lock: reeve_app::frontlock::take(home, "gui").unwrap(),
             settings_stamp: None,
+            remember: reeve_app::remember::Remembered::open(home),
             front: "gui".into(),
             user_home: None,
         };
@@ -1624,10 +1693,7 @@ mod tests {
         assert!(!crate::state::of(&view).ui.animate);
         let a = settings(&view).appearance;
         assert!(!a.animate && !a.mouse);
-        let saved = reeve_core::settings::Settings::load(dir.path())
-            .unwrap()
-            .ui
-            .unwrap();
+        let saved = reeve_core::settings::Settings::load(dir.path()).unwrap().ui;
         assert_eq!(
             (saved.theme.as_deref(), saved.animate, saved.mouse),
             (Some("light"), Some(false), Some(false))

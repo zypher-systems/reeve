@@ -858,6 +858,15 @@ impl ReceiptsPanel {
         self.list = ListFilter::default();
     }
 
+    /// Show filter `kind` (an index into [`RECEIPT_FILTERS`]), with the
+    /// pick moved to a receipt it shows.
+    pub fn show_kind(&mut self, kind: usize) {
+        if kind < RECEIPT_FILTERS.len() {
+            self.list.kind = kind;
+            self.sel = settle(&self.shown(), self.sel);
+        }
+    }
+
     pub fn on_key(&mut self, k: KeyEvent) -> Action {
         let before = self.sel;
         let act = self.key(k);
@@ -967,6 +976,15 @@ impl FindingsPanel {
     /// Show everything again (to land on one finding by id).
     pub fn show_all(&mut self) {
         self.list = ListFilter::default();
+    }
+
+    /// Show filter `kind` (an index into [`FINDING_FILTERS`]), with the
+    /// pick moved to a finding it shows.
+    pub fn show_kind(&mut self, kind: usize) {
+        if kind < FINDING_FILTERS.len() {
+            self.list.kind = kind;
+            self.sel = settle(&self.shown(), self.sel);
+        }
     }
 
     /// New list, same selection.

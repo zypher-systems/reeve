@@ -46,6 +46,33 @@ pub fn report_shown(app: &AppHandle, area: &str) {
     }
 }
 
+/// Once the window has been put where it was remembered and shown, say
+/// where it is, as `REEVE_WINDOW {"width":…,"height":…,"x":…,"y":…}`
+/// on stdout (not a `REEVE_SMOKE ` line: those answer `show` requests), for the smoke run to compare with the `settings.toml` it
+/// wrote. Read a moment later: the window system moves it asynchronously.
+pub fn report_window(w: &tauri::WebviewWindow) {
+    if !on() {
+        return;
+    }
+    let w = w.clone();
+    let _ = std::thread::Builder::new()
+        .name("reeve-smoke-window".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let size = w.inner_size().ok();
+            let at = w.outer_position().ok();
+            println!(
+                "REEVE_WINDOW {}",
+                serde_json::json!({
+                    "width": size.map(|s| s.width),
+                    "height": size.map(|s| s.height),
+                    "x": at.map(|p| p.x),
+                    "y": at.map(|p| p.y),
+                })
+            );
+        });
+}
+
 /// The page-side check for [`report_shown`]. `area` is quoted as a JSON
 /// string, so it can only ever be data.
 fn script(area: &str) -> String {

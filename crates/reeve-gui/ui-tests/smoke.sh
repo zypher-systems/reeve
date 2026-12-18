@@ -2,8 +2,10 @@
 # A smoke run of the real window: start reeve-gui on a new, empty Reeve home
 # (no model, no reeved), open every area in turn the way the tray and the
 # applications menu do (`reeve-gui --open <area>` hands the open window a
-# `show` request), and fail on any error on the page's console, or an area
-# the page never showed.
+# `show` request), and fail on any error on the page's console, an area
+# the page never showed, or a window that didn't open where its
+# settings.toml remembered it (exact on the Xvfb it starts, which has no
+# window manager to move it).
 #
 #   cargo build -p reeve-gui
 #   crates/reeve-gui/ui-tests/smoke.sh target/debug/reeve-gui
@@ -31,6 +33,15 @@ if [ -z "${DISPLAY:-}" ]; then
   sleep 1
 fi
 mkdir -m 700 "$tmp/home" "$tmp/run"
+# A window remembered from an earlier start (#34): it opens there, at that
+# size, inside the 1440x900 screen.
+cat >"$tmp/home/settings.toml" <<'TOML'
+[ui.window]
+width = 1100
+height = 700
+x = 120
+y = 80
+TOML
 export REEVE_HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" WEBKIT_DISABLE_DMABUF_RENDERER=1
 # The page's console goes to WebKit's stdout; stdbuf keeps it line by line
 # (the web process inherits it), so each answer can be waited for.
@@ -82,6 +93,9 @@ sleep 1
 kill -0 "$pid" 2>/dev/null || fail "the window exited"
 
 grep 'REEVE_SMOKE shown' "$log" | sed 's/^.*REEVE_SMOKE /  /'
+grep -q 'REEVE_WINDOW {"height":700,"width":1100,"x":120,"y":80}' "$log" \
+  || fail "the window didn't open where settings.toml remembered it"
+grep 'REEVE_WINDOW' "$log" | sed 's/^/  /'
 # WebKit's console lines: "<url>:<line>:<col>: CONSOLE [<source>] <level>
 # <message>". console.error has no source; an uncaught exception is JS, a
 # blocked load SECURITY or NETWORK. Any error fails the run.

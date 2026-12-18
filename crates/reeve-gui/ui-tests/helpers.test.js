@@ -232,6 +232,55 @@ test("the health chart's middle mark", () => {
   assert.equal(mid(30), "15 days ago");
 });
 
+test("remembered filters and pane widths come back; nonsense is skipped", () => {
+  const { get } = page();
+  const apply = get("applyRemembered"), ui = get("ui"), panes = get("paneWidths");
+  apply({ filters: { activity: "failed", findings: "resolved" }, panes: { activity: 480, findings: 333 } });
+  assert.equal(ui.activity.filter, "failed");
+  assert.equal(ui.findings.filter, "resolved");
+  assert.equal(panes.activity, 480);
+  assert.equal(panes.findings, 333);
+  // Names another page's filter, a page with no filter, widths out of
+  // bounds or not numbers: all left as they were.
+  apply({ filters: { activity: "live", memory: "all", findings: "" }, panes: { activity: 5, findings: "wide", chat: 500 } });
+  assert.equal(ui.activity.filter, "failed");
+  assert.equal(ui.findings.filter, "resolved");
+  assert.equal(panes.activity, 480);
+  assert.equal(panes.findings, 333);
+  assert.equal(panes.chat, undefined);
+  for (const nothing of [null, undefined, "x", {}]) apply(nothing);
+  assert.equal(ui.activity.filter, "failed");
+});
+
+test("nothing remembered: each page opens on its own default", () => {
+  const { get } = page();
+  get("applyRemembered")({ filters: {}, panes: {} });
+  assert.equal(get("ui").activity.filter, "all");
+  assert.equal(get("ui").findings.filter, "live");
+});
+
+test("a filter picked is remembered through the controller; so is a pane after a drag", async () => {
+  const { get, calls } = page();
+  get("pickFilter")("findings", "dismissed");
+  get("rememberPane")("activity", 431.6);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(get("ui").findings.filter, "dismissed");
+  assert.deepEqual(plain(calls), [
+    { cmd: "act", args: { action: { do: "remember_filter", screen: "findings", filter: "dismissed" } } },
+    { cmd: "act", args: { action: { do: "remember_pane", page: "activity", width: 432 } } },
+  ]);
+});
+
+test("the page's filters are the ones the controller remembers", () => {
+  // reeve-app's RECEIPT_FILTERS and FINDING_FILTERS (overlay.rs).
+  const src = fs.readFileSync(path.join(__dirname, "..", "..", "reeve-app", "src", "overlay.rs"), "utf8");
+  const names = (c) => JSON.parse("[" + src.match(new RegExp(`pub const ${c}: &\\[&str\\] = &\\[([^\\]]*)\\]`))[1] + "]");
+  const { get } = page();
+  const mine = (c) => plain(get(c).map(([v]) => v).sort());
+  assert.deepEqual(mine("ACTIVITY_FILTERS"), names("RECEIPT_FILTERS").sort());
+  assert.deepEqual(mine("FINDING_FILTERS"), names("FINDING_FILTERS").sort());
+});
+
 test("loading the page asks nothing of the controller", () => {
   const { calls } = page();
   assert.deepEqual(calls, [], "commands wait for the page to load (DOMContentLoaded)");

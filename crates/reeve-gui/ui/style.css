@@ -859,7 +859,8 @@ button, input, textarea { font: inherit; color: inherit; }
 select.field-input { padding: 6px 8px; }
 
 .panes { display: flex; min-height: 0; background: var(--panel); border-radius: var(--radius); overflow: hidden; height: 100%; }
-.pane-list { width: 44%; min-width: 260px; overflow-y: auto; }
+/* A width remembered from a wider window still leaves the detail room. */
+.pane-list { width: 44%; min-width: 260px; max-width: calc(100% - 320px); overflow-y: auto; }
 .pane-grip { width: 5px; cursor: col-resize; background: var(--border); flex: none; position: relative; }
 /* The bar stays thin; the part that catches the mouse is wider. */
 .pane-grip::before { content: ""; position: absolute; inset: 0 -4px; z-index: 1; }

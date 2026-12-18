@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::config::{Config, ConnectionConfig};
 use crate::error::{Error, Result};
@@ -76,14 +76,14 @@ pub struct Settings {
     /// included. Adding one by the same name brings it back.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub removed_connections: BTreeSet<String>,
-    /// `[ui]`, as set in Appearance (`/appearance`, Settings → Appearance).
-    /// Each value left out keeps config.toml's.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ui: Option<UiSettings>,
-    /// Keys this version doesn't know (a newer Reeve's), kept as read so a
-    /// save here never drops them.
-    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
-    pub other: BTreeMap<String, toml::Value>,
+    /// What the front ends remember between starts: `[ui.window]` (the
+    /// window's geometry) and `[ui.filters]` (each list's filter).
+    #[serde(skip_serializing_if = "UiSettings::is_empty")]
+    pub ui: UiSettings,
+    /// Tables and keys this version doesn't know (written by a newer
+    /// Reeve), kept as they are so a save doesn't drop them.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, toml::Value>,
 }
 
 fn is_default<T: Default + PartialEq>(t: &T) -> bool {
@@ -159,10 +159,15 @@ pub struct UpdatesSettings {
     pub check: Option<bool>,
 }
 
-/// `[ui]` choices made in a front end. Every field is optional: one set
-/// here wins over config.toml, one left out keeps it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// `[ui]` in `settings.toml`: Appearance's choices (`theme`, `mouse`,
+/// `animate`: each one set here wins over config.toml's, one left out
+/// keeps it), and remembered state (`window`, `filters`: never read from
+/// `config.toml`). It's read leniently: a value of the wrong type
+/// (written by hand) is dropped here rather than failing the whole file,
+/// and each value that does parse is checked again where it's used
+/// (`reeve_app::ui`, `reeve_app::remember`), so nonsense never breaks a
+/// start. Keys this version doesn't know are kept.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct UiSettings {
     /// A name from `reeve_app::ui::THEMES`, or `custom:<name>`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,10 +178,127 @@ pub struct UiSettings {
     /// Pulses, shimmer and transitions, in both front ends.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animate: Option<bool>,
-    /// `[ui]` keys this version doesn't know (a newer Reeve's, such as a
-    /// later `[ui.window]`), kept as read so a save here never drops them.
-    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
-    pub other: BTreeMap<String, toml::Value>,
+    /// The window's size, position and pane widths (the window only: the
+    /// terminal fills whatever it's given).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowState>,
+    /// The filter last picked on each list, by screen (`activity`,
+    /// `findings`): a name from that screen's filters.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub filters: BTreeMap<String, String>,
+    /// Keys this version doesn't know (a newer Reeve's), kept as written.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
+impl UiSettings {
+    /// Nothing remembered: the table is left out of the file.
+    pub fn is_empty(&self) -> bool {
+        self.theme.is_none()
+            && self.mouse.is_none()
+            && self.animate.is_none()
+            && self.window.is_none()
+            && self.filters.is_empty()
+            && self.extra.is_empty()
+    }
+
+    /// Read from whatever `[ui]` holds, keeping what makes sense.
+    fn from_value(v: toml::Value) -> Self {
+        let toml::Value::Table(t) = v else {
+            return Self::default();
+        };
+        let mut ui = Self::default();
+        for (k, v) in t {
+            match k.as_str() {
+                "theme" => ui.theme = v.as_str().map(str::to_string),
+                "mouse" => ui.mouse = v.as_bool(),
+                "animate" => ui.animate = v.as_bool(),
+                "window" => ui.window = WindowState::from_value(v),
+                "filters" => {
+                    if let toml::Value::Table(f) = v {
+                        ui.filters = f
+                            .into_iter()
+                            .filter_map(|(screen, name)| match name {
+                                toml::Value::String(n) => Some((screen, n)),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                }
+                _ => {
+                    ui.extra.insert(k, v);
+                }
+            }
+        }
+        ui
+    }
+}
+
+impl<'de> Deserialize<'de> for UiSettings {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        // Anything at all parses: the checks are in `from_value`.
+        Ok(Self::from_value(toml::Value::deserialize(d)?))
+    }
+}
+
+/// `[ui.window]`: in the display's own (physical) pixels, as the window
+/// system reports them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct WindowState {
+    /// The size when not maximised.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// The top-left corner when not maximised. Left out where the window
+    /// system doesn't say (Wayland).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub maximized: bool,
+    /// The list's width in each two-pane page (`activity`, `findings`), in
+    /// the page's CSS pixels.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub panes: BTreeMap<String, u32>,
+    /// Keys this version doesn't know, kept as written.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
+impl WindowState {
+    /// Read `[ui.window]` field by field: one of the wrong type or out of
+    /// range is left out, the rest stand. Not a table: nothing.
+    fn from_value(v: toml::Value) -> Option<Self> {
+        let toml::Value::Table(t) = v else {
+            return None;
+        };
+        let u32_of = |v: &toml::Value| v.as_integer().and_then(|i| u32::try_from(i).ok());
+        let i32_of = |v: &toml::Value| v.as_integer().and_then(|i| i32::try_from(i).ok());
+        let mut w = Self::default();
+        for (k, v) in t {
+            match k.as_str() {
+                "width" => w.width = u32_of(&v),
+                "height" => w.height = u32_of(&v),
+                "x" => w.x = i32_of(&v),
+                "y" => w.y = i32_of(&v),
+                "maximized" => w.maximized = v.as_bool().unwrap_or(false),
+                "panes" => {
+                    if let toml::Value::Table(p) = v {
+                        w.panes = p
+                            .into_iter()
+                            .filter_map(|(page, px)| u32_of(&px).map(|px| (page, px)))
+                            .collect();
+                    }
+                }
+                _ => {
+                    w.extra.insert(k, v);
+                }
+            }
+        }
+        Some(w)
+    }
 }
 
 impl Settings {
@@ -341,16 +463,14 @@ impl Settings {
                 cfg.pricing.insert(model.clone(), p.clone());
             }
         }
-        if let Some(ui) = &self.ui {
-            if let Some(t) = &ui.theme {
-                cfg.ui.theme.clone_from(t);
-            }
-            if let Some(on) = ui.mouse {
-                cfg.ui.mouse = on;
-            }
-            if let Some(on) = ui.animate {
-                cfg.ui.animate = on;
-            }
+        if let Some(t) = &self.ui.theme {
+            cfg.ui.theme.clone_from(t);
+        }
+        if let Some(on) = self.ui.mouse {
+            cfg.ui.mouse = on;
+        }
+        if let Some(on) = self.ui.animate {
+            cfg.ui.animate = on;
         }
         // A model picked in the TUI for the active connection beats a
         // global `model =` from config.toml, or the pick would do nothing.
@@ -623,7 +743,7 @@ output_per_million = 4.0
 
         // Only the theme set: mouse and animate keep config.toml's.
         Settings::modify(home.path(), |s| {
-            s.ui.get_or_insert_with(Default::default).theme = Some("light".into());
+            s.ui.theme = Some("light".into());
         })
         .unwrap();
         let cfg = crate::config::load_at(home.path()).unwrap();
@@ -632,7 +752,7 @@ output_per_million = 4.0
             ("light", false, true)
         );
         Settings::modify(home.path(), |s| {
-            let ui = s.ui.get_or_insert_with(Default::default);
+            let ui = &mut s.ui;
             ui.animate = Some(false);
             ui.mouse = Some(true);
         })
@@ -646,7 +766,7 @@ output_per_million = 4.0
         // Round trip: what was saved reads back the same, and only what
         // was set is written.
         let s = Settings::load(home.path()).unwrap();
-        let ui = s.ui.clone().unwrap();
+        let ui = s.ui.clone();
         assert_eq!(
             ui,
             UiSettings {
@@ -682,29 +802,148 @@ output_per_million = 4.0
         )
         .unwrap();
         Settings::modify(home.path(), |s| {
-            s.ui.get_or_insert_with(UiSettings::default).animate = Some(false);
+            s.ui.animate = Some(false);
         })
         .unwrap();
         let s = Settings::load(home.path()).unwrap();
-        let ui = s.ui.clone().unwrap();
+        let ui = s.ui.clone();
         assert_eq!(
             (ui.theme.as_deref(), ui.animate),
             (Some("ink"), Some(false))
         );
-        assert_eq!(ui.other["future_key"], toml::Value::Integer(1));
-        assert_eq!(
-            ui.other["window"].get("width"),
-            Some(&toml::Value::Integer(900))
-        );
+        assert_eq!(ui.extra["future_key"], toml::Value::Integer(1));
+        assert_eq!(ui.window.and_then(|w| w.width), Some(900));
         assert_eq!(s.tray, Some(false));
-        assert_eq!(s.other["future_top"], toml::Value::String("x".into()));
+        assert_eq!(s.extra["future_top"], toml::Value::String("x".into()));
         assert_eq!(
-            s.other["later"].get("thing"),
+            s.extra["later"].get("thing"),
             Some(&toml::Value::Boolean(true))
         );
-        // And what this version knows isn't read twice into `other`.
-        assert!(!s.other.contains_key("ui") && !s.other.contains_key("tray"));
-        assert!(!ui.other.contains_key("theme"));
+        // And what this version knows isn't read twice into `extra`.
+        assert!(!s.extra.contains_key("ui") && !s.extra.contains_key("tray"));
+        assert!(!ui.extra.contains_key("theme"));
+    }
+
+    #[test]
+    fn remembered_state_round_trips_and_leaves_config_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        fs::write(&config, "[ui]\nanimate = false\n").unwrap();
+        let before = fs::read(&config).unwrap();
+        Settings::modify(home.path(), |s| {
+            s.ui.filters.insert("activity".into(), "failed".into());
+            s.ui.window = Some(WindowState {
+                width: Some(1200),
+                height: Some(800),
+                x: Some(-1900),
+                y: Some(40),
+                maximized: true,
+                panes: [("findings".to_string(), 420)].into(),
+                ..WindowState::default()
+            });
+        })
+        .unwrap();
+        let text = fs::read_to_string(Settings::path(home.path())).unwrap();
+        assert!(text.contains("[ui.window]"), "{text}");
+        assert!(text.contains("[ui.filters]"), "{text}");
+        let back = Settings::load(home.path()).unwrap();
+        assert_eq!(
+            back.ui.filters.get("activity").map(String::as_str),
+            Some("failed")
+        );
+        let w = back.ui.window.unwrap();
+        assert_eq!(
+            (w.width, w.height, w.x, w.y),
+            (Some(1200), Some(800), Some(-1900), Some(40))
+        );
+        assert!(w.maximized);
+        assert_eq!(w.panes.get("findings"), Some(&420));
+        // Layered, not merged into config.toml: it's as it was, and what
+        // it says still holds.
+        assert_eq!(fs::read(&config).unwrap(), before);
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert!(!cfg.ui.animate);
+    }
+
+    #[test]
+    fn nothing_remembered_writes_no_ui_table() {
+        let home = tempfile::tempdir().unwrap();
+        Settings::modify(home.path(), |s| s.tray = Some(false)).unwrap();
+        let text = fs::read_to_string(Settings::path(home.path())).unwrap();
+        assert!(!text.contains("[ui"), "{text}");
+        // An older settings.toml (no [ui]) reads as nothing remembered.
+        assert!(Settings::load(home.path()).unwrap().ui.is_empty());
+    }
+
+    #[test]
+    fn a_hand_edited_ui_value_of_the_wrong_type_never_stops_a_start() {
+        for bad in [
+            "[ui.window]\nwidth = -5\nheight = 700\n",
+            "[ui.window]\nmaximized = 1\nheight = 700\n",
+            "[ui.window]\nx = 3000000000\nheight = 700\n",
+            "[ui.window]\npanes = 3\nheight = 700\n",
+            "[ui.window.panes]\nfindings = \"wide\"\n[ui.filters]\nactivity = 2\n",
+            "[ui]\nfilters = \"failed\"\n",
+            "[ui]\nwindow = \"big\"\n",
+            "ui = 7\n",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            fs::write(Settings::path(home.path()), format!("tray = false\n{bad}")).unwrap();
+            let s = Settings::load(home.path()).unwrap_or_else(|e| panic!("{bad}: {e}"));
+            assert_eq!(s.tray, Some(false), "{bad}");
+            let cfg = crate::config::load_at(home.path()).unwrap_or_else(|e| panic!("{bad}: {e}"));
+            assert!(!cfg.tray.enabled, "{bad}");
+            assert!(s.ui.filters.is_empty(), "{bad}");
+            if let Some(w) = &s.ui.window {
+                // What was wrong is gone; what was right stands.
+                assert!(w.width.is_none() && w.x.is_none() && !w.maximized, "{bad}");
+                assert!(w.panes.is_empty(), "{bad}");
+                if bad.contains("height") {
+                    assert_eq!(w.height, Some(700), "{bad}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keys_from_a_newer_version_survive_a_save() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            Settings::path(home.path()),
+            "future = \"yes\"\n[ui]\ntheme = \"ink\"\n[ui.filters]\nactivity = \"failed\"\n\
+             [ui.window]\nwidth = 1200\nmonitor = \"DP-1\"\n[ui.sidebar]\nopen = true\n\
+             [later]\nwhen = 1979-05-27T07:32:00Z\nlist = [1, 2]\n",
+        )
+        .unwrap();
+        Settings::modify(home.path(), |s| {
+            s.ui.filters.insert("findings".into(), "live".into());
+            s.ui.window.as_mut().unwrap().height = Some(800);
+        })
+        .unwrap();
+        let back = Settings::load(home.path()).unwrap();
+        assert_eq!(
+            back.extra.get("future").and_then(|v| v.as_str()),
+            Some("yes")
+        );
+        let later = back.extra.get("later").and_then(|v| v.as_table()).unwrap();
+        assert!(later.get("when").unwrap().is_datetime());
+        assert_eq!(later.get("list").unwrap().as_array().unwrap().len(), 2);
+        assert_eq!(back.ui.theme.as_deref(), Some("ink"));
+        assert_eq!(
+            back.ui
+                .extra
+                .get("sidebar")
+                .and_then(|v| v.get("open"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(back.ui.filters.len(), 2);
+        let w = back.ui.window.unwrap();
+        assert_eq!((w.width, w.height), (Some(1200), Some(800)));
+        assert_eq!(
+            w.extra.get("monitor").and_then(|v| v.as_str()),
+            Some("DP-1")
+        );
     }
 
     #[test]
