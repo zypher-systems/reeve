@@ -69,7 +69,8 @@ jobs:
           mkdir -p "$HOME"
           ./install.sh --from "dist/reeve-$TARGET.tar.gz" --user --no-start
           "$HOME/.local/bin/reeve" --version
-          grep -q "ExecStart=$HOME/.local/bin/reeve daemon run" "$HOME/.local/share/systemd/user/reeved.service"
+          # Quoted since 0.16.4 (#151), as `reeve daemon install` writes it.
+          grep -qxF "ExecStart=\"$HOME/.local/bin/reeve\" \"daemon\" \"run\"" "$HOME/.local/share/systemd/user/reeved.service"
           test -f "$HOME/.local/bin/reeve" && test -d dist/third-party
           ./install.sh --user --uninstall
           test ! -e "$HOME/.local/bin/reeve"
@@ -318,8 +319,8 @@ jobs:
           DISPLAY=:0 REEVE_DOWNLOAD_URL=http://127.0.0.1:8765 ./install.sh --user --no-start
           "$HOME/.local/bin/reeve" --version
           test -x "$HOME/.local/bin/reeve-gui"
-          grep -q "^Exec=$HOME/.local/bin/reeve-gui$" "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
-          grep -q "^ExecStart=$HOME/.local/bin/reeve-gui tray$" "$HOME/.local/share/systemd/user/reeve-tray.service"
+          grep -qxF "Exec=\"$HOME/.local/bin/reeve-gui\"" "$HOME/.local/share/applications/systems.zypher.reeve.desktop"
+          grep -qxF "ExecStart=\"$HOME/.local/bin/reeve-gui\" \"tray\"" "$HOME/.local/share/systemd/user/reeve-tray.service"
           grep -q "^Wants=reeve-tray.service$" "$HOME/.local/share/systemd/user/reeved.service.d/tray.conf"
           ./install.sh --user --uninstall
           test ! -e "$HOME/.local/bin/reeve-gui"
