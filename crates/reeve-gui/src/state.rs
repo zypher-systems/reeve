@@ -29,6 +29,10 @@ pub struct State {
     pub ready: bool,
     /// A turn is running.
     pub busy: bool,
+    /// A message was sent mid-turn and refused: it waits in the box, and
+    /// the composer says to send it again when Reeve is done (the TUI's
+    /// "⏎ again when Reeve is done").
+    pub busy_hinted: bool,
     pub yolo: bool,
     /// reeved has a fresh heartbeat.
     pub observer_alive: bool,
@@ -346,6 +350,7 @@ pub fn of(v: &View) -> State {
         model: v.model.clone(),
         ready: v.ready,
         busy: v.busy,
+        busy_hinted: v.busy && v.busy_hinted,
         yolo: v.yolo,
         observer_alive: v.observer_alive,
         spend: Spend {

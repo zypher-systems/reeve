@@ -111,10 +111,11 @@ function prefill(text) {
   box.focus();
   box.setSelectionRange(text.length, text.length);
 }
+// The controller decides whether it's taken, not the state last drawn.
+// Not from the composer: refused mid-turn, the toast says why and the
+// composer's hint stays as it was (there's no text there to send again).
 function askReeve(text) {
-  if (!state.ready) { toast("Reeve isn't connected to a model yet: open Settings."); return; }
-  if (state.busy) { toast("Reeve is still working on the last message."); return; }
-  call("send", { text });
+  invoke("send", { text }).catch((e) => toast(refusal(e)));
 }
 
 const sevPill = (sev) => el("span", { class: "pill sev sev-" + sev }, sev);

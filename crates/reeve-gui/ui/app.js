@@ -195,6 +195,8 @@ function markdown(src) {
 function call(cmd, args) {
   return invoke(cmd, args || {}).catch((e) => toast(String(e)));
 }
+// Why a send was refused, as a line to show (`send` answers `{message, busy}`).
+const refusal = (e) => (e && typeof e.message === "string" ? e.message : String(e));
 // Typing in the order form that's still waiting goes first.
 const open = (id) => (typeof flushForm === "function" ? flushForm() : Promise.resolve()).then(() => call("open", { id }));
 
@@ -283,34 +285,49 @@ function drawComposer(s) {
   const idle = s.ready && !s.busy;
   setText($("composer-hint"), !s.ready
     ? "Connect a model in Settings to send"
-    : s.busy
+    : s.busy && s.busy_hinted
+      // Sent mid-turn and refused: the text waits in the box (the TUI's
+      // "⏎ again when Reeve is done").
+      ? "Send again when Reeve is done · Stop ends this turn"
+      : s.busy
       ? (s.approval ? "Waiting for your answer above" : "Reeve is working… Stop ends this turn")
       : "Enter sends · Shift+Enter for a new line");
   // The keys hint is the first thing a narrow window lets go of.
   $("composer-hint").classList.toggle("hint-keys", idle);
 }
 
+// A send waiting for the controller's answer. Enter again does nothing
+// until it comes, so a double Enter sends once.
+let sending = false;
 function sendInput() {
+  if (sending) return;
   const box = $("input");
   const text = box.value;
   if (!text.trim()) return;
   // One word after a slash may be a command (`/observer`), which works
   // without a model and mid-turn, as in the TUI; Reeve says if it isn't.
-  if (/^\/\S+$/.test(text.trim())) {
-    box.value = "";
-    autosize();
-    call("send", { text: text.trim() });
-    return;
-  }
-  if (!state || !state.ready) { toast("Reeve isn't connected to a model yet."); return; }
-  if (state.busy) { toast("Reeve is still working on the last message."); return; }
+  const command = /^\/\S+$/.test(text.trim());
   // On an area with something picked, the message is about it, as the
   // TUI's `?` on a tile asks: "About receipt #12: …".
-  const about = aboutNow();
-  box.value = "";
-  autosize();
-  call("send", { text: about ? `About ${about}: ${text}` : text });
-  aboutDropped = null;
+  const about = command ? null : aboutNow();
+  sending = true;
+  // The controller decides, not the state this page last drew (it may be
+  // stale): the box clears only once the message is taken (`Ok`, which
+  // includes a question held through New session). Refused, the text and
+  // the cursor stay; mid-turn, the composer says to send again when done.
+  invoke("send", { text: command ? text.trim() : about ? `About ${about}: ${text}` : text, composer: true })
+    .then(
+      () => {
+        // What was sent leaves the box; anything typed since stays.
+        if (box.value.startsWith(text)) {
+          box.value = box.value.slice(text.length);
+          autosize();
+        }
+        if (!command) aboutDropped = null;
+      },
+      (e) => { if (!(e && e.busy)) toast(refusal(e)); },
+    )
+    .finally(() => { sending = false; });
 }
 
 // What a message typed now would be about (none on the board or chat, or
