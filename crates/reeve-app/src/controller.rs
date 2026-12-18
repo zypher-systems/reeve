@@ -753,6 +753,12 @@ impl App {
                     }
                 }
             }
+            Action::ShowNote(layer, id) => {
+                self.open_tile(view, Tile::Memory);
+                if let Some(Overlay::Memory(p)) = view.overlays.first_mut() {
+                    p.select_note(layer, &id);
+                }
+            }
             Action::SystemReport(days) => {
                 if let Some(Overlay::System(p)) = view.overlays.first_mut() {
                     p.days = days;
@@ -1982,7 +1988,7 @@ impl App {
                 title: n.title.clone(),
                 detail: n.layer.dir().trim_end_matches('s').to_string(),
                 place: "F8 memory".into(),
-                action: Action::OpenSelect(Tile::Memory, n.id.clone()),
+                action: Action::ShowNote(n.layer, n.id.clone()),
             });
         }
         for r in view.receipts.iter().take(40) {
@@ -2706,6 +2712,62 @@ mod tests {
             crate::view::next_approval_id(),
             crate::view::next_approval_id()
         );
+    }
+
+    /// Note ids are unique only within a layer: a fact and a preference can
+    /// both be `ssh`. Search found each, but opening either landed on the
+    /// fact, the first layer holding the id.
+    #[test]
+    fn a_memory_hit_opens_its_own_layers_note_when_another_layer_shares_the_id() {
+        use reeve_core::memory::{Layer, Note};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        for (layer, title) in [
+            (Layer::Facts, "the ssh fact"),
+            (Layer::Preferences, "the ssh preference"),
+        ] {
+            let mut n = Note::new(layer, title, "body", "test");
+            n.id = "ssh".into();
+            app.memory.put(&mut n, false).unwrap();
+        }
+        let hits: Vec<_> = app
+            .everything(&view)
+            .into_iter()
+            .filter(|h| h.group == "KNOW")
+            .collect();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        for h in hits {
+            app.perform(&mut view, h.action.clone());
+            let Some(Overlay::Memory(p)) = view.overlays.first() else {
+                panic!("memory")
+            };
+            let n = p.selected().expect("a note selected");
+            assert_eq!(n.title, h.title, "{:?} opened {:?}", h.action, n.layer);
+        }
+    }
+
+    /// Search opens the exact receipt, finding and order it found, wherever
+    /// it sits and whatever the panel's filter said.
+    #[test]
+    fn a_search_hit_opens_on_its_own_item() {
+        use reeve_core::receipts::{Receipt, ReceiptBook, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let book = ReceiptBook::new(dir.path());
+        let mut seqs = vec![];
+        for _ in 0..3 {
+            let mut r = Receipt::draft("s", "pkg_install", serde_json::json!({}), Tier::T2);
+            r.outcome.status = Status::Ok;
+            seqs.push(book.append(r).unwrap().seq);
+        }
+        view.receipts = book.recent(500);
+        app.perform(&mut view, Action::ShowReceipt(seqs[1]));
+        let Some(Overlay::Receipts(p)) = view.overlays.last() else {
+            panic!("receipts")
+        };
+        assert_eq!(p.selected().map(|r| r.seq), Some(seqs[1]));
     }
 
     #[test]

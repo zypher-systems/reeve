@@ -54,10 +54,11 @@ pub enum Cmd {
     /// A button in an area: `{"do": "undo", "seq": 12}` and the like (see
     /// [`action`]).
     Act(serde_json::Value),
-    /// Search everything (the TUI's ⌃K) for this.
-    Search(String),
-    /// Go to the search result at this index.
-    Pick(usize),
+    /// Search everything (the TUI's ⌃K) for this. `round` numbers the
+    /// window's queries, newest highest; the results carry it back.
+    Search { query: String, round: u64 },
+    /// Go to the search result at this index of result set `round`.
+    Pick { index: usize, round: u64 },
     /// Save the file open in the window's editor (`None`: close it).
     EditSave(Option<String>),
 }
@@ -214,6 +215,65 @@ fn edit_save(
 
 /// The event that carries search results.
 pub const SEARCH_EVENT: &str = "search";
+/// The event that names the item a search pick opened, for the window to
+/// select and scroll to (the TUI draws the panel's own selection).
+pub const REVEAL_EVENT: &str = "reveal";
+
+/// One query's results, as the window gets them.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Results {
+    /// The query's number, from the window.
+    pub round: u64,
+    pub hits: Vec<Found>,
+}
+
+/// The search results the window was last sent, by query number. A pick
+/// names the set it was made from, so a pick made from rows on screen
+/// never lands on a newer set's row at the same place (the newer query's
+/// "ask", say), and each set is picked from at most once.
+#[derive(Debug, Default)]
+pub struct Searches {
+    /// The newest query answered, and what it found. `None` once picked.
+    last: Option<(u64, Vec<reeve_app::overlay::Hit>)>,
+    /// The newest query answered (or picked), so an older one arriving late
+    /// is dropped rather than answered over it.
+    newest: Option<u64>,
+}
+
+impl Searches {
+    /// Keep `hits` as query `round`'s results, and say what to send. `None`
+    /// for a query older than one already answered: it's dropped.
+    pub fn answer(&mut self, round: u64, hits: Vec<reeve_app::overlay::Hit>) -> Option<Results> {
+        if self.newest.is_some_and(|n| round <= n) {
+            return None;
+        }
+        self.newest = Some(round);
+        let found = hits
+            .iter()
+            .map(|h| Found {
+                group: h.group,
+                title: h.title.clone(),
+                detail: h.detail.clone(),
+                place: h.place.clone(),
+            })
+            .collect();
+        self.last = Some((round, hits));
+        Some(Results { round, hits: found })
+    }
+
+    /// The action of row `index` in result set `round`, taken once. `None`
+    /// when that set isn't the newest sent, was already picked from, or has
+    /// no such row.
+    pub fn pick(&mut self, round: u64, index: usize) -> Option<Action> {
+        match self.last.take() {
+            Some((g, hits)) if g == round => hits.into_iter().nth(index).map(|h| h.action),
+            other => {
+                self.last = other;
+                None
+            }
+        }
+    }
+}
 
 /// A search result as the window shows it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -222,6 +282,28 @@ pub struct Found {
     pub title: String,
     pub detail: String,
     pub place: String,
+}
+
+/// Carry out row `index` of search result set `round`, and note what it
+/// opened for the window to select. Refused while sudo is asking, and for a
+/// set that's been replaced or already picked from.
+pub fn pick(
+    app: &mut App,
+    view: &mut View,
+    searches: &mut Searches,
+    reveal: &mut Option<crate::area::Reveal>,
+    round: u64,
+    index: usize,
+) -> Result<(), &'static str> {
+    let Some(a) = searches.pick(round, index) else {
+        return Err("Those results were out of date. Search again.");
+    };
+    if app.pw_reply.is_some() {
+        return Err("Answer sudo's password question first.");
+    }
+    app.perform(view, a.clone());
+    *reveal = crate::area::reveal(&a, view);
+    Ok(())
 }
 
 /// The decision a button names.
@@ -271,7 +353,9 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
     view.sample(sampler.sample());
     let mut last_sample = Instant::now();
     let mut last: Option<state::State> = None;
-    let mut hits: Vec<reeve_app::overlay::Hit> = Vec::new();
+    let mut searches = Searches::default();
+    // What the last pick opened, sent after the state that shows it.
+    let mut reveal: Option<crate::area::Reveal> = None;
     let mut editing: Option<Editing> = None;
     loop {
         while let Ok(msg) = ui_rx.try_recv() {
@@ -309,38 +393,44 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
             send(handle, &now);
             last = Some(now);
         }
+        if let Some(r) = reveal.take() {
+            let _ = handle.emit(REVEAL_EVENT, r);
+        }
         if view.quit {
             handle.exit(0);
             return;
         }
         // Wait for the window, but not past the next message or sample.
         match cmds.recv_timeout(Duration::from_millis(50)) {
-            Ok(Cmd::Hello) => last = None,
-            Ok(Cmd::Search(q)) => {
+            Ok(Cmd::Hello) => {
+                last = None;
+                // A reloaded page numbers its queries from the start again.
+                searches = Searches::default();
+                reveal = None;
+            }
+            Ok(Cmd::Search { query, round }) => {
                 let panel = reeve_app::overlay::EverythingPanel {
-                    query: q,
+                    query,
                     items: app.everything(&view),
                     sel: 0,
                 };
-                hits = panel.matches().into_iter().take(14).collect();
-                let found: Vec<Found> = hits
-                    .iter()
-                    .map(|h| Found {
-                        group: h.group,
-                        title: h.title.clone(),
-                        detail: h.detail.clone(),
-                        place: h.place.clone(),
-                    })
-                    .collect();
-                let _ = handle.emit(SEARCH_EVENT, found);
-            }
-            Ok(Cmd::Pick(i)) => match hits.get(i).map(|h| h.action.clone()) {
-                Some(a) if app.pw_reply.is_none() => app.perform(&mut view, a),
-                Some(_) => {
-                    let _ = handle.emit(NOTICE_EVENT, "Answer sudo's password question first.");
+                let hits = panel.matches().into_iter().take(14).collect();
+                if let Some(r) = searches.answer(round, hits) {
+                    let _ = handle.emit(SEARCH_EVENT, r);
                 }
-                None => {}
-            },
+            }
+            Ok(Cmd::Pick { index, round }) => {
+                if let Err(why) = pick(
+                    &mut app,
+                    &mut view,
+                    &mut searches,
+                    &mut reveal,
+                    round,
+                    index,
+                ) {
+                    let _ = handle.emit(NOTICE_EVENT, why);
+                }
+            }
             Ok(Cmd::EditSave(text)) => {
                 if let Some(r) = edit_save(&app, &mut view, &mut editing, text) {
                     let _ = handle.emit(EDIT_SAVED_EVENT, r);
@@ -414,7 +504,7 @@ fn handle_cmd(app: &mut App, view: &mut View, cmd: Cmd) -> Result<Option<String>
         }
         Cmd::Act(v) => return act(app, view, &v),
         // Answered in the loop, which keeps the results.
-        Cmd::Search(_) | Cmd::Pick(_) | Cmd::EditSave(_) => {}
+        Cmd::Search { .. } | Cmd::Pick { .. } | Cmd::EditSave(_) => {}
     }
     Ok(None)
 }
@@ -1369,5 +1459,174 @@ mod tests {
         );
         act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
         assert_eq!(drawn(&view)["name"], json!(""));
+    }
+
+    /// What search finds for `query`, as the loop has it.
+    fn found(app: &App, view: &View, query: &str) -> Vec<reeve_app::overlay::Hit> {
+        reeve_app::overlay::EverythingPanel {
+            query: query.into(),
+            items: app.everything(view),
+            sel: 0,
+        }
+        .matches()
+        .into_iter()
+        .take(14)
+        .collect()
+    }
+
+    /// Typing "disk", results, then " full?" and Enter at once: the rows on
+    /// screen were still "disk"'s, whose first is "ask: disk". A pick names
+    /// the set it was made from, so the half question is never asked; the
+    /// whole one is, once.
+    #[test]
+    fn a_pick_is_tied_to_the_results_it_was_made_from_and_taken_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, view, _rx) =
+            App::start(Config::default(), dir.path().to_path_buf(), "gui").unwrap();
+        let mut s = Searches::default();
+        let first = s.answer(1, found(&app, &view, "disk")).unwrap();
+        assert_eq!((first.round, first.hits[0].title.as_str()), (1, "disk"));
+        let second = s.answer(2, found(&app, &view, "disk full?")).unwrap();
+        assert_eq!(second.hits[0].title, "disk full?");
+        // A pick from the "disk" rows, after "disk full?" was answered.
+        assert_eq!(s.pick(1, 0), None, "the half question was picked");
+        // From the rows now shown: the whole question, once.
+        assert_eq!(s.pick(2, 0), Some(Action::Ask("disk full?".into())));
+        assert_eq!(s.pick(2, 0), None, "picked twice");
+        // An older query answered late is dropped, not shown over a newer.
+        assert!(s.answer(3, found(&app, &view, "mem")).is_some());
+        assert_eq!(s.answer(2, found(&app, &view, "disk full?")), None);
+        assert_eq!(s.pick(2, 0), None);
+        assert_eq!(s.pick(3, 0), Some(Action::Ask("mem".into())));
+        // No such row.
+        s.answer(4, found(&app, &view, "x")).unwrap();
+        assert_eq!(s.pick(4, 99), None);
+    }
+
+    /// Search opened the right area but the window showed its own
+    /// selection: the first receipt, a finding its filter allowed, the top
+    /// of the orders, the facts tab. The pick now names the exact item.
+    #[test]
+    fn a_pick_names_the_exact_item_it_opened() {
+        use crate::area::Reveal;
+        use reeve_core::findings::{Finding, FindingStatus, FindingStore, Severity};
+        use reeve_core::memory::{Layer, Note};
+        use reeve_core::receipts::{Receipt, ReceiptBook, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view, _rx) =
+            App::start(Config::default(), dir.path().to_path_buf(), "gui").unwrap();
+        let book = ReceiptBook::new(dir.path());
+        let mut seqs = vec![];
+        for t in ["pkg_install", "fs_write", "svc_restart"] {
+            let mut r = Receipt::draft("s", t, serde_json::json!({}), reeve_core::policy::Tier::T2);
+            r.outcome.status = Status::Ok;
+            seqs.push(book.append(r).unwrap().seq);
+        }
+        view.receipts = book.recent(500);
+        let store = FindingStore::new(dir.path());
+        let now = chrono::Utc::now();
+        for (id, title, status) in [
+            ("disk:/", "Disk almost full", FindingStatus::Open),
+            ("unit:a", "A unit keeps failing", FindingStatus::Open),
+            ("unit:b", "Another unit noted", FindingStatus::Acknowledged),
+        ] {
+            store
+                .put(&Finding {
+                    id: id.into(),
+                    severity: Severity::Warning,
+                    title: title.into(),
+                    detail: String::new(),
+                    evidence: vec![],
+                    first_seen: now,
+                    last_seen: now,
+                    count: 1,
+                    status,
+                    resolved_at: None,
+                    notified_at: None,
+                    notified_severity: None,
+                    proposal: None,
+                    draft_note: None,
+                })
+                .unwrap();
+        }
+        let orders = reeve_core::orders::Orders::new(dir.path());
+        assert!(orders.seed_examples().unwrap() > 2);
+        let last_order = orders.load().0.last().unwrap().clone();
+        for (layer, title) in [(Layer::Facts, "ssh fact"), (Layer::Preferences, "ssh rule")] {
+            let mut n = Note::new(layer, title, "body", "test");
+            n.id = "ssh".into();
+            app.memory.put(&mut n, false).unwrap();
+        }
+
+        let mut s = Searches::default();
+        let mut round = 0;
+        let mut open = |app: &mut App, view: &mut View, title: &str| {
+            round += 1;
+            let hits = found(app, view, title);
+            let at = hits
+                .iter()
+                .position(|h| h.group != "ASK" && h.title == title)
+                .unwrap_or_else(|| panic!("{title:?} not found"));
+            s.answer(round, hits).unwrap();
+            let mut reveal = None;
+            pick(app, view, &mut s, &mut reveal, round, at).unwrap();
+            reveal
+        };
+        // A receipt with no target: its title is "#2 fs_write ".
+        let r = format!("#{} fs_write ", seqs[1]);
+        assert_eq!(
+            open(&mut app, &mut view, &r),
+            Some(Reveal::Receipt { seq: seqs[1] })
+        );
+        assert_eq!(
+            open(&mut app, &mut view, "Another unit noted"),
+            Some(Reveal::Finding {
+                id: "unit:b".into()
+            })
+        );
+        assert_eq!(
+            open(
+                &mut app,
+                &mut view,
+                &format!("Standing order: {}", last_order.name)
+            ),
+            Some(Reveal::Order {
+                id: last_order.id.clone()
+            })
+        );
+        assert_eq!(
+            open(&mut app, &mut view, "ssh rule"),
+            Some(Reveal::Note {
+                layer: "preferences",
+                id: "ssh".into()
+            })
+        );
+        assert_eq!(
+            open(&mut app, &mut view, "ssh fact"),
+            Some(Reveal::Note {
+                layer: "facts",
+                id: "ssh".into()
+            })
+        );
+        // A plain area opens no one item.
+        assert_eq!(open(&mut app, &mut view, "findings"), None);
+    }
+
+    /// While sudo asks for its password, a pick does nothing (and its set
+    /// is spent: the window cleared the box).
+    #[test]
+    fn a_pick_waits_for_sudos_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view, _rx) =
+            App::start(Config::default(), dir.path().to_path_buf(), "gui").unwrap();
+        let mut s = Searches::default();
+        s.answer(1, found(&app, &view, "findings")).unwrap();
+        let (tx, _keep) = tokio::sync::oneshot::channel();
+        app.pw_reply = Some(tx);
+        let mut reveal = None;
+        let before = view.overlays.len();
+        assert!(pick(&mut app, &mut view, &mut s, &mut reveal, 1, 1).is_err());
+        assert_eq!(view.overlays.len(), before);
+        assert_eq!(reveal, None);
     }
 }

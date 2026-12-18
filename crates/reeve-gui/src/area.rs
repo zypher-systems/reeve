@@ -666,6 +666,66 @@ fn report(r: &reeve_observer::report::Report) -> Report {
     }
 }
 
+/// The item a search pick opened, for the window to select, show (past
+/// its own filters and tabs) and scroll to. The window keeps its own
+/// selection on each page, so the panel's isn't in [`Area`]: this is sent
+/// once, after the pick, and later clicks stay the person's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reveal {
+    Receipt {
+        seq: u64,
+    },
+    Finding {
+        id: String,
+    },
+    Order {
+        id: String,
+    },
+    /// Note ids are unique only within a layer: the layer says which.
+    Note {
+        layer: &'static str,
+        id: String,
+    },
+}
+
+/// What `action` (a search pick, just performed) opened, as the panel now
+/// has it selected. `None` when it opens no one item, or the panel didn't
+/// land on the item asked for (it's gone, say): nothing is selected for it.
+pub fn reveal(action: &reeve_app::overlay::Action, v: &View) -> Option<Reveal> {
+    use reeve_app::overlay::Action;
+    use reeve_app::view::Tile;
+    let panel = v.overlays.first()?;
+    match (action, panel) {
+        (Action::ShowReceipt(seq), Overlay::Receipts(p)) => p
+            .selected()
+            .filter(|r| r.seq == *seq)
+            .map(|r| Reveal::Receipt { seq: r.seq }),
+        (Action::OpenSelect(Tile::Findings, id), Overlay::Findings(p)) => p
+            .selected()
+            .filter(|f| &f.id == id)
+            .map(|f| Reveal::Finding { id: f.id.clone() }),
+        (Action::OpenSelect(Tile::Orders, id), Overlay::Orders(p)) => p
+            .selected()
+            .filter(|o| &o.id == id)
+            .map(|o| Reveal::Order { id: o.id.clone() }),
+        (Action::OpenSelect(Tile::Memory, id), Overlay::Memory(p)) => {
+            p.selected().filter(|n| &n.id == id).map(|n| Reveal::Note {
+                layer: layer_name(n.layer),
+                id: n.id.clone(),
+            })
+        }
+        (Action::ShowNote(layer, id), Overlay::Memory(p)) => p
+            .selected()
+            .filter(|n| n.layer == *layer && &n.id == id)
+            .map(|n| Reveal::Note {
+                layer: layer_name(n.layer),
+                id: n.id.clone(),
+            }),
+        _ => None,
+    }
+}
+
 /// The area that's open, read from the controller's panels.
 pub fn of(v: &View) -> Option<Area> {
     // Settings sits on top of whatever was open.

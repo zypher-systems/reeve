@@ -811,4 +811,36 @@ mod tests {
         assert_eq!(rows[0][0].content, "⠀");
         assert_eq!(rows[1][0].content, "⡇");
     }
+
+    /// A fact and a preference can share an id. ⌃K found both, but opening
+    /// the preference showed the facts tab: memory picked the first layer
+    /// holding the id. The hit now names its layer.
+    #[test]
+    fn a_memory_hit_shows_its_own_layer_when_another_shares_the_id() {
+        use reeve_core::memory::{Layer, Note};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut v, _rx) = reeve_app::App::start(
+            reeve_core::config::Config::default(),
+            dir.path().to_path_buf(),
+            "tui",
+        )
+        .unwrap();
+        for (layer, title, body) in [
+            (Layer::Facts, "sshd listens on 22", "port twenty-two"),
+            (Layer::Preferences, "keep sshd off", "the owners rule"),
+        ] {
+            let mut n = Note::new(layer, title, body, "test");
+            n.id = "ssh".into();
+            app.memory.put(&mut n, false).unwrap();
+        }
+        let hit = app
+            .everything(&v)
+            .into_iter()
+            .find(|h| h.title == "keep sshd off")
+            .unwrap();
+        app.perform(&mut v, hit.action);
+        let s = render(&v, 140, 30);
+        assert!(s.contains("keep sshd off"), "{s}");
+        assert!(!s.contains("sshd listens on 22"), "the fact was shown: {s}");
+    }
 }

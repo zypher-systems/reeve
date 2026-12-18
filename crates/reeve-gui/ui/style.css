@@ -694,6 +694,8 @@ select.field-input { padding: 6px 8px; }
 .search-results { position: absolute; top: calc(100% + 6px); right: 0; width: 520px; max-height: 420px; overflow-y: auto; background: var(--raised); border: 1px solid var(--border); border-radius: 10px; padding: 4px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5); z-index: 35; }
 .search-row { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: transparent; text-align: left; padding: 7px 10px; border-radius: 7px; cursor: pointer; min-width: 0; }
 .search-row:hover, .search-row:focus { background: var(--hover); outline: 0; }
+/* Rows of an older query while the newest is on its way: not picked from. */
+.search-results.stale .search-row { opacity: 0.55; cursor: progress; }
 .search-group { font-family: var(--mono); font-size: 11px; color: var(--sky); width: 40px; flex: none; align-self: flex-start; padding-top: 3px; }
 .search-text { flex: 1; min-width: 0; display: grid; }
 .search-title, .search-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

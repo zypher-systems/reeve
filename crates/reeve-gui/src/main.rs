@@ -79,14 +79,14 @@ fn act(action: serde_json::Value, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
 
 /// Search everything; the results come back as a "search" event.
 #[tauri::command]
-fn search(query: String, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
-    let _ = cmds.send(Cmd::Search(query));
+fn search(query: String, round: u64, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Search { query, round });
 }
 
-/// Go to a search result.
+/// Go to a search result: row `index` of the results numbered `round`.
 #[tauri::command]
-fn pick(index: usize, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
-    let _ = cmds.send(Cmd::Pick(index));
+fn pick(index: usize, round: u64, cmds: tauri::State<'_, mpsc::Sender<Cmd>>) {
+    let _ = cmds.send(Cmd::Pick { index, round });
 }
 
 /// Save the file in the window's editor (`None`: close it unsaved).

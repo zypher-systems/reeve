@@ -7,8 +7,9 @@
 const ui = {
   activity: { sel: null, filter: "all", q: "" },
   findings: { sel: null, filter: "live", q: "" },
+  // `sel` is "<layer>/<id>": note ids are unique only within a layer.
   memory: { tab: "facts", sel: null },
-  orders: {},
+  orders: { sel: null },
   settings: { keyFor: null, q: "" },
 };
 
@@ -199,19 +200,23 @@ async function undoReceipt(r) {
   if (ok) act({ do: "undo", seq: r.seq });
 }
 
+// The Activity page's filter and typed filter let this receipt through.
+function receiptShown(st, r) {
+  const q = st.q.toLowerCase();
+  return (st.filter === "all" || (st.filter === "undoable" && r.undoable) || (st.filter === "changes" && r.tier !== "T0") || (st.filter === "failed" && r.status !== "ok"))
+    && (!q || `${r.seq} ${r.tool} ${r.target} ${r.summary}`.toLowerCase().includes(q));
+}
+
 function drawActivity(s, a) {
   const st = ui.activity;
-  const q = st.q.toLowerCase();
-  const shown = a.receipts.filter((r) =>
-    (st.filter === "all" || (st.filter === "undoable" && r.undoable) || (st.filter === "changes" && r.tier !== "T0") || (st.filter === "failed" && r.status !== "ok"))
-    && (!q || `${r.seq} ${r.tool} ${r.target} ${r.summary}`.toLowerCase().includes(q)));
+  const shown = a.receipts.filter((r) => receiptShown(st, r));
   if (st.sel === null && shown.length) st.sel = shown[0].seq;
   drawAbout();
   const sel = a.receipts.find((r) => r.seq === st.sel) || null;
   const list = shown.length
     ? el("ul", { class: "list" }, shown.map((r) => el("li", {},
         el("button", {
-          type: "button", class: "list-row", "aria-current": r.seq === st.sel ? "true" : null,
+          type: "button", class: "list-row", "aria-current": r.seq === st.sel ? "true" : null, "data-reveal": `receipt:${r.seq}`,
           onclick: () => { st.sel = r.seq; redraw(); },
           oncontextmenu: (ev) => contextMenu(ev, [
             r.undoable && ["Undo", () => undoReceipt(r)],
@@ -253,19 +258,23 @@ function findingDetail(f) {
     f.evidence.length ? el("details", { class: "plan", open: true }, el("summary", {}, "Evidence from the logs"), el("pre", { class: "tool-result" }, f.evidence.join("\n"))) : null);
 }
 
+// The Findings page's filter and typed filter let this finding through.
+function findingShown(st, f) {
+  const q = st.q.toLowerCase();
+  return (st.filter === "all" || (st.filter === "live" && f.live && (f.status === "open" || f.status === "acknowledged")) || f.status === st.filter)
+    && (!q || `${f.title} ${f.detail}`.toLowerCase().includes(q));
+}
+
 function drawFindings(s, a) {
   const st = ui.findings;
-  const q = st.q.toLowerCase();
-  const shown = a.items.filter((f) =>
-    (st.filter === "all" || (st.filter === "live" && f.live && (f.status === "open" || f.status === "acknowledged")) || f.status === st.filter)
-    && (!q || `${f.title} ${f.detail}`.toLowerCase().includes(q)));
+  const shown = a.items.filter((f) => findingShown(st, f));
   if (!shown.some((f) => f.id === st.sel)) st.sel = shown.length ? shown[0].id : null;
   drawAbout();
   const sel = a.items.find((f) => f.id === st.sel) || null;
   const list = shown.length
     ? el("ul", { class: "list" }, shown.map((f) => el("li", {},
         el("button", {
-          type: "button", class: "list-row", "aria-current": f.id === st.sel ? "true" : null,
+          type: "button", class: "list-row", "aria-current": f.id === st.sel ? "true" : null, "data-reveal": `finding:${f.id}`,
           onclick: () => { st.sel = f.id; redraw(); },
           oncontextmenu: (ev) => contextMenu(ev, [
             ["Ask Reeve to look into it", () => act({ do: "diagnose", id: f.id })],
@@ -301,7 +310,7 @@ function toggle(on, onchange, labelText) {
 
 function drawOrders(s, a) {
   if (a.form) return orderForm(s, a.form);
-  const cards = a.items.map((o) => el("div", { class: "card" + (o.enabled ? "" : " card-off") },
+  const cards = a.items.map((o) => el("div", { class: "card" + (o.enabled ? "" : " card-off") + (o.id === ui.orders.sel ? " card-active" : ""), "data-reveal": `order:${o.id}`, "aria-current": o.id === ui.orders.sel ? "true" : null },
     el("div", { class: "card-head" },
       toggle(o.enabled, (on) => act({ do: "order_toggle", id: o.id, on }), o.enabled ? "On: click to turn off" : "Off: click to turn on"),
       el("strong", { class: "grow" }, o.name),
@@ -537,12 +546,12 @@ function drawMemory(s, a) {
   } else {
     const layer = a.layers.find((l) => l.layer === st.tab) || { notes: [] };
     body = layer.notes.length
-      ? el("div", { class: "stack" }, layer.notes.map((n) => el("div", { class: "card" + (n.status === "retired" ? " card-off" : "") },
+      ? el("div", { class: "stack" }, layer.notes.map((n) => el("div", { class: "card" + (n.status === "retired" ? " card-off" : "") + (st.sel === `${st.tab}/${n.id}` ? " card-active" : ""), "data-reveal": `note:${st.tab}/${n.id}`, "aria-current": st.sel === `${st.tab}/${n.id}` ? "true" : null },
           el("div", { class: "card-head" },
             el("strong", { class: "grow" }, n.title),
             n.status !== "active" ? el("span", { class: "badge " + (n.status === "retired" ? "" : "badge-new") }, n.status) : null,
             el("span", { class: "muted small" }, `${n.source} · ${n.observed}`)),
-          el("details", { class: "plan" }, el("summary", {}, "What Reeve knows"), markdown(n.body)),
+          el("details", { class: "plan", open: st.sel === `${st.tab}/${n.id}` }, el("summary", {}, "What Reeve knows"), markdown(n.body)),
           n.tags.length ? el("div", { class: "tags" }, n.tags.map((t) => el("span", { class: "badge" }, t))) : null,
           el("div", { class: "row" },
             n.status === "new" || n.status === "pending" ? button("Keep it", "btn-primary", () => act({ do: "memory_accept", layer: st.tab, id: n.id }), { title: "Put it in effect: Reeve uses it from now on" }) : null,
@@ -920,38 +929,123 @@ function drawArea(s) {
 
 // ── search (the TUI's ⌃K) ─────────────────────────────────────────────────
 
+// Each query is numbered; its results come back with the number. Rows on
+// screen are picked from only while they're the newest query's (typing
+// makes them stale), and each set at most once: Enter typed right after
+// the last key waits for the whole query's results, so the chat never gets
+// the half question the old rows' "ask" held.
 let searchTimer = null;
+let searchRound = 0; // the newest query sent
+let shownRound = null; // the query whose rows are on screen and can be picked
+let enterRound = null; // Enter pressed before this query's results came
 function wireSearch() {
   const box = $("search");
   const results = $("search-results");
-  const run = () => call("search", { query: box.value });
-  box.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(run, 120); });
+  const stale = () => { shownRound = null; results.classList.add("stale"); results.setAttribute("aria-busy", "true"); };
+  const run = () => {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+    searchRound += 1;
+    stale();
+    call("search", { query: box.value, round: searchRound });
+  };
+  const pick = (round, index) => {
+    if (round !== shownRound || round !== searchRound || searchTimer !== null) return;
+    shownRound = null;
+    enterRound = null;
+    results.hidden = true;
+    results.replaceChildren();
+    box.value = "";
+    call("pick", { index, round });
+  };
+  box.addEventListener("input", () => {
+    enterRound = null;
+    stale();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(run, 120);
+  });
   box.addEventListener("focus", run);
   box.addEventListener("keydown", (ev) => {
-    const rows = [...results.querySelectorAll(".search-row")];
-    const at = rows.indexOf(document.activeElement);
+    if (ev.isComposing) return;
+    const ready = shownRound !== null && shownRound === searchRound && searchTimer === null;
+    const rows = ready ? [...results.querySelectorAll(".search-row")] : [];
     if (ev.key === "ArrowDown" && rows.length) { ev.preventDefault(); rows[0].focus(); }
-    if (ev.key === "Enter" && rows.length) { ev.preventDefault(); rows[0].click(); }
-    if (ev.key === "Escape") { box.blur(); results.hidden = true; }
-    void at;
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (ready) { if (rows.length) pick(shownRound, 0); }
+      else {
+        // The rows shown aren't this query's: ask now, pick when it answers.
+        if (searchTimer !== null) run();
+        enterRound = searchRound;
+      }
+    }
+    if (ev.key === "Escape") { enterRound = null; box.blur(); results.hidden = true; }
   });
   results.addEventListener("keydown", (ev) => {
     const rows = [...results.querySelectorAll(".search-row")];
     const at = rows.indexOf(document.activeElement);
     if (ev.key === "ArrowDown") { ev.preventDefault(); (rows[at + 1] || rows[at]).focus(); }
     if (ev.key === "ArrowUp") { ev.preventDefault(); at <= 0 ? box.focus() : rows[at - 1].focus(); }
-    if (ev.key === "Escape") { results.hidden = true; box.blur(); }
+    if (ev.key === "Escape") { enterRound = null; results.hidden = true; box.blur(); }
   });
-  document.addEventListener("mousedown", (ev) => { if (!ev.target.closest(".search")) results.hidden = true; });
+  document.addEventListener("mousedown", (ev) => { if (!ev.target.closest(".search")) { enterRound = null; results.hidden = true; } });
   tauri.event.listen("search", (e) => {
-    const found = e.payload;
+    const { round, hits: found } = e.payload;
+    // An answer to an older query than the newest sent: never shown.
+    if (round !== searchRound) return;
+    shownRound = round;
+    results.classList.remove("stale");
+    results.removeAttribute("aria-busy");
     results.replaceChildren(...found.map((h, i) => el("button", {
       type: "button", class: "search-row",
-      onclick: () => { results.hidden = true; box.value = ""; call("pick", { index: i }); },
+      onclick: () => pick(round, i),
     }, el("span", { class: "search-group" }, h.group),
       el("span", { class: "search-text" }, el("span", { class: "search-title" }, h.title), h.detail ? el("span", { class: "search-detail" }, h.detail) : null),
       // Where it opens, without the TUI's F-key: shortcuts live in the ? sheet.
       el("span", { class: "search-place" }, String(h.place || "").replace(/^F\d+\s+/, "")))));
     results.hidden = document.activeElement !== box && !results.contains(document.activeElement) || !found.length;
+    if (enterRound === round) {
+      enterRound = null;
+      if (found.length) pick(round, 0);
+    }
   });
+  tauri.event.listen("reveal", (e) => reveal(e.payload));
+}
+
+// A search pick opened an area on one item: select it there, past the
+// page's own filter or tab if they hid it, and scroll to it. Only once:
+// later clicks are the person's.
+const REVEAL_AREA = { receipt: "activity", finding: "findings", order: "orders", note: "memory" };
+function reveal(r) {
+  const a = state && state.area;
+  if (!r || !a || a.kind !== REVEAL_AREA[r.kind]) return;
+  let key;
+  if (r.kind === "receipt") {
+    const it = a.receipts.find((x) => x.seq === r.seq);
+    if (!it) return;
+    const st = ui.activity;
+    if (!receiptShown(st, it)) { st.filter = "all"; st.q = ""; }
+    st.sel = it.seq;
+    key = `receipt:${it.seq}`;
+  } else if (r.kind === "finding") {
+    const it = a.items.find((x) => x.id === r.id);
+    if (!it) return;
+    const st = ui.findings;
+    if (!findingShown(st, it)) { st.filter = "all"; st.q = ""; }
+    st.sel = it.id;
+    key = `finding:${it.id}`;
+  } else if (r.kind === "order") {
+    if (a.form || !a.items.some((x) => x.id === r.id)) return;
+    ui.orders.sel = r.id;
+    key = `order:${r.id}`;
+  } else if (r.kind === "note") {
+    const layer = a.layers.find((l) => l.layer === r.layer);
+    if (!layer || !layer.notes.some((n) => n.id === r.id)) return;
+    ui.memory.tab = r.layer;
+    ui.memory.sel = `${r.layer}/${r.id}`;
+    key = `note:${r.layer}/${r.id}`;
+  } else return;
+  redraw();
+  const node = [...$("content").querySelectorAll("[data-reveal]")].find((n) => n.dataset.reveal === key);
+  if (node) node.scrollIntoView({ block: "nearest" });
 }

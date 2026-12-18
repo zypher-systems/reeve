@@ -251,6 +251,9 @@ pub enum Action {
     SkillNew,
     /// Open the receipts panel on this receipt.
     ShowReceipt(u64),
+    /// Open memory on this note: its layer's tab, the note with this id
+    /// there. Ids are unique only within a layer, so the layer says which.
+    ShowNote(reeve_core::memory::Layer, String),
     /// Gather health and what changed for this many days.
     SystemReport(u32),
     /// Open the full report page in the browser.
@@ -1053,7 +1056,6 @@ impl MemoryPanel {
         self.sel = self.skills.iter().position(|s| s.id == id).unwrap_or(0);
     }
 
-    /// Re-read from disk, keeping the tab and (where possible) the selection.
     /// Show the note with this id, on its layer's tab.
     pub fn select(&mut self, id: &str) {
         for (tab, notes) in self.notes.iter().enumerate() {
@@ -1063,6 +1065,28 @@ impl MemoryPanel {
                 return;
             }
         }
+    }
+
+    /// Show the note `id` of `layer`, on that layer's tab. Another layer's
+    /// note with the same id is never picked. Leaves the selection alone
+    /// and says `false` when there's no such note.
+    pub fn select_note(&mut self, layer: reeve_core::memory::Layer, id: &str) -> bool {
+        let Some(tab) = reeve_core::memory::Layer::ALL
+            .iter()
+            .position(|l| *l == layer)
+        else {
+            return false;
+        };
+        let Some(i) = self
+            .notes
+            .get(tab)
+            .and_then(|notes| notes.iter().position(|n| n.layer == layer && n.id == id))
+        else {
+            return false;
+        };
+        self.tab = tab;
+        self.sel = i;
+        true
     }
 
     /// Reload every layer and the skills, keeping the selection.
