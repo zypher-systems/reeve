@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.16.0
+Version:        0.16.1
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.1-1
+- Critical security fix (S-1): secrets Reeve has masked stay masked wherever they turn up again; values are masked whole; .netrc, .pgpass and Wi-Fi credentials are masked.
+
 * Fri Dec 04 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.0-1
 - The terminal and the window can do the same things: reeved, the drafter and privacy in the window's Settings; deny with a reason, and Findings and Activity filters, in the terminal; the update badge, typed commands and every model in the window's pickers.
 - The window no longer flashes the item under the mouse once a second, and clicks made during an update land.
