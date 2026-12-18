@@ -539,8 +539,8 @@ test("high contrast passes WCAG AAA: 7:1 for every text colour on every ground",
 test("light passes AA for its text, and every set keeps body text above AAA", () => {
   const contrast = page().get("contrast");
   const l = cssVars("light");
-  for (const g of ["--bg", "--panel", "--raised", "--inset"]) {
-    for (const t of ["--fg", "--muted", "--faint", "--sky", "--good", "--warn", "--bad", "--teal", "--code"]) {
+  for (const g of ["--bg", "--panel", "--raised", "--hover", "--inset"]) {
+    for (const t of ["--fg", "--muted", "--faint", "--sky", "--good", "--warn", "--bad", "--violet", "--teal", "--code"]) {
       assert.ok(contrast(l[t], l[g]) >= 4.5, `light ${t} on ${g}: ${contrast(l[t], l[g]).toFixed(2)}:1`);
     }
   }

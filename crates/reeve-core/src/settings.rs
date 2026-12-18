@@ -422,15 +422,19 @@ impl Settings {
                 c.base_url = url.clone();
             }
         }
-        for name in &self.removed_connections {
-            // config.toml's default stays, or nothing would route.
-            if *name != cfg.default_connection {
-                cfg.connections.remove(name);
+        // The pick comes before the removals: the connection that stays is
+        // the one in use, not config.toml's default. Removing config.toml's
+        // default while another is picked has to remove it, or the removal
+        // (and the key deleted with it) would leave it listed.
+        if let Some(d) = &self.default_connection {
+            if cfg.connections.contains_key(d) && !self.removed_connections.contains(d) {
+                cfg.default_connection = d.clone();
             }
         }
-        if let Some(d) = &self.default_connection {
-            if cfg.connections.contains_key(d) {
-                cfg.default_connection = d.clone();
+        for name in &self.removed_connections {
+            // The connection in use stays, or nothing would route.
+            if *name != cfg.default_connection {
+                cfg.connections.remove(name);
             }
         }
         for (name, model) in &self.models {
@@ -766,6 +770,21 @@ output_per_million = 4.0
         assert_eq!(cfg.connections["box"].base_url, "http://127.0.0.1:9000/v1");
         assert!(!cfg.connections.contains_key("openai"));
         assert!(cfg.connections.contains_key("anthropic"));
+        assert!(cfg.route().is_ok());
+    }
+
+    #[test]
+    fn config_tomls_default_goes_when_another_connection_is_in_use() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join("config.toml"), CONFIG).unwrap();
+        Settings::modify(home.path(), |s| {
+            s.default_connection = Some("openai".into());
+            s.removed_connections.insert("box".into());
+        })
+        .unwrap();
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert_eq!(cfg.default_connection, "openai");
+        assert!(!cfg.connections.contains_key("box"));
         assert!(cfg.route().is_ok());
     }
 

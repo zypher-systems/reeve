@@ -19,6 +19,7 @@ use crate::overlay::Action;
 use reeve_core::config::{Config, PriceOverride};
 use reeve_core::orders::Order;
 use reeve_core::settings::Settings;
+use reeve_core::spend::PriceBook;
 use std::path::Path;
 
 /// The sections of `/settings` and of the window's Settings page, in order.
@@ -598,8 +599,14 @@ pub fn check_address(cfg: &Config, name: &str, url: &str) -> Result<String, Stri
     if url.len() > VALUE_MAX || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("that isn't an address".into());
     }
-    if url::Url::parse(&url).is_err() {
+    let Ok(parsed) = url::Url::parse(&url) else {
         return Err("that isn't an address Reeve can read".into());
+    };
+    // settings.toml keeps no secrets: a key goes in the key entry.
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "an address can't carry a name or password: set the key in /providers (Connections in the window)".into(),
+        );
     }
     let mut c = conn.clone();
     c.base_url = url.clone();
@@ -660,16 +667,19 @@ fn saved_config(home: &Path) -> Result<Config, Refused> {
 /// against what's saved now, not against what this process loaded
 /// earlier: another Reeve (the terminal beside the window) may have
 /// changed it since. A raise from what's saved is refused unless
-/// `agreed_from` is the level the user agreed to raise from.
+/// `agreed_from` is the level the user agreed to raise from. `live` holds
+/// the catalogs' prices this process has read ([`check_price`]).
 pub fn save_setting(
     home: &Path,
     key: &str,
     text: &str,
     agreed_from: Option<f64>,
+    live: &PriceBook,
 ) -> reeve_core::Result<Result<Change, Refused>> {
     Settings::try_modify(home, |s| {
         let cfg = saved_config(home)?;
         let change = validate(&cfg, key, text).map_err(Refused::Invalid)?;
+        check_price(live, &change).map_err(Refused::Invalid)?;
         if let Some((cap, from, to)) = change.raise(&cfg) {
             if agreed_from != Some(from) {
                 return Err(Refused::Raise(cap, from, to));
@@ -680,6 +690,33 @@ pub fn save_setting(
     })
 }
 
+/// A price of your own is for a model with no live price. One below the
+/// price a catalog lists would count that model's calls as cheaper than
+/// they are, and let them past the caps without the question a raised cap
+/// asks, so it's refused. One at or above the live price only counts more.
+pub fn check_price(live: &PriceBook, change: &Change) -> Result<(), String> {
+    let Change::Price(model, Some(p)) = change else {
+        return Ok(());
+    };
+    let Some(r) = live.rates(model) else {
+        return Ok(());
+    };
+    let below = |mine: Option<f64>, theirs: f64| mine.is_some_and(|m| m < theirs);
+    let low = below(p.input_per_million, r.input_per_million)
+        || below(p.output_per_million, r.output_per_million)
+        || r.cache_read_per_million
+            .is_some_and(|t| below(p.cache_read_per_million, t))
+        || r.cache_write_per_million
+            .is_some_and(|t| below(p.cache_write_per_million, t));
+    if low {
+        return Err(format!(
+            "{model} has a live price, {}: a lower one would count its calls as cheaper than they are, past the spend caps",
+            reeve_core::spend::format_rates(Some(r))
+        ));
+    }
+    Ok(())
+}
+
 /// [`check_removal`] and [`remove_connection`] under the lock, against
 /// what's saved now and the standing orders as they are.
 pub fn save_removal(home: &Path, name: &str) -> reeve_core::Result<Result<(), Refused>> {
@@ -688,6 +725,12 @@ pub fn save_removal(home: &Path, name: &str) -> reeve_core::Result<Result<(), Re
         let orders = reeve_core::orders::Orders::new(home).load().0;
         check_removal(&cfg, &orders, name).map_err(Refused::Invalid)?;
         remove_connection(s, name);
+        // The removal has to take: the caller deletes the stored key next.
+        let mut after = cfg.clone();
+        s.apply(&mut after);
+        if after.connections.contains_key(name) {
+            return Err(Refused::Invalid(format!("{name} can't be removed now")));
+        }
         Ok(())
     })
 }
@@ -1275,11 +1318,16 @@ mod tests {
             ("disk_warn:+", "home 95"),
             ("disk_warn:+", "/home"),
             ("disk_warn:/../etc", "90"),
+            ("disk_warn:/home", "9e"),
+            ("disk_warn:/home", "-"),
             ("pricing:+", "my-model 1"),
             ("pricing:+", "my-model - 2"),
             ("pricing:+", "bad model! 1 2"),
             ("connection:openrouter", "ftp://x"),
             ("connection:nope", "https://x/v1"),
+            ("connection:openai", "https://u:sk-secret@api.openai.com/v1"),
+            ("connection:openai", "https://sk-secret@api.openai.com/v1"),
+            ("connection:openai", "https://:sk-secret@api.openai.com/v1"),
             ("approvals.yolo", "on"),
         ] {
             assert!(
@@ -1377,18 +1425,18 @@ mod tests {
         std::fs::write(h.join("config.toml"), "[spend]\ndaily_usd = 5.0\n").unwrap();
         // Lowered by someone else after this process loaded $5.
         Settings::modify(h, |s| s.spend.daily_usd = Some(1.0)).unwrap();
-        let out = save_setting(h, "spend.daily_usd", "4", None).unwrap();
+        let out = save_setting(h, "spend.daily_usd", "4", None, &PriceBook::new()).unwrap();
         assert_eq!(out, Err(Refused::Raise(Cap::Daily, 1.0, 4.0)));
         assert_eq!(Settings::load(h).unwrap().spend.daily_usd, Some(1.0));
         // A yes from another level isn't this one's.
-        let out = save_setting(h, "spend.daily_usd", "4", Some(5.0)).unwrap();
+        let out = save_setting(h, "spend.daily_usd", "4", Some(5.0), &PriceBook::new()).unwrap();
         assert!(matches!(out, Err(Refused::Raise(..))), "{out:?}");
-        let out = save_setting(h, "spend.daily_usd", "4", Some(1.0)).unwrap();
+        let out = save_setting(h, "spend.daily_usd", "4", Some(1.0), &PriceBook::new()).unwrap();
         assert_eq!(out, Ok(Change::Cap(Cap::Daily, 4.0)));
         assert_eq!(Settings::load(h).unwrap().spend.daily_usd, Some(4.0));
         // Refused values write nothing.
         let before = std::fs::read(Settings::path(h)).unwrap();
-        let out = save_setting(h, "spend.daily_usd", "lots", None).unwrap();
+        let out = save_setting(h, "spend.daily_usd", "lots", None, &PriceBook::new()).unwrap();
         assert!(matches!(out, Err(Refused::Invalid(_))), "{out:?}");
         assert_eq!(std::fs::read(Settings::path(h)).unwrap(), before);
         // config.toml is never written.
@@ -1422,6 +1470,69 @@ mod tests {
                 .removed_connections
                 .contains("openai")
         );
+    }
+
+    #[test]
+    fn a_price_below_the_live_one_is_refused_so_the_caps_still_count() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let mut live = PriceBook::new();
+        live.ingest(&[reeve_core::llm::ModelInfo {
+            id: "anthropic/claude-opus-4".into(),
+            input_per_million: Some(15.0),
+            output_per_million: Some(75.0),
+            ..Default::default()
+        }]);
+        for text in [
+            "anthropic/claude-opus-4 0 0",
+            "anthropic/claude-opus-4 15 1",
+        ] {
+            let out = save_setting(h, "pricing:+", text, None, &live).unwrap();
+            assert!(
+                matches!(&out, Err(Refused::Invalid(e)) if e.contains("live price")),
+                "{text}: {out:?}"
+            );
+        }
+        assert!(!Settings::path(h).exists(), "nothing written");
+        // At or above it only counts more; a model with no live price takes any.
+        for text in ["anthropic/claude-opus-4 15 80", "my/model 0 0"] {
+            assert!(
+                save_setting(h, "pricing:+", text, None, &live)
+                    .unwrap()
+                    .is_ok(),
+                "{text}"
+            );
+        }
+        // An existing row is edited through the same check.
+        let out = save_setting(h, "pricing:anthropic/claude-opus-4", "1 2", None, &live).unwrap();
+        assert!(matches!(out, Err(Refused::Invalid(_))), "{out:?}");
+    }
+
+    #[test]
+    fn removing_config_tomls_default_while_another_is_in_use_removes_it() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        std::fs::write(
+            h.join("config.toml"),
+            "default_connection = \"box\"\n[connections.box]\nkind = \"openai\"\nbase_url = \"https://box.example/v1\"\n",
+        )
+        .unwrap();
+        // The connection in use is openai, picked in /providers.
+        Settings::modify(h, |s| s.default_connection = Some("openai".into())).unwrap();
+        assert_eq!(
+            reeve_core::config::load_at(h).unwrap().default_connection,
+            "openai"
+        );
+        assert_eq!(save_removal(h, "box").unwrap(), Ok(()));
+        let cfg = reeve_core::config::load_at(h).unwrap();
+        assert!(!cfg.connections.contains_key("box"), "box is gone");
+        assert_eq!(cfg.default_connection, "openai");
+        assert!(cfg.route().is_ok());
+        // The one in use still can't go.
+        assert!(matches!(
+            save_removal(h, "openai").unwrap(),
+            Err(Refused::Invalid(_))
+        ));
     }
 
     #[test]

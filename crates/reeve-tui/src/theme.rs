@@ -214,11 +214,12 @@ impl Theme {
             border_hot: rgb(0x0284c7),
             fg: rgb(0x0f172a),
             dim: rgb(0x475569),
-            faint: rgb(0x8291a5),
+            // The window's light --faint: AA (4.5:1) on every ground here.
+            faint: rgb(0x556377),
             brass: rgb(0x0369a1),
-            amber: rgb(0xb45309),
+            amber: rgb(0xad4f08),
             copper: rgb(0xc2410c),
-            teal: rgb(0x0f766e),
+            teal: rgb(0x0e6f67),
             violet: rgb(0x6d28d9),
             user: rgb(0x0f172a),
             good: rgb(0x166534),
@@ -463,6 +464,24 @@ impl Theme {
         }
     }
 
+    /// Text on a solid fill of `c`: a lit tab, a tier badge, an open tile's
+    /// key. On a drawn ground that's the ground's color. Where the ground is
+    /// the terminal's own (`Reset`: high contrast, the 16 colors), its
+    /// default text color could be anything, often light on a bright fill,
+    /// so the ink is black or white, whichever reads on `c`. With no color
+    /// at all, reverse video marks it.
+    pub fn fill(&self, c: Color) -> Style {
+        if c == Color::Reset {
+            return Style::default().add_modifier(Modifier::REVERSED);
+        }
+        let ink = if self.bg == Color::Reset {
+            ink_on(c)
+        } else {
+            self.bg
+        };
+        Style::default().fg(ink).bg(c)
+    }
+
     /// A key, as the hints show it: accent on its tint, bold.
     pub fn key(&self) -> Style {
         self.pill(self.brass).add_modifier(Modifier::BOLD)
@@ -503,6 +522,29 @@ impl Theme {
     pub fn accent(&self) -> Style {
         Style::default().fg(self.brass).add_modifier(Modifier::BOLD)
     }
+}
+
+/// Black or white, whichever reads better on the 16-color `c` (xterm's
+/// values): black on the bright ones, white on the dark ones.
+fn ink_on(c: Color) -> Color {
+    match c {
+        Color::Black | Color::Red | Color::Blue | Color::Magenta | Color::LightBlue => Color::White,
+        Color::Rgb(r, g, b) if luminance((r, g, b)) < 0.18 => Color::White,
+        _ => Color::Black,
+    }
+}
+
+/// WCAG relative luminance of an sRGB color.
+fn luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    let ch = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
 }
 
 /// Two colors blended at `t` (0–1), at full color.
@@ -706,6 +748,97 @@ green = "#40a02b"
                 .add_modifier
                 .contains(Modifier::BOLD)
         );
+    }
+
+    /// xterm's values for the 16 colors.
+    fn xterm(c: Color) -> (u8, u8, u8) {
+        match c {
+            Color::Black => (0, 0, 0),
+            Color::Red => (0xcd, 0, 0),
+            Color::Green => (0, 0xcd, 0),
+            Color::Yellow => (0xcd, 0xcd, 0),
+            Color::Blue => (0, 0, 0xee),
+            Color::Magenta => (0xcd, 0, 0xcd),
+            Color::Cyan => (0, 0xcd, 0xcd),
+            Color::Gray => (0xe5, 0xe5, 0xe5),
+            Color::DarkGray => (0x7f, 0x7f, 0x7f),
+            Color::LightRed => (0xff, 0, 0),
+            Color::LightGreen => (0, 0xff, 0),
+            Color::LightYellow => (0xff, 0xff, 0),
+            Color::LightBlue => (0x5c, 0x5c, 0xff),
+            Color::LightMagenta => (0xff, 0, 0xff),
+            Color::LightCyan => (0, 0xff, 0xff),
+            Color::White => (0xff, 0xff, 0xff),
+            Color::Rgb(r, g, b) => (r, g, b),
+            c => panic!("{c:?}"),
+        }
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (x, y) = (luminance(xterm(a)), luminance(xterm(b)));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn a_fill_on_the_terminals_ground_has_its_own_ink() {
+        use reeve_core::policy::Tier;
+        // On the terminal's own ground its default text color is unknown
+        // (light, on a dark terminal), so the lit tab, the tier badges and
+        // the open tile's key carry black or white ink that reads on the fill.
+        for t in [Theme::high_contrast(), Theme::ansi16()] {
+            let fills = [
+                t.brass,
+                t.tier(Tier::T1),
+                t.tier(Tier::T2),
+                t.tier(Tier::T3),
+                t.bad,
+                t.warn,
+                t.good,
+                t.teal,
+            ];
+            for c in fills {
+                let s = t.fill(c);
+                assert_eq!(s.bg, Some(c));
+                let ink = s.fg.expect("an ink of its own");
+                assert!(matches!(ink, Color::Black | Color::White), "{c:?}");
+                assert!(
+                    contrast(ink, c) >= 4.5,
+                    "{ink:?} on {c:?}: {:.2}:1",
+                    contrast(ink, c)
+                );
+            }
+        }
+        // T0 in high contrast is body text, the terminal's own: reversed.
+        let hc = Theme::high_contrast();
+        assert!(
+            hc.fill(hc.tier(Tier::T0))
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
+        // In mono every fill is the terminal's: reverse video marks it.
+        let mono = Theme::high_contrast().degrade(ColorMode::Mono);
+        let s = mono.fill(mono.brass);
+        assert!(s.add_modifier.contains(Modifier::REVERSED), "{s:?}");
+        // A drawn ground keeps its own color as the ink.
+        let slate = Theme::slate();
+        assert_eq!(slate.fill(slate.brass).fg, Some(slate.bg));
+    }
+
+    #[test]
+    fn light_text_passes_aa_on_every_ground() {
+        let l = Theme::light();
+        for g in [l.bg, l.panel, l.input, l.inset, l.code_bg] {
+            for c in [
+                l.fg, l.dim, l.faint, l.brass, l.amber, l.copper, l.teal, l.violet, l.good, l.warn,
+                l.bad, l.code,
+            ] {
+                assert!(
+                    contrast(c, g) >= 4.5,
+                    "{c:?} on {g:?}: {:.2}:1",
+                    contrast(c, g)
+                );
+            }
+        }
     }
 
     #[test]

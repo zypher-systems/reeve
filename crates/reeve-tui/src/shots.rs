@@ -1675,6 +1675,91 @@ fn settings_fit_80x24() {
     finish(failed);
 }
 
+/// Where `s` is drawn in `buf`, cell by cell (one char a cell).
+fn find_in(buf: &ratatui::buffer::Buffer, s: &str) -> Option<(u16, u16)> {
+    let a = buf.area;
+    let want: Vec<String> = s.chars().map(String::from).collect();
+    for y in a.top()..a.bottom() {
+        for x in a.left()..a.right().saturating_sub(want.len() as u16 - 1) {
+            if want
+                .iter()
+                .enumerate()
+                .all(|(i, c)| buf[(x + i as u16, y)].symbol() == c)
+            {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+/// The sections the first snapshots left out, and /settings with its
+/// Appearance section in the 16 colors, in high contrast and with no color
+/// at all: it fits 80×24 in each, and the lit tab reads in each (its ink is
+/// its own on the terminal's ground, or reverse video in mono).
+#[test]
+fn settings_fit_80x24_in_every_section_and_every_color_mode() {
+    use crate::theme::ColorMode;
+    use reeve_app::settings::{Section, SettingsPanel, fields};
+    let mut failed = Vec::new();
+    let cfg = reeve_core::config::Config::default();
+    let panel = |s: Section| {
+        let mut p = SettingsPanel::new(fields(&cfg)).with_appearance(&base().appearance);
+        p.show(s);
+        p
+    };
+    let draw = |p: SettingsPanel, t: &Theme| {
+        let mut v = base();
+        v.overlays.push(Overlay::Settings(Box::new(p)));
+        frame(&v, t, SMALL.0, SMALL.1)
+    };
+    let slate = Theme::slate();
+    for (s, name) in [
+        (Section::Approvals, "approvals"),
+        (Section::Privacy, "privacy"),
+        (Section::Updates, "updates"),
+    ] {
+        let buf = draw(panel(s), &slate);
+        check(&format!("settings-{name}-80x24"), &text(&buf), &mut failed);
+    }
+    for (theme, mode, tag) in [
+        ("slate", ColorMode::Ansi16, "16"),
+        ("high-contrast", ColorMode::TrueColor, "high-contrast"),
+        ("high-contrast", ColorMode::Mono, "mono"),
+    ] {
+        let t = Theme::named(theme, mode);
+        for (s, name, title) in [
+            (Section::Spend, "spend", "Spend"),
+            (Section::Appearance, "appearance", "Appearance"),
+        ] {
+            let buf = draw(panel(s), &t);
+            for c in buf.content.iter() {
+                assert!(
+                    !matches!(c.fg, Color::Rgb(..) | Color::Indexed(_))
+                        && !matches!(c.bg, Color::Rgb(..) | Color::Indexed(_)),
+                    "{tag}: 16 colors at most"
+                );
+            }
+            let (x, y) = find_in(&buf, title).unwrap_or_else(|| panic!("{tag}: {title}'s tab"));
+            let lit = &buf[(x, y)];
+            if mode == ColorMode::Mono {
+                assert!(lit.modifier.contains(Modifier::REVERSED), "{tag}: {lit:?}");
+            } else {
+                assert!(
+                    lit.bg != Color::Reset && matches!(lit.fg, Color::Black | Color::White),
+                    "{tag} {title}: the lit tab has its own ink: {lit:?}"
+                );
+            }
+            check(
+                &format!("settings-{name}-80x24-{tag}"),
+                &text(&buf),
+                &mut failed,
+            );
+        }
+    }
+    finish(failed);
+}
+
 #[test]
 fn appearance_fits_80x24() {
     let (w, h) = SMALL;

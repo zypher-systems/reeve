@@ -1002,7 +1002,10 @@ function settingControl(f) {
   const number = f.kind === "number";
   const input = el("input", Object.assign(
     { class: "field-input setting-input" + (number ? " setting-num" : ""), value: f.value, "data-keep": keep, "data-setting": f.key, "aria-label": f.label, spellcheck: "false", placeholder: f.placeholder || "" },
-    number ? { type: "number", min: String(f.min), max: String(f.max), step: String(f.step) } : { type: "text" }));
+    // A number is typed as text, so what was typed reaches the shared
+    // check as typed: a number input gives "" for "9e" or "-", and "" on a
+    // mount's level means remove. The TUI refuses the same keystrokes.
+    number ? { type: "text", inputmode: "decimal" } : { type: "text" }));
   const send = () => { if (input.value !== f.value) setSetting(f, input.value); };
   input.addEventListener("change", send);
   input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); send(); } });

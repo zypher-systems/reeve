@@ -1,0 +1,24 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h    grok-4.7   tiered   reeved ●   hh:mm
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ╭ settings ──────────────────────────────────────────────────────────────╮
+   │                                                                        │
+   │  Connections Approvals Spend Privacy Observer Appearance  Updates      │
+   │                                                                        │
+   │   ▸ Check for new releases  ● on                                       │
+   │       reeved asks codevault every 12 hours (or Reeve, when reeved is…  │
+ ▝▀│                                                                        │▀▘
+ ▗▄│                                                                        │▄▖
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │                                                                        │
+   │   Kept in ~/.reeve/settings.toml, over config.toml (which Reeve neve…  │
+   │                                                                        │
+   │                                                                        │
+ ▝▀│   tab  section   ↑↓  setting   ⏎  change   d  remove   esc  close      │▀▘
+ ▗▄╰────────────────────────────────────────────────────────────────────────╯▄▖
+   › ask Reeve anything · / commands
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

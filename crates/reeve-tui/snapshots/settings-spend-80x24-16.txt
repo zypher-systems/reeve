@@ -1,0 +1,24 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h    grok-4.7   tiered   reeved ●   hh:mm
+ ╭────────────────────────────────────────────────────────────────────────────╮
+ │ ╭ settings ──────────────────────────────────────────────────────────────╮ │
+ │ │                                                                        │ │
+ │ │  Connections Approvals  Spend  Privacy Observer Appearance Updates     │ │
+ │ │                                                                        │ │
+ │ │   ▸ Session cap      $0                                                │ │
+ │ │       Stops a session at this much; 0 is no cap                        │ │
+ ╰─│     Daily cap        $0                                                │─╯
+ ╭─│     Monthly cap      $0                                                │─╮
+ │ │     Warn past        $1                                                │ │
+ │ │     A model's price  e.g. my-model 0.5 1.5                             │ │
+ │ │                                                                        │ │
+ │ │                                                                        │ │
+ │ │                                                                        │ │
+ │ │                                                                        │ │
+ │ │                                                                        │ │
+ │ │   Kept in ~/.reeve/settings.toml, over config.toml (which Reeve neve…  │ │
+ │ │                                                                        │ │
+ │ │                                                                        │ │
+ ╰─│   tab  section   ↑↓  setting   ⏎  change   d  remove   esc  close      │─╯
+ ╭─╰────────────────────────────────────────────────────────────────────────╯─╮
+ │ › ask Reeve anything · / commands                                          │
+ ╰────────────────────────────────────────────────────────────────────────────╯

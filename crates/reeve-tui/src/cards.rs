@@ -26,10 +26,7 @@ const CARD_DIFF_ROWS: usize = 10;
 fn badge(tier: Tier, t: &Theme) -> Span<'static> {
     Span::styled(
         format!(" {} ", tier.label()),
-        Style::default()
-            .fg(t.bg)
-            .bg(t.tier(tier))
-            .add_modifier(Modifier::BOLD),
+        t.fill(t.tier(tier)).add_modifier(Modifier::BOLD),
     )
 }
 

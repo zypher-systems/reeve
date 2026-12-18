@@ -77,7 +77,7 @@ pub fn draw(f: &mut Frame, area: Rect, v: &View, t: &Theme) {
         let tag = format!(" ↓ {scroll} more below ");
         let w = tag.width() as u16;
         f.render_widget(
-            Paragraph::new(Span::styled(tag, Style::default().fg(t.bg).bg(t.brass))),
+            Paragraph::new(Span::styled(tag, t.fill(t.brass))),
             Rect::new(
                 log.right().saturating_sub(w),
                 log.bottom().saturating_sub(1),

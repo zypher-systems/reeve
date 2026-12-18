@@ -525,10 +525,7 @@ pub fn board(f: &mut Frame, area: Rect, v: &View, t: &Theme) {
 /// A tile's title: its key and name.
 fn title(tile: Tile, open: bool, t: &Theme) -> Vec<Span<'static>> {
     let k = if open {
-        Style::default()
-            .fg(t.bg)
-            .bg(t.brass)
-            .add_modifier(Modifier::BOLD)
+        t.fill(t.brass).add_modifier(Modifier::BOLD)
     } else {
         t.key()
     };
@@ -1477,10 +1474,7 @@ pub fn strip(f: &mut Frame, area: Rect, v: &View, t: &Theme) {
             );
         } else {
             let k = if on {
-                Style::default()
-                    .fg(t.bg)
-                    .bg(t.brass)
-                    .add_modifier(Modifier::BOLD)
+                t.fill(t.brass).add_modifier(Modifier::BOLD)
             } else {
                 t.key()
             };

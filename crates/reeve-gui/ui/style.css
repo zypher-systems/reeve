@@ -116,7 +116,7 @@
   --bad-hover: #dc2626;
   --on-bad: #ffffff;
   --violet: #6d28d9;
-  --teal: #0f766e;
+  --teal: #0e6f67;
   --code: #075985;
   --add-bg: #dcfce7;
   --del-bg: #fee2e2;
@@ -158,6 +158,16 @@
 }
 :root[data-theme="high-contrast"] :is(.card, .tile, .approval) { border-width: 2px; border-style: solid; }
 :root[data-theme="high-contrast"] :is(.card, .tile):not(.card-warn, .card-active, .tile-alert) { border-color: var(--border); }
+/* Opacity would take text here under 7:1, so what's dimmed elsewhere is
+   marked another way: a disabled button is drawn plain with a dashed edge,
+   a retired note dashed, a stale search row in italics. The close button's
+   red is the set's own. */
+:root[data-theme="high-contrast"] .btn:disabled { opacity: 1; background: var(--raised); color: var(--muted); border: 1px dashed var(--border); }
+:root[data-theme="high-contrast"] .card-off { opacity: 1; border-style: dashed; }
+:root[data-theme="high-contrast"] .search-results.stale .search-row { opacity: 1; font-style: italic; }
+:root[data-theme="high-contrast"] .winbtn-close:hover { background: var(--bad); color: var(--on-bad); }
+/* Light: a disabled button keeps AA (4.5:1) rather than fading to 2:1. */
+:root[data-theme="light"] .btn:disabled { opacity: 1; background: var(--raised); color: var(--muted); border-color: var(--border); }
 :root[data-theme="high-contrast"] .btn-secondary, :root[data-theme="high-contrast"] .btn-ghost { border-color: var(--border); }
 
 * { box-sizing: border-box; }

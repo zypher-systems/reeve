@@ -809,6 +809,16 @@ const tests = {
     cap.dispatchEvent(new Event("change"));
     const sets = () => __calls.filter((x) => x.cmd === "act" && x.args.action.do === "set").map((x) => x.args.action);
     eq(sets(), [{ do: "set", key: "spend.daily_usd", value: "7.5" }], "the cap");
+    // A half-typed number is sent as typed, for the shared check to refuse,
+    // never as "" (which on a mount's level means remove).
+    __calls.length = 0;
+    const mount = row("disk_warn:/home").querySelector("input");
+    eq(mount.type, "text", "typed as text");
+    for (const bad of ["9e", "-"]) {
+      mount.value = bad;
+      press(mount, "Enter");
+    }
+    eq(sets(), [{ do: "set", key: "disk_warn:/home", value: "9e" }, { do: "set", key: "disk_warn:/home", value: "-" }], "as typed");
     // A switch sends on or off; a choice its value.
     __calls.length = 0;
     row("updates.check").querySelector("input").click();
@@ -946,7 +956,8 @@ Object.assign(tests, {
 
   // #34: high contrast passes WCAG AAA on the page as drawn.
   async high_contrast_text_passes_aaa_as_drawn() {
-    draw(settingsState({ theme: "high-contrast" }, { theme: "high-contrast" }));
+    // Drawn still: a transition's first frame isn't what's seen.
+    draw(settingsState({ theme: "high-contrast" }, { theme: "high-contrast", animate: false }));
     const c = $("content");
     const nodes = [...c.querySelectorAll("h1, h3, strong, .muted, .small, .btn, .area-sub")].filter(shown);
     ok(nodes.length > 10, "text to check: " + nodes.length);
@@ -957,10 +968,54 @@ Object.assign(tests, {
       }
       return [0, 0, 0];
     };
+    // As drawn: opacity on the node or above it blends text and ground
+    // into the page's black.
+    const seen = (n) => {
+      let a = 1;
+      for (let x = n; x; x = x.parentElement) a *= parseFloat(getComputedStyle(x).opacity);
+      const mix = (c) => c.map((v) => v * a);
+      return ratio(mix(rgbList(getComputedStyle(n).color)), mix(ground(n)));
+    };
     for (const n of nodes) {
-      const r = ratio(rgbList(getComputedStyle(n).color), ground(n));
+      const r = seen(n);
       ok(r >= 7, `"${n.textContent.slice(0, 30)}" is ${r.toFixed(2)}:1`);
     }
+    // What's dimmed elsewhere: a disabled Send, a retired note, a stale
+    // search row.
+    const send = $("send");
+    const was = send.disabled;
+    send.disabled = true;
+    ok(seen(send) >= 7, `disabled Send is ${seen(send).toFixed(2)}:1`);
+    send.disabled = was;
+    const off = el("div", { class: "card card-off" }, el("span", { class: "muted small" }, "retired"), el("span", { class: "bad" }, "x"));
+    const stale = el("div", { class: "search-results stale" }, el("button", { class: "search-row" }, el("span", { class: "muted" }, "row")));
+    c.append(off, stale);
+    for (const n of [off.firstChild, stale.querySelector(".muted")]) ok(seen(n) >= 7, `"${n.textContent}" is ${seen(n).toFixed(2)}:1`);
+    off.remove();
+    stale.remove();
+    // The close button's hover is the set's own red and ink.
+    const hover = [...document.styleSheets].flatMap((s) => [...s.cssRules]).find((r) => r.selectorText && r.selectorText.includes("high-contrast") && r.selectorText.includes(".winbtn-close:hover"));
+    ok(hover, "a high-contrast hover for close");
+    const used = (prop) => {
+      const m = hover.cssText.match(new RegExp("(?:^|[;{\\s])" + prop + ":\\s*var\\((--[\\w-]+)\\)"));
+      ok(m, prop + " from the set: " + hover.cssText);
+      const hex = getComputedStyle(document.documentElement).getPropertyValue(m[1]).trim();
+      return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    };
+    ok(ratio(used("color"), used("background")) >= 7, "close on hover");
+    draw(settingsState({}, { theme: "slate" }));
+  },
+
+  // The light set's disabled Send keeps AA.
+  async light_disabled_send_passes_aa() {
+    draw(settingsState({ theme: "light" }, { theme: "light", animate: false }));
+    const send = $("send");
+    const was = send.disabled;
+    send.disabled = true;
+    const r = ratio(rgbList(getComputedStyle(send).color), rgbList(getComputedStyle(send).backgroundColor));
+    eq(getComputedStyle(send).opacity, "1", "not faded");
+    ok(r >= 4.5, `disabled Send is ${r.toFixed(2)}:1`);
+    send.disabled = was;
     draw(settingsState({}, { theme: "slate" }));
   },
 

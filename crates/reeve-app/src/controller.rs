@@ -1623,7 +1623,14 @@ impl App {
         };
         // Checked and saved against what settings.toml holds now, under
         // its lock: the other front end may have changed it since.
-        let change = match crate::settings::save_setting(&self.home, key, value, agreed_from) {
+        // The catalogs' prices read so far: a price of your own can't go
+        // under them.
+        let mut live = reeve_core::spend::PriceBook::new();
+        for list in self.catalog.values() {
+            live.ingest(list);
+        }
+        let change = match crate::settings::save_setting(&self.home, key, value, agreed_from, &live)
+        {
             Ok(Ok(c)) => c,
             Ok(Err(Refused::Invalid(e))) => {
                 self.reload(view);

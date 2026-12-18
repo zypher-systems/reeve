@@ -61,10 +61,7 @@ pub(crate) fn draw(f: &mut Frame, r: Rect, p: &SettingsPanel, t: &Theme) {
                 s.title().to_string()
             },
             if on {
-                Style::default()
-                    .fg(t.bg)
-                    .bg(t.brass)
-                    .add_modifier(Modifier::BOLD)
+                t.fill(t.brass).add_modifier(Modifier::BOLD)
             } else {
                 t.muted()
             },
