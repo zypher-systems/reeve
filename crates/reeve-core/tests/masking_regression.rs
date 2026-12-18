@@ -647,8 +647,10 @@ fn a_long_line_of_assignments_is_masked_promptly() {
     let out = masker().mask(&text);
     check("one of many values on a line", "Kq0099999x", &out);
     let took = t.elapsed();
+    // About 7 s in a debug build here, 20 s on a busy CI runner; a
+    // quadratic slip takes many minutes.
     assert!(
-        took < std::time::Duration::from_secs(20),
+        took < std::time::Duration::from_secs(60),
         "MASKING-REGRESSION: a long line took {took:?}"
     );
 }

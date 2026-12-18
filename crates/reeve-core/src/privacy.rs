@@ -2970,7 +2970,9 @@ mod tests {
         m.mask(&format!("PASSWORD={v}"));
         assert_eq!(m.mask(&format!("[{v}]")), "[<secret1>]");
         let took = t.elapsed();
-        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        // About 2 s in a debug build here and 6 s on a busy CI runner; a
+        // quadratic slip takes minutes.
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     }
 
     /// Nested known secrets (`a1a1a1`, `a1a1a1a1`, …) in a long run of
