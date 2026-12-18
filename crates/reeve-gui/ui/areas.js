@@ -186,12 +186,57 @@ function receiptDetail(r) {
       el("span", {}, "Approved"), el("span", {}, r.approved_by || "—"),
       r.why ? el("span", {}, "Why") : null, r.why ? el("span", {}, r.why) : null,
       el("span", {}, "Snapshot"), el("span", {}, r.snapshot ? "taken before and after" : "none"),
-      r.undoes !== null ? el("span", {}, "Undoes") : null, r.undoes !== null ? el("button", { type: "button", class: "link", onclick: () => { ui.activity.sel = r.undoes; redraw(); } }, `#${r.undoes}`) : null,
+      r.undoes !== null ? el("span", {}, "Undoes") : null, r.undoes !== null ? undoesLink(r.undoes) : null,
       el("span", {}, "Session"), el("span", { class: "mono small" }, r.session)),
     r.summary ? el("pre", { class: "tool-result" }, r.summary) : null,
     el("div", { class: "row" },
       r.undoable ? button("Undo", "btn-primary", () => undoReceipt(r)) : r.undone ? el("span", { class: "pill pill-undo" }, "undone") : el("span", { class: "muted small" }, "Nothing to undo"),
       button("Ask Reeve about this", "btn-secondary", () => askReeve(`Tell me about receipt #${r.seq} (${r.tool} ${r.target}): what it did, and whether anything about it needs my attention.`))));
+}
+
+// The receipt an undo undid: a jump to it, shown even if the filter or the
+// words hid it. One no longer in the list (past the newest 500) is only
+// named, since there's nothing there to land on.
+function undoesLink(seq) {
+  const a = state && state.area;
+  if (!a || a.kind !== "activity" || !a.receipts.some((x) => x.seq === seq)) return el("span", { class: "mono" }, `#${seq}`);
+  return el("button", { type: "button", class: "link", onclick: () => {
+    // The data as it is now: a refresh may have come since this was drawn.
+    const now = state && state.area;
+    if (!now || now.kind !== "activity" || !now.receipts.some((x) => x.seq === seq)) { redraw(); return; }
+    const st = ui.activity;
+    if (!activityShown(now).some((x) => x.seq === seq)) { st.filter = "all"; st.q = ""; }
+    st.sel = seq;
+    redraw();
+  } }, `#${seq}`);
+}
+
+// The receipts the filter and the words let through, in the list's order.
+function activityShown(a) {
+  const st = ui.activity;
+  const q = st.q.toLowerCase();
+  return a.receipts.filter((r) =>
+    (st.filter === "all" || (st.filter === "undoable" && r.undoable) || (st.filter === "changes" && r.tier !== "T0") || (st.filter === "failed" && r.status !== "ok"))
+    && (!q || `${r.seq} ${r.tool} ${r.target} ${r.summary}`.toLowerCase().includes(q)));
+}
+
+// The picked receipt, only while the list shows it: a hidden one has no
+// detail, no Undo and is nobody's chat context.
+function activitySelected(a) {
+  return activityShown(a).find((r) => r.seq === ui.activity.sel) || null;
+}
+
+// Keep the pick on a receipt the list shows, after a search, a filter or
+// new data (an undo hides its receipt under "Undoable", and its own receipt
+// can push it past the newest 500). It moves to the first one shown that
+// isn't an undo of it, as the terminal does, so a second Undo can't undo
+// the undo; with none, it stays put and nothing is picked.
+function settleActivity(shown) {
+  const st = ui.activity;
+  if (shown.some((r) => r.seq === st.sel)) return;
+  const was = st.sel;
+  const next = shown.find((r) => was === null || r.undoes !== was);
+  if (next) st.sel = next.seq;
 }
 
 async function undoReceipt(r) {
@@ -201,13 +246,10 @@ async function undoReceipt(r) {
 
 function drawActivity(s, a) {
   const st = ui.activity;
-  const q = st.q.toLowerCase();
-  const shown = a.receipts.filter((r) =>
-    (st.filter === "all" || (st.filter === "undoable" && r.undoable) || (st.filter === "changes" && r.tier !== "T0") || (st.filter === "failed" && r.status !== "ok"))
-    && (!q || `${r.seq} ${r.tool} ${r.target} ${r.summary}`.toLowerCase().includes(q)));
-  if (st.sel === null && shown.length) st.sel = shown[0].seq;
+  const shown = activityShown(a);
+  settleActivity(shown);
   drawAbout();
-  const sel = a.receipts.find((r) => r.seq === st.sel) || null;
+  const sel = activitySelected(a);
   const list = shown.length
     ? el("ul", { class: "list" }, shown.map((r) => el("li", {},
         el("button", {
@@ -887,7 +929,7 @@ function currentContext(s) {
   if (!s || !s.area) return null;
   const a = s.area;
   if (a.kind === "activity") {
-    const r = a.receipts.find((x) => x.seq === ui.activity.sel);
+    const r = activitySelected(a);
     return r ? `receipt #${r.seq} (${r.tool} ${r.target})`.trim() : null;
   }
   if (a.kind === "findings") {
