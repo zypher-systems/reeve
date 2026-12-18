@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.17.0
+Version:        0.18.0
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.0-1
+- Settings everywhere: every config.toml setting is editable in /settings and the window's Settings, layered in settings.toml; raising a cap asks; no YOLO default.
+- Appearance: one theme list in both front ends, with new Light and High contrast themes and custom themes; animation and mouse capture toggles.
+- Activity and Findings remember their filters in both front ends; the window remembers its size, position and pane widths.
+
 * Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.17.0-1
 - Parity: the window shows the terminal's safety facts, charts, battery, ledger detail and approval keys; the terminal draws Markdown tables, takes the mouse everywhere and copies a receipt's target.
 - A pager shows any diff or step output in full in both front ends; control characters are shown, not sent.
