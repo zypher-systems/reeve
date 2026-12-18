@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.16.0
+Version:        0.16.1
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,13 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.1-1
+- Standing orders: overlapping runs keep the latest start; a draft order survives navigation and interruptions in both front ends; the window's form takes examples and recalculated limits; pasted limits stick in the terminal.
+- Editing orders, skills and notes never overwrites a change made meanwhile, in the window or through $EDITOR; saves are atomic and receipt what they replaced.
+- Ids that aren't one file name are refused instead of rewritten.
+- rpm-ostree, transactional-update, Nix, zypper, apk, xbps and emerge ask every time before changing the system.
+- install.sh --uninstall matches the install folder as plain text.
+
 * Fri Dec 04 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.0-1
 - The terminal and the window can do the same things: reeved, the drafter and privacy in the window's Settings; deny with a reason, and Findings and Activity filters, in the terminal; the update badge, typed commands and every model in the window's pickers.
 - The window no longer flashes the item under the mouse once a second, and clicks made during an update land.
