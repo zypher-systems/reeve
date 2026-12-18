@@ -122,6 +122,49 @@ const KEYS = [
     "id": "approval",
     "rows": [
       {
+        "about": "select the card (or click it): these keys then answer it",
+        "keys": [
+          [
+            "Tab"
+          ]
+        ]
+      },
+      {
+        "about": "yes",
+        "keys": [
+          [
+            "y"
+          ]
+        ]
+      },
+      {
+        "about": "yes to the rest of this request (or this change)",
+        "keys": [
+          [
+            "a"
+          ]
+        ]
+      },
+      {
+        "about": "this kind of change, all session",
+        "keys": [
+          [
+            "s"
+          ]
+        ]
+      },
+      {
+        "about": "no",
+        "keys": [
+          [
+            "n"
+          ],
+          [
+            "Esc"
+          ]
+        ]
+      },
+      {
         "about": "in the reason box: deny, with the reason",
         "keys": [
           [
@@ -139,6 +182,33 @@ const KEYS = [
       }
     ],
     "title": "An approval"
+  },
+  {
+    "at": [],
+    "id": "pager",
+    "rows": [
+      {
+        "about": "back to the card, or close (nothing is answered)",
+        "keys": [
+          [
+            "Esc"
+          ]
+        ]
+      },
+      {
+        "about": "the next, the last match",
+        "keys": [
+          [
+            "Enter"
+          ],
+          [
+            "Shift",
+            "Enter"
+          ]
+        ]
+      }
+    ],
+    "title": "The pager (v on an approval, ctrl+o)"
   },
   {
     "at": [],

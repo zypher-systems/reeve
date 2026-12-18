@@ -117,6 +117,11 @@ pub const SECTIONS: &[Section] = &[
             ),
             k("ctrl+y", "", "YOLO on/off"),
             k(
+                "ctrl+o",
+                "",
+                "the newest step's full output or diff, in the pager",
+            ),
+            k(
                 "ctrl+r",
                 "",
                 "activity: every receipt, undo, verify the chain",
@@ -147,10 +152,20 @@ pub const SECTIONS: &[Section] = &[
         title: "An approval",
         at: &[],
         keys: &[
-            k("enter y", "", "yes"),
-            k("a", "", "yes to the rest of this request (or this change)"),
-            k("s", "", "this kind of change, all session"),
-            k("n esc", "", "no"),
+            k(
+                "",
+                "tab",
+                "select the card (or click it): these keys then answer it",
+            ),
+            k("enter y", "y", "yes"),
+            k("a", "a", "yes to the rest of this request (or this change)"),
+            k("s", "s", "this kind of change, all session"),
+            k("n esc", "n esc", "no"),
+            k(
+                "v",
+                "",
+                "read its whole diff or request in the pager (nothing is answered)",
+            ),
             k("tab", "", "say why not; ⏎ then denies with it"),
             k("", "enter", "in the reason box: deny, with the reason"),
             k(
@@ -158,6 +173,24 @@ pub const SECTIONS: &[Section] = &[
                 "enter",
                 "in the box under a floor step, with yes typed: approve",
             ),
+        ],
+    },
+    Section {
+        id: "pager",
+        title: "The pager (v on an approval, ctrl+o)",
+        at: &[],
+        keys: &[
+            k(
+                "esc q ctrl+c",
+                "esc",
+                "back to the card, or close (nothing is answered)",
+            ),
+            k("up down j k enter", "", "scroll a line"),
+            k("pgup pgdn b space", "", "scroll a page"),
+            k("home end g G", "", "the start, the end"),
+            k("/", "", "search (⏎ finds, esc stops typing)"),
+            k("n N", "enter shift+enter", "the next, the last match"),
+            k("[ ]", "", "a step's output: the older, the newer step"),
         ],
     },
     Section {
@@ -240,6 +273,7 @@ pub const SECTIONS: &[Section] = &[
             k("f", "", "change the filter"),
             k("s", "", "search by words (esc ends the typing)"),
             k("u", "", "undo the selected change"),
+            k("c", "", "copy the selected change's target"),
             k("v", "", "verify the chain of receipts"),
         ],
     },
@@ -653,7 +687,14 @@ pub fn caps(spec: &str) -> Vec<Vec<String>> {
         }
     };
     spec.split_whitespace()
-        .map(|alt| alt.split('+').map(cap).collect())
+        .map(|alt| {
+            // A letter alone is the letter as typed (`y`, not `Y`, which
+            // would be Shift+Y); with a modifier it's the keycap (`Ctrl+K`).
+            if !alt.contains('+') && alt.chars().count() == 1 {
+                return vec![alt.to_string()];
+            }
+            alt.split('+').map(cap).collect()
+        })
         .collect()
 }
 
@@ -836,6 +877,11 @@ mod tests {
             ]
         );
         assert_eq!(caps("ctrl+,"), vec![vec!["Ctrl".to_string(), ",".into()]]);
+        assert_eq!(
+            caps("y n esc"),
+            vec![vec!["y".to_string()], vec!["n".into()], vec!["Esc".into()]],
+            "a letter alone as typed"
+        );
     }
 
     #[test]
@@ -855,6 +901,7 @@ mod tests {
                 "everywhere",
                 "message",
                 "approval",
+                "pager",
                 "search",
                 "key",
                 "help",

@@ -19,6 +19,6 @@
   │  ctrl+j                                                                  │
  ▝│  esc                stop the turn; else clear what's typed               │▘
  ▗│                                                                          │▖
-  │   ↑↓ pgup pgdn  scroll   tab  next section   esc ?  close  1–12 of 163   │
+  │   ↑↓ pgup pgdn  scroll   tab  next section   esc ?  close  1–12 of 174   │
   ╰──────────────────────────────────────────────────────────────────────────╯
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

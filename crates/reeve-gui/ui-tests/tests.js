@@ -13,7 +13,7 @@ function approval(id) {
 }
 const sys = (text, no_model) => ({ who: "system", text, at: "10:00", tool: null, usd: null, no_model: !!no_model });
 // The keys the controller sends for a T1/T2 card, and for the floor.
-const KEYS = [{ key: "y", decision: "approve", label: "approve" }, { key: "a", decision: "allow_turn", label: "yes to the rest of this request" }, { key: "n", decision: "deny", label: "deny" }, { key: "Escape", decision: "deny", label: "deny" }];
+const CARD_KEYS = [{ key: "y", decision: "approve", label: "approve" }, { key: "a", decision: "allow_turn", label: "yes to the rest of this request" }, { key: "n", decision: "deny", label: "deny" }, { key: "Escape", decision: "deny", label: "deny" }];
 const FLOOR_KEYS = [{ key: "Escape", decision: "deny", label: "deny" }];
 const press = (node, key, o) => node.dispatchEvent(new KeyboardEvent("keydown", Object.assign({ key, bubbles: true, cancelable: true }, o || {})));
 const answers = () => __calls.filter((c) => c.cmd === "answer").map((c) => c.args);
@@ -174,7 +174,7 @@ const tests = {
 
   async y_answers_a_focused_t1_card_and_a_t3_card_ignores_it() {
     __calls.length = 0;
-    draw(chatState({ approval: Object.assign(approval(201), { tier: "T1", keys: KEYS }) }));
+    draw(chatState({ approval: Object.assign(approval(201), { tier: "T1", keys: CARD_KEYS }) }));
     const card = document.querySelector(".chat-approval .approval");
     card.focus();
     eq(document.activeElement, card, "the card takes the focus");
@@ -215,7 +215,7 @@ const tests = {
 
   async keys_typed_in_the_message_box_never_answer_a_card() {
     __calls.length = 0;
-    draw(chatState({ approval: Object.assign(approval(203), { keys: KEYS }) }));
+    draw(chatState({ approval: Object.assign(approval(203), { keys: CARD_KEYS }) }));
     $("input").focus();
     press($("input"), "y");
     eq(answers(), [], "the box has the focus, not the card");
@@ -224,7 +224,7 @@ const tests = {
 
   async a_sheet_over_the_card_has_the_keys() {
     __calls.length = 0;
-    draw(chatState({ approval: Object.assign(approval(301), { tier: "T1", keys: KEYS }) }));
+    draw(chatState({ approval: Object.assign(approval(301), { tier: "T1", keys: CARD_KEYS }) }));
     const card = document.querySelector(".chat-approval .approval");
     card.focus();
     press(card, "?");

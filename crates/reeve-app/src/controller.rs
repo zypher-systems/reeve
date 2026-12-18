@@ -2956,6 +2956,20 @@ mod tests {
                     a.reply = Some(tx);
                 },
             ),
+            ("the pager".into(), vec!["pager"], |a, v| {
+                v.chat = true;
+                let mut p = asking(Tier::T2);
+                p.req.command = Some((0..200).map(|i| format!("line {i}\n")).collect());
+                v.approval = Some(p);
+                let (tx, _rx) = tokio::sync::oneshot::channel();
+                a.reply = Some(tx);
+                let id = v.approval.as_ref().unwrap().id;
+                a.open_pager(v, Some(crate::pager::About::Approval(id)))
+                    .unwrap();
+                // A search to step through.
+                let p = v.pager.as_mut().unwrap();
+                p.query = "line 1".into();
+            }),
         ];
         let tiles: [Setup; 8] = [
             |a, v| a.open_tile(v, Tile::Needs),
@@ -2972,8 +2986,11 @@ mod tests {
         }
         let look = |a: &App, v: &View| {
             format!(
-                "{:?} {} {} {} {} {} {} {} {:?} {} {}",
+                "{:?} {:?} {} {} {} {} {} {} {} {:?} {} {}",
                 v.overlays,
+                v.pager
+                    .as_ref()
+                    .map(|p| (p.top, p.skip, p.typing, &p.query, p.hit, &p.note)),
                 v.chat,
                 v.composing,
                 v.quit,

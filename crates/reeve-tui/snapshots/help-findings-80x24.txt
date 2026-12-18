@@ -16,9 +16,9 @@
   │  f                  change the filter                                    │
   │  s                  search by words (esc ends the typing)                │
   │  u                  undo the selected change                             │
-  │  v                  verify the chain of receipts                         │
- ▝│                                                                          │▘
+  │  c                  copy the selected change's target                    │
+ ▝│  v                  verify the chain of receipts                         │▘
  ▗│                                                                          │▖
-  │   ↑↓ pgup pgdn  scroll   tab  next section   esc ?  close  58–71 of 163  │
+  │   ↑↓ pgup pgdn  scroll   tab  next section   esc ?  close  68–82 of 174  │
   ╰──────────────────────────────────────────────────────────────────────────╯
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
