@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.16.4
+Version:        0.17.0
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.17.0-1
+- Parity: the window shows the terminal's safety facts, charts, battery, ledger detail and approval keys; the terminal draws Markdown tables, takes the mouse everywhere and copies a receipt's target.
+- A pager shows any diff or step output in full in both front ends; control characters are shown, not sent.
+- Help in both front ends comes from one table, scrolls, and is complete.
+- CI checks both front ends on every push: TUI snapshots, page JS, WebKit page tests and a window smoke run.
+
 * Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.4-1
 - Window: edge and corner resizing that matches the window system's band; the message box keeps its text until a send is accepted; no click handler left per approval card; exact chart middle labels; the setup panel keeps other system lines.
 - reeved's ExecStart and the desktop Exec lines quote the program path; a packaged unit is still enabled; install.sh falls back to the terminal for a folder the menu can't start.
