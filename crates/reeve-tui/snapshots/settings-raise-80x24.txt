@@ -2,7 +2,7 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
    ╭ settings ──────────────────────────────────────────────────────────────╮
    │                                                                        │
-   │   Connections   Approvals   Spend   Privacy   Observer   Updates       │
+   │  Connections Approvals  Spend  Privacy Observer Appearance Updates     │
    │                                                                        │
    │     Session cap        $0                                              │
    │   ▸ Daily cap          $5                                              │

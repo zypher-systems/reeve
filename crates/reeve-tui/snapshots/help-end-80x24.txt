@@ -1,15 +1,15 @@
  ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
  ▗╭ help ────────────────────────────────────────────────────────────────────╮▖
   │                                                                          │
-  │  /observer          the reeved service and the drafter's budget          │
-  │  /spend             what it cost: day, week, month, by session and role  │
   │  /system            vitals over time, disks, what changed                │
   │  /report            the state of the machine as a page: charts, drift,   │
   │                     findings                                             │
- ▝│  /update            is a newer Reeve out, and how to get it              │▘
- ▗│  /privacy           what the model sees; OpenRouter routing              │▖
-  │  /settings          spend caps, approvals, notifications, thresholds,    │
-  │                     updates                                              │
+  │  /update            is a newer Reeve out, and how to get it              │
+  │  /privacy           what the model sees; OpenRouter routing              │
+ ▝│  /settings          spend caps, approvals, notifications, thresholds,    │▘
+ ▗│                     appearance, updates                                  │▖
+  │  /appearance        /settings on Appearance: theme (previewed as you     │
+  │                     pick), mouse, animation                              │
   │  /memory            what Reeve knows: facts, runbooks, preferences       │
   │  /reflect           learn from this session now                          │
   │  /receipts          everything Reeve did; undo and verify                │

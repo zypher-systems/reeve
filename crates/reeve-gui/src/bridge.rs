@@ -1835,8 +1835,10 @@ mod tests {
                 "spend",
                 "privacy",
                 "observer",
+                "appearance",
                 "updates"
-            ]
+            ],
+            "Appearance once, from the shared section list"
         );
         let temp = f
             .fields

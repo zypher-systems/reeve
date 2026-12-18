@@ -1,4 +1,4 @@
-//! The TUI's Appearance panel (`/appearance`): the theme picker, previewed
+//! `/settings`'s Appearance section (`/appearance` opens it): the theme picker, previewed
 //! live as the pick moves, and the mouse and animate toggles. Pure state
 //! and keys; saving comes back as an [`Action`] for the controller, which
 //! checks a theme with [`crate::ui::validate_theme`], as the window's does.

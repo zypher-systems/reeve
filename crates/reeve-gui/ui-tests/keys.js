@@ -364,10 +364,18 @@ const KEYS = [
         ]
       },
       {
-        "about": "spend caps, approvals, notifications, thresholds, updates",
+        "about": "spend caps, approvals, notifications, thresholds, appearance, updates",
         "keys": [
           [
             "/settings"
+          ]
+        ]
+      },
+      {
+        "about": "/settings on Appearance: theme (previewed as you pick), mouse, animation",
+        "keys": [
+          [
+            "/appearance"
           ]
         ]
       },

@@ -2,7 +2,7 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
    ╭ settings ──────────────────────────────────────────────────────────────────────────────────╮
    │                                                                                            │
-   │   Connections   Approvals   Spend   Privacy   Observer   Updates                           │
+   │   Connections   Approvals   Spend   Privacy   Observer   Appearance   Updates              │
    │                                                                                            │
    │     Notify when a fix is ready               ● on                                          │
    │     Notify for findings too                  ○ off                                         │

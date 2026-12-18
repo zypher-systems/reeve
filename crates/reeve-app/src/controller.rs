@@ -1574,8 +1574,10 @@ impl App {
     /// again first: the other front end may have saved since.
     pub fn open_settings(&mut self, view: &mut View) {
         self.reload_settings(view);
+        self.refresh_appearance(view);
         view.overlays.push(Overlay::Settings(Box::new(
-            crate::settings::SettingsPanel::new(crate::settings::fields(&self.cfg)),
+            crate::settings::SettingsPanel::new(crate::settings::fields(&self.cfg))
+                .with_appearance(&view.appearance),
         )));
     }
 
@@ -2499,12 +2501,13 @@ impl App {
         }
     }
 
-    /// `/appearance`: the theme picker, mouse and animate.
+    /// `/appearance`: `/settings`, on its Appearance section (the theme
+    /// picker, mouse and animate).
     pub fn open_appearance(&mut self, view: &mut View) {
-        self.refresh_appearance(view);
-        view.overlays.push(Overlay::Appearance(
-            crate::appearance::AppearancePanel::new(&view.appearance),
-        ));
+        self.open_settings(view);
+        if let Some(p) = settings_panel(view) {
+            p.show(crate::settings::Section::Appearance);
+        }
     }
 
     /// Read the `[ui]` settings and the theme files again: Omarchy's
@@ -2516,15 +2519,17 @@ impl App {
             view.animate = a.animate;
             view.appearance = a;
             for o in &mut view.overlays {
-                if let Overlay::Appearance(p) = o {
-                    p.refresh(&view.appearance);
+                if let Overlay::Settings(p) = o {
+                    if let Some(a) = p.appearance.as_mut() {
+                        a.refresh(&view.appearance);
+                    }
                 }
             }
         }
     }
 
     /// Save a `[ui]` change to settings.toml and show it, with `said` on
-    /// the Appearance panel.
+    /// the form's Appearance section.
     fn save_ui(
         &mut self,
         view: &mut View,
@@ -2544,13 +2549,8 @@ impl App {
     }
 
     fn appearance_note(&mut self, view: &mut View, note: Result<String, String>) {
-        if let Some(Overlay::Appearance(p)) = view
-            .overlays
-            .iter_mut()
-            .rev()
-            .find(|o| matches!(o, Overlay::Appearance(_)))
-        {
-            p.note = Some(note);
+        if let Some(a) = settings_panel(view).and_then(|p| p.appearance.as_mut()) {
+            a.note = Some(note);
         } else if let Err(e) = note {
             view.push(Speaker::Error, e);
         }
@@ -3160,8 +3160,11 @@ mod tests {
         app.cfg = config::load_at(dir.path()).unwrap();
         let mut view = View::new(reeve_observer::HostInfo::default());
         app.perform(&mut view, Action::Command("/appearance"));
+        // /appearance is /settings, on its Appearance section.
         let panel = |v: &View| match v.overlays.last() {
-            Some(Overlay::Appearance(p)) => p.clone(),
+            Some(Overlay::Settings(p)) if p.section == crate::settings::Section::Appearance => {
+                p.appearance.clone().expect("the picker is there")
+            }
             _ => panic!("appearance closed"),
         };
         assert_eq!(view.appearance.theme, "brass");
@@ -3213,8 +3216,15 @@ mod tests {
     #[test]
     fn a_theme_nobody_knows_shows_as_auto_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
+        // Written by hand: /appearance (which is /settings) reads what's
+        // on disk again.
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[ui]\ntheme = \"solarized-ish\"\n",
+        )
+        .unwrap();
         let (mut app, _rx) = app(dir.path());
-        app.cfg.ui.theme = "solarized-ish".into();
+        app.cfg = config::load_at(dir.path()).unwrap();
         let mut view = View::new(reeve_observer::HostInfo::default());
         app.refresh_appearance(&mut view);
         assert_eq!(view.appearance.look, crate::ui::Look::Auto);
@@ -3224,7 +3234,7 @@ mod tests {
             "{note}"
         );
         app.open_appearance(&mut view);
-        let Some(Overlay::Appearance(p)) = view.overlays.last() else {
+        let Some(p) = settings_panel(&mut view).and_then(|p| p.appearance.clone()) else {
             panic!("not open")
         };
         assert_eq!(p.fallback.as_deref(), Some(note.as_str()));

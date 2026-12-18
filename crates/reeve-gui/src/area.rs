@@ -665,6 +665,9 @@ pub struct Appearance {
     pub mouse: bool,
     /// Why the theme shows as something else (an unknown name).
     pub fallback: Option<String>,
+    /// The last save from the section, or why it failed (the form's
+    /// Appearance note, as the TUI shows it).
+    pub note: Option<Note>,
 }
 
 /// One row of the theme picker, with what its swatch shows.
@@ -677,7 +680,10 @@ pub struct ThemeChoice {
     pub look: crate::state::Ui,
 }
 
-fn appearance(a: &reeve_app::ui::Appearance) -> Appearance {
+fn appearance(
+    a: &reeve_app::ui::Appearance,
+    form: Option<&reeve_app::settings::SettingsPanel>,
+) -> Appearance {
     Appearance {
         theme: a
             .choices
@@ -696,6 +702,9 @@ fn appearance(a: &reeve_app::ui::Appearance) -> Appearance {
         animate: a.animate,
         mouse: a.mouse,
         fallback: a.note.clone(),
+        note: form
+            .and_then(|p| p.appearance.as_ref())
+            .and_then(|p| note(&p.note)),
     }
 }
 
@@ -1178,7 +1187,6 @@ pub fn is_settings(o: &Overlay) -> bool {
             | Overlay::Observer(_)
             | Overlay::Privacy(_)
             | Overlay::Settings(_)
-            | Overlay::Appearance(_)
     )
 }
 
@@ -1191,7 +1199,6 @@ pub fn section(o: &Overlay) -> Option<&'static str> {
         }) => "observer",
         Overlay::Privacy(_) => "privacy",
         Overlay::Settings(p) => p.section.id(),
-        Overlay::Appearance(_) => "appearance",
         o if is_settings(o) => "connections",
         _ => return None,
     })
@@ -1328,7 +1335,13 @@ fn settings(v: &View) -> Settings {
             Overlay::Settings(p) => Some(settings_form(p)),
             _ => None,
         }),
-        appearance: appearance(&v.appearance),
+        appearance: appearance(
+            &v.appearance,
+            v.overlays.iter().rev().find_map(|o| match o {
+                Overlay::Settings(p) => Some(&**p),
+                _ => None,
+            }),
+        ),
     }
 }
 

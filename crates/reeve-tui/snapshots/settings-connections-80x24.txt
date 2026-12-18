@@ -2,7 +2,7 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
    ╭ settings ──────────────────────────────────────────────────────────────╮
    │                                                                        │
-   │   Connections   Approvals   Spend   Privacy   Observer   Updates       │
+   │   Connections  Approvals Spend Privacy Observer Appearance Updates     │
    │                                                                        │
    │   ▸ Reasoning effort  ‹ medium ›                                       │
    │       Sent to OpenRouter and Anthropic: more thinking costs more       │

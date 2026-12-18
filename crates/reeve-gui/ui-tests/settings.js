@@ -1,6 +1,85 @@
 // Written by `REEVE_BLESS=1 cargo test -p reeve-gui settings_page` (src/bridge.rs):
 // the Settings area the controller sends.
 const SETTINGS_AREA = {
+  "appearance": {
+    "animate": true,
+    "choices": [
+      {
+        "about": "Omarchy's current theme when present; else Slate",
+        "id": "auto",
+        "label": "Auto",
+        "look": {
+          "animate": true,
+          "palette": null,
+          "theme": "auto"
+        }
+      },
+      {
+        "about": "cool near-black, sky accents",
+        "id": "slate",
+        "label": "Slate",
+        "look": {
+          "animate": true,
+          "palette": null,
+          "theme": "slate"
+        }
+      },
+      {
+        "about": "warm charcoal, the ledger's",
+        "id": "ink",
+        "label": "Ink",
+        "look": {
+          "animate": true,
+          "palette": null,
+          "theme": "ink"
+        }
+      },
+      {
+        "about": "deep navy and brass, the original",
+        "id": "brass",
+        "label": "Brass",
+        "look": {
+          "animate": true,
+          "palette": null,
+          "theme": "brass"
+        }
+      },
+      {
+        "about": "dark text on a light ground",
+        "id": "light",
+        "label": "Light",
+        "look": {
+          "animate": true,
+          "palette": null,
+          "theme": "light"
+        }
+      },
+      {
+        "about": "the strongest contrast; emphasis by weight",
+        "id": "high-contrast",
+        "label": "High contrast",
+        "look": {
+          "animate": true,
+          "palette": null,
+          "theme": "high-contrast"
+        }
+      },
+      {
+        "about": "not found on this machine: shows as auto",
+        "id": "omarchy",
+        "label": "Omarchy",
+        "look": {
+          "animate": true,
+          "palette": null,
+          "theme": "auto"
+        }
+      }
+    ],
+    "fallback": null,
+    "mouse": true,
+    "note": null,
+    "theme": "auto"
+  },
   "auto_undo": false,
   "connections": [
     {
@@ -450,6 +529,10 @@ const SETTINGS_AREA = {
       [
         "observer",
         "Observer"
+      ],
+      [
+        "appearance",
+        "Appearance"
       ],
       [
         "updates",

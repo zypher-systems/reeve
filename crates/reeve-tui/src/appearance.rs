@@ -1,6 +1,6 @@
-//! Drawing `/appearance`: the theme picker (the screen behind it previews
-//! the theme picked; see `run::wanted`), and the mouse and animate
-//! toggles.
+//! Drawing `/settings`'s Appearance section (`/appearance` opens it
+//! there): the theme picker (the screen behind it previews the theme
+//! picked; see `run::wanted`), and the mouse and animate toggles.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -14,11 +14,7 @@ use crate::draw::{pad, truncate};
 use crate::mouse::{self, Hit};
 use crate::theme::Theme;
 
-/// The panel's size: every row, the words around them, and a note.
-pub fn size(p: &AppearancePanel) -> (u16, u16) {
-    (92, p.rows() as u16 + 9)
-}
-
+/// Draw the section into `r`, under the form's section tabs.
 pub fn draw(f: &mut Frame, r: Rect, p: &AppearancePanel, t: &Theme) {
     let w = r.width as usize;
     let mut lines = vec![Line::from(Span::styled(
@@ -138,19 +134,39 @@ pub fn draw(f: &mut Frame, r: Rect, p: &AppearancePanel, t: &Theme) {
             t.ghost(),
         ))),
     }
-    lines.push(Line::from(vec![
-        Span::styled(" ↑↓ ", t.key()),
-        Span::styled(" pick  ", t.muted()),
-        Span::styled(" ⏎ ", t.key()),
-        Span::styled(" use / flip  ", t.muted()),
-        Span::styled(" m ", t.key()),
-        Span::styled(" mouse  ", t.muted()),
-        Span::styled(" a ", t.key()),
-        Span::styled(" animate  ", t.muted()),
-        Span::styled(" esc ", t.key()),
-        Span::styled(" close", t.muted()),
-    ]));
+    lines.push(Line::from(crate::board::hints(
+        &[
+            ("tab", "section"),
+            ("↑↓", "pick"),
+            ("⏎", "use"),
+            ("m a", "mouse, animate"),
+            ("esc", "close"),
+        ],
+        t,
+    )));
     f.render_widget(Paragraph::new(lines), r);
+}
+
+/// `/settings` on its Appearance section, as `/appearance` opens it (for
+/// tests and the docs' pictures).
+#[cfg(test)]
+pub(crate) fn form(v: &reeve_app::view::View) -> reeve_app::overlay::Overlay {
+    use reeve_app::settings::{Section, SettingsPanel, fields};
+    let mut p = SettingsPanel::new(fields(&reeve_core::config::Config::default()))
+        .with_appearance(&v.appearance);
+    p.show(Section::Appearance);
+    reeve_app::overlay::Overlay::Settings(Box::new(p))
+}
+
+/// The Appearance picker of the form on top.
+#[cfg(test)]
+pub(crate) fn picker(v: &mut reeve_app::view::View) -> &mut AppearancePanel {
+    match v.overlays.last_mut() {
+        Some(reeve_app::overlay::Overlay::Settings(p)) => {
+            p.appearance.as_mut().expect("the picker is there")
+        }
+        _ => panic!("no panel"),
+    }
 }
 
 /// Which themes fit in `room` lines: the first one shown and how many.
@@ -171,7 +187,6 @@ fn window(n: usize, sel: usize, room: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::overlay::Overlay;
     use crate::view::View;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -200,8 +215,7 @@ mod tests {
             look: Look::Builtin("ink"),
             ..Appearance::default()
         };
-        v.overlays
-            .push(Overlay::Appearance(AppearancePanel::new(&v.appearance)));
+        v.overlays.push(form(&v));
         let mode = crate::theme::ColorMode::TrueColor;
         let mut shown = crate::run::Shown::new(&v, mode);
         assert_eq!(shown.theme, Theme::ink(), "opens on the theme in use");
@@ -231,8 +245,7 @@ mod tests {
         let mut v = View::new(reeve_observer::HostInfo::default());
         v.appearance.note =
             Some("theme \"purple\" isn't one Reeve knows, so it shows as auto".into());
-        v.overlays
-            .push(Overlay::Appearance(AppearancePanel::new(&v.appearance)));
+        v.overlays.push(form(&v));
         let s = text(&v, &Theme::slate());
         assert!(s.contains("purple") && s.contains("shows as auto"), "{s}");
     }
@@ -250,8 +263,7 @@ mod tests {
                 look: Look::Auto,
             });
         }
-        v.overlays
-            .push(Overlay::Appearance(AppearancePanel::new(&v.appearance)));
+        v.overlays.push(form(&v));
         v
     }
 
@@ -271,10 +283,7 @@ mod tests {
     }
 
     fn panel(v: &mut View) -> &mut AppearancePanel {
-        match v.overlays.last_mut() {
-            Some(Overlay::Appearance(p)) => p,
-            _ => panic!("no panel"),
-        }
+        picker(v)
     }
 
     /// The row the pick is drawn on, and what a click there picks.
@@ -295,7 +304,7 @@ mod tests {
         for want in [
             "mouse  on",
             "animate  on",
-            "↓ 8 more",
+            "↓ 12 more",
             " esc ",
             "settings.toml",
         ] {
@@ -323,7 +332,10 @@ mod tests {
         let all = lines.join("\n");
         let (y, _) = picked(&lines);
         assert!(lines[y].contains("animate  on"), "{all}");
-        assert!(all.contains("theme-l") && all.contains("↑ 8 more"), "{all}");
+        assert!(
+            all.contains("theme-l") && all.contains("↑ 12 more"),
+            "{all}"
+        );
         assert!(
             !lines.iter().any(|l| l.contains('↓') && l.contains("more")),
             "nothing below: {all}"

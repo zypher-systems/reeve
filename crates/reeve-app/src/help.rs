@@ -418,39 +418,33 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         id: "settings",
-        title: "Settings (/settings)",
+        title: "Settings (/settings; /appearance opens it on Appearance)",
         at: &[],
         keys: &[
             k("tab backtab left right", "", "the next, the last section"),
-            k("up down j k", "", "the setting"),
+            k(
+                "up down j k",
+                "",
+                "the setting; on Appearance, a theme: the screen previews it",
+            ),
             k(
                 "enter space",
                 "",
-                "turn it on or off, the next choice, or type it",
+                "turn it on or off, the next choice, or type it; use the theme picked",
             ),
             k("enter", "", "while typing: save it"),
-            k("esc", "", "while typing: drop it; else close"),
+            k(
+                "esc",
+                "",
+                "while typing: drop it; else close (the theme in use comes back)",
+            ),
             k(
                 "d delete",
                 "",
                 "remove a connection, a price, a mount's level",
             ),
             k("y n", "", "answer the question (a raised cap, a removal)"),
-        ],
-    },
-    Section {
-        id: "appearance",
-        title: "Appearance (/appearance)",
-        at: &[],
-        keys: &[
-            k("up down j k", "", "pick a theme: the screen previews it"),
-            k(
-                "enter space",
-                "",
-                "use the theme picked; on a toggle, flip it",
-            ),
-            k("m a", "", "mouse on/off, animation on/off"),
-            k("esc", "", "close (the theme in use comes back)"),
+            k("m a", "", "on Appearance: mouse on/off, animation on/off"),
         ],
     },
     Section {

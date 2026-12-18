@@ -562,9 +562,7 @@ fn shots() {
         let t = Theme::named(name, crate::theme::ColorMode::TrueColor);
         write(&dir, &format!("0e-board-{name}"), html(&v, &t, name));
     }
-    v.overlays.push(Overlay::Appearance(
-        reeve_app::appearance::AppearancePanel::new(&v.appearance),
-    ));
+    v.overlays.push(crate::appearance::form(&v));
     write(&dir, "0f-appearance", html(&v, &t, "appearance"));
     v.overlays.pop();
 
@@ -1643,7 +1641,8 @@ fn settings_fit_80x24() {
         v.overlays.push(Overlay::Settings(Box::new(p)));
         check(name, &text(&frame(&v, &t, w, h)), failed);
     };
-    let fresh = || SettingsPanel::new(fields(&cfg));
+    // As /settings opens: Appearance's picker is one of its sections.
+    let fresh = || SettingsPanel::new(fields(&cfg)).with_appearance(&base().appearance);
 
     shot("settings-connections-80x24", fresh(), SMALL, &mut failed);
 
@@ -1680,9 +1679,7 @@ fn settings_fit_80x24() {
 fn appearance_fits_80x24() {
     let (w, h) = SMALL;
     let mut v = board_asking();
-    v.overlays.push(Overlay::Appearance(
-        reeve_app::appearance::AppearancePanel::new(&v.appearance),
-    ));
+    v.overlays.push(crate::appearance::form(&v));
     let mut failed = Vec::new();
     let got = text(&frame(&v, &Theme::slate(), w, h));
     for t in reeve_app::ui::THEMES {
@@ -1708,9 +1705,8 @@ fn appearance_with_many_themes_fits_80x24() {
         });
     }
     v.appearance.note = Some("theme \"neon\" isn't one Reeve knows, so it shows as auto".into());
-    let mut p = reeve_app::appearance::AppearancePanel::new(&v.appearance);
-    p.sel = 12;
-    v.overlays.push(Overlay::Appearance(p));
+    v.overlays.push(crate::appearance::form(&v));
+    crate::appearance::picker(&mut v).sel = 12;
     let mut failed = Vec::new();
     let got = text(&frame(&v, &Theme::slate(), w, h));
     for want in [

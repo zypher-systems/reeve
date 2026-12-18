@@ -60,11 +60,11 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/settings",
-        about: "spend caps, approvals, notifications, thresholds, updates",
+        about: "spend caps, approvals, notifications, thresholds, appearance, updates",
     },
     Command {
         name: "/appearance",
-        about: "theme (previewed as you pick), mouse, animation",
+        about: "/settings on Appearance: theme (previewed as you pick), mouse, animation",
     },
     Command {
         name: "/memory",
@@ -339,8 +339,6 @@ pub enum Overlay {
     OrderForm(Box<crate::orderform::OrderForm>),
     /// `/privacy`.
     Privacy(PrivacyPanel),
-    /// `/appearance`.
-    Appearance(crate::appearance::AppearancePanel),
     /// `/help`.
     Help(HelpPanel),
     /// `/settings`.
@@ -387,7 +385,6 @@ impl Overlay {
             Self::Needs(n) => n.on_key(k),
             Self::OrderForm(f) => f.on_key(k),
             Self::Privacy(p) => p.on_key(k),
-            Self::Appearance(a) => a.on_key(k),
             Self::Help(h) => h.on_key(k),
             Self::Settings(p) => p.on_key(k),
         }
@@ -421,8 +418,7 @@ impl Overlay {
             | Self::Everything(_)
             | Self::Needs(_)
             | Self::Privacy(_)
-            | Self::Settings(_)
-            | Self::Appearance(_) => !self.typing(),
+            | Self::Settings(_) => !self.typing(),
             Self::Key(_)
             | Self::Add(_)
             | Self::Password(_)
@@ -531,10 +527,19 @@ impl Overlay {
             }
             Self::Models(m) if i < m.filtered().len() => m.sel = i,
             Self::Everything(e) if i < e.matches().len() => e.sel = i,
-            Self::Settings(p) if i < p.rows().len() && p.edit.is_none() && p.confirm.is_none() => {
-                p.row = i;
+            Self::Settings(p) if p.edit.is_none() && p.confirm.is_none() => {
+                // On Appearance, the picker's rows; else the section's.
+                let rows = p.rows().len();
+                match p
+                    .appearance
+                    .as_mut()
+                    .filter(|_| p.section == crate::settings::Section::Appearance)
+                {
+                    Some(a) if i < a.rows() => a.sel = i,
+                    None if i < rows => p.row = i,
+                    _ => return false,
+                }
             }
-            Self::Appearance(a) if i < a.rows() => a.sel = i,
             _ => return false,
         }
         true

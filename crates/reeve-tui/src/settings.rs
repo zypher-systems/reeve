@@ -43,12 +43,23 @@ fn shown(f: &Field) -> String {
 pub(crate) fn draw(f: &mut Frame, r: Rect, p: &SettingsPanel, t: &Theme) {
     let w = r.width as usize;
     let mut lines = Vec::new();
-    // The sections, the one shown lit.
+    // The sections, the one shown lit. Where they don't all fit padded
+    // (seven of them at 80 columns), only the lit one is.
+    let sections = p.sections();
+    let roomy = sections
+        .iter()
+        .map(|s| s.title().width() + 3)
+        .sum::<usize>()
+        <= w;
     let mut tabs = Vec::new();
-    for s in p.sections() {
+    for s in sections {
         let on = s == p.section;
         tabs.push(Span::styled(
-            format!(" {} ", s.title()),
+            if on || roomy {
+                format!(" {} ", s.title())
+            } else {
+                s.title().to_string()
+            },
             if on {
                 Style::default()
                     .fg(t.bg)
@@ -61,6 +72,17 @@ pub(crate) fn draw(f: &mut Frame, r: Rect, p: &SettingsPanel, t: &Theme) {
         tabs.push(Span::raw(" "));
     }
     lines.push(Line::from(tabs));
+    // Appearance is the picker, drawn under the tabs.
+    if let Some(a) = p.appearance_shown() {
+        f.render_widget(Paragraph::new(lines), Rect { height: 1, ..r });
+        let below = Rect {
+            y: r.y + 2,
+            height: r.height.saturating_sub(2),
+            ..r
+        };
+        crate::appearance::draw(f, below, a, t);
+        return;
+    }
 
     let rows = p.rows();
     let label_w = rows

@@ -29,8 +29,9 @@ pub enum Section {
     Spend,
     Privacy,
     Observer,
-    /// Themes, mouse and animation. Its fields come from the appearance
-    /// work; a section with no fields isn't shown.
+    /// Themes, mouse and animation: [`crate::appearance::AppearancePanel`]
+    /// hosted in the form ([`SettingsPanel::appearance`]), with its live
+    /// preview; the window draws it from `View::appearance`.
     Appearance,
     Updates,
 }
@@ -1007,6 +1008,11 @@ pub struct SettingsPanel {
     pub confirm: Option<Confirm>,
     /// The last save, or why it was refused.
     pub note: Option<Result<String, String>>,
+    /// The Appearance section: the theme picker (the screen previews the
+    /// pick, see [`Self::preview`]) and the mouse and animate toggles.
+    /// Their saves are the controller's `SetTheme`, `SetMouse` and
+    /// `SetAnimate`, with the note on this panel.
+    pub appearance: Option<crate::appearance::AppearancePanel>,
 }
 
 impl SettingsPanel {
@@ -1019,15 +1025,39 @@ impl SettingsPanel {
             edit: None,
             confirm: None,
             note: None,
+            appearance: None,
         }
     }
 
-    /// The sections that have fields.
+    /// With the Appearance section, on what's in use.
+    pub fn with_appearance(mut self, a: &crate::ui::Appearance) -> Self {
+        self.appearance = Some(crate::appearance::AppearancePanel::new(a));
+        self
+    }
+
+    /// The sections that have something to show: fields, or Appearance's
+    /// picker.
     pub fn sections(&self) -> Vec<Section> {
         Section::ALL
             .into_iter()
-            .filter(|s| self.fields.iter().any(|f| f.section == *s))
+            .filter(|s| {
+                self.fields.iter().any(|f| f.section == *s)
+                    || (*s == Section::Appearance && self.appearance.is_some())
+            })
             .collect()
+    }
+
+    /// The Appearance picker, while its section is shown.
+    pub fn appearance_shown(&self) -> Option<&crate::appearance::AppearancePanel> {
+        self.appearance
+            .as_ref()
+            .filter(|_| self.section == Section::Appearance)
+    }
+
+    /// The theme to show while the form is open: the pick on Appearance
+    /// (the screen previews it), else none (the one in use).
+    pub fn preview(&self) -> Option<&crate::ui::Choice> {
+        self.appearance_shown().and_then(|a| a.preview())
     }
 
     /// The section's rows.
@@ -1114,6 +1144,20 @@ impl SettingsPanel {
                 KeyCode::Char('u') if ctrl => text.clear(),
                 KeyCode::Char(c) if !ctrl && text.chars().count() < VALUE_MAX => text.push(c),
                 _ => {}
+            }
+            return Action::None;
+        }
+        // Appearance: its picker takes the keys the section doesn't.
+        if let Some(a) = self
+            .appearance
+            .as_mut()
+            .filter(|_| self.section == Section::Appearance)
+        {
+            match k.code {
+                KeyCode::Esc => return Action::Close,
+                KeyCode::Tab | KeyCode::Right => self.step_section(1),
+                KeyCode::BackTab | KeyCode::Left => self.step_section(-1),
+                _ => return a.on_key(k),
             }
             return Action::None;
         }
@@ -1385,7 +1429,7 @@ mod tests {
         let mut p = SettingsPanel::new(fields(&cfg()));
         assert!(
             !p.sections().contains(&Section::Appearance),
-            "no fields yet"
+            "no picker, no section"
         );
         p.on_key(key(KeyCode::Tab));
         assert_eq!(p.section, Section::Approvals);
@@ -1447,5 +1491,42 @@ mod tests {
                 confirmed: false
             }
         );
+    }
+
+    #[test]
+    fn appearance_is_a_section_once_and_its_picker_takes_the_keys() {
+        let a = crate::ui::Appearance {
+            theme: "ink".into(),
+            ..crate::ui::Appearance::default()
+        };
+        let mut p = SettingsPanel::new(fields(&cfg())).with_appearance(&a);
+        let secs = p.sections();
+        assert_eq!(
+            secs.iter().filter(|s| **s == Section::Appearance).count(),
+            1
+        );
+        let at = |s: Section| secs.iter().position(|x| *x == s).unwrap();
+        assert!(at(Section::Observer) < at(Section::Appearance));
+        assert!(at(Section::Appearance) < at(Section::Updates));
+        assert_eq!(p.preview(), None, "elsewhere: the theme in use");
+        p.show(Section::Appearance);
+        assert_eq!(p.preview().map(|c| c.id.as_str()), Some("ink"));
+        // Down twice: Light, previewed; enter saves it.
+        p.on_key(key(KeyCode::Down));
+        p.on_key(key(KeyCode::Down));
+        assert_eq!(p.preview().map(|c| c.id.as_str()), Some("light"));
+        assert_eq!(
+            p.on_key(key(KeyCode::Enter)),
+            Action::SetTheme("light".into())
+        );
+        assert_eq!(p.on_key(key(KeyCode::Char('m'))), Action::SetMouse(false));
+        assert_eq!(p.on_key(key(KeyCode::Char('a'))), Action::SetAnimate(false));
+        // Tab still moves between sections; esc closes.
+        p.on_key(key(KeyCode::Tab));
+        assert_eq!(p.section, Section::Updates);
+        assert_eq!(p.preview(), None);
+        p.on_key(key(KeyCode::BackTab));
+        assert_eq!(p.section, Section::Appearance);
+        assert_eq!(p.on_key(key(KeyCode::Esc)), Action::Close);
     }
 }

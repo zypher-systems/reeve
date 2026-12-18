@@ -2,7 +2,7 @@
  ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
    ╭ settings ──────────────────────────────────────────────────────────────╮
    │                                                                        │
-   │   Connections   Approvals   Spend   Privacy   Observer   Updates       │
+   │  Connections Approvals Spend Privacy  Observer  Appearance Updates     │
    │     ↑ 1 more                                                           │
    │     Notify for findings too             ○ off                          │
    │     At most one findings notification…  5 min                          │

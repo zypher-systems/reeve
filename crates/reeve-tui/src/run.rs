@@ -76,11 +76,11 @@ impl Shown {
     }
 }
 
-/// The look to draw: the theme picked in `/appearance` while it's on top,
-/// else the one in use.
+/// The look to draw: the theme picked on `/settings`'s Appearance section
+/// while it's on top, else the one in use.
 pub(crate) fn wanted(view: &View) -> &reeve_app::ui::Look {
     match view.overlays.last() {
-        Some(reeve_app::overlay::Overlay::Appearance(p)) => {
+        Some(reeve_app::overlay::Overlay::Settings(p)) => {
             p.preview().map_or(&view.appearance.look, |c| &c.look)
         }
         _ => &view.appearance.look,

@@ -1096,7 +1096,8 @@ function appearanceSection(p) {
       el("div", { class: "muted small" }, "Saved in ~/.reeve/settings.toml. Your own themes: ~/.reeve/themes/<name>.toml, with the keys of an Omarchy colors.toml.")),
     el("div", { class: "card" },
       el("div", { class: "check" }, toggle(p.animate, (on) => act({ do: "animate", on }), "Animation"), el("span", {}, el("strong", {}, "Animation"), el("br"), el("span", { class: "muted small" }, "Transitions and the approval card's pulse. Your desktop's reduced-motion setting turns them off too."))),
-      el("div", { class: "check" }, toggle(p.mouse, (on) => act({ do: "mouse", on }), "Mouse in the terminal app"), el("span", {}, el("strong", {}, "Mouse"), el("span", { class: "pill pill-term" }, "applies to the terminal app"), el("br"), el("span", { class: "muted small" }, "Off lets the terminal select text as usual. This window always takes the pointer.")))));
+      el("div", { class: "check" }, toggle(p.mouse, (on) => act({ do: "mouse", on }), "Mouse in the terminal app"), el("span", {}, el("strong", {}, "Mouse"), el("span", { class: "pill pill-term" }, "applies to the terminal app"), el("br"), el("span", { class: "muted small" }, "Off lets the terminal select text as usual. This window always takes the pointer.")))),
+    noteLine(p.note));
 }
 
 // Bring a section into view when it was asked for (search, /observer).
