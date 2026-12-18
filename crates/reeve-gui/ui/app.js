@@ -698,6 +698,7 @@ function draw(s, force) {
   // Typing still waiting to be sent goes before its form leaves the page.
   const form = s.area && s.area.kind === "orders" ? s.area.form : null;
   if (typeof flushForm === "function" && (!form || (formShown && form.editing !== formShown.editing))) flushForm();
+  if (typeof forgetReveals === "function") forgetReveals(s);
   if (s.blocked) {
     $("blocked-why").textContent = s.blocked;
     $("blocked").hidden = false;

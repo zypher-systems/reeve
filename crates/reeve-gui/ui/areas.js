@@ -8,7 +8,11 @@ const ui = {
   activity: { sel: null, filter: "all", q: "" },
   findings: { sel: null, filter: "live", q: "" },
   // `sel` is "<layer>/<id>": note ids are unique only within a layer.
-  memory: { tab: "facts", sel: null },
+  // Memory's and orders' `sel` mark a search hit; nothing on those pages
+  // selects, so the mark lasts only while the page stays open (see
+  // forgetReveals). `open` unfolds the hit's note on the reveal's own
+  // redraw and no other: a later rebuild leaves it as drawn by default.
+  memory: { tab: "facts", sel: null, open: null },
   orders: { sel: null },
   settings: { keyFor: null, q: "" },
 };
@@ -551,7 +555,7 @@ function drawMemory(s, a) {
             el("strong", { class: "grow" }, n.title),
             n.status !== "active" ? el("span", { class: "badge " + (n.status === "retired" ? "" : "badge-new") }, n.status) : null,
             el("span", { class: "muted small" }, `${n.source} · ${n.observed}`)),
-          el("details", { class: "plan", open: st.sel === `${st.tab}/${n.id}` }, el("summary", {}, "What Reeve knows"), markdown(n.body)),
+          el("details", { class: "plan", open: st.open === `${st.tab}/${n.id}` }, el("summary", {}, "What Reeve knows"), markdown(n.body)),
           n.tags.length ? el("div", { class: "tags" }, n.tags.map((t) => el("span", { class: "badge" }, t))) : null,
           el("div", { class: "row" },
             n.status === "new" || n.status === "pending" ? button("Keep it", "btn-primary", () => act({ do: "memory_accept", layer: st.tab, id: n.id }), { title: "Put it in effect: Reeve uses it from now on" }) : null,
@@ -570,7 +574,7 @@ function drawMemory(s, a) {
         ? button("New skill", "btn-primary", () => prefill("Save a skill that "))
         : button("Survey the machine", "btn-secondary", () => act({ do: "survey" }), { title: "Read-only: Reeve looks around and updates its facts" }),
       button("Reflect on this session", "btn-ghost", () => act({ do: "reflect" }), { title: "One model call: Reeve proposes what it learned, for your yes" })),
-    segmented(LAYERS.map(([id, text]) => [id, `${text} ${counts[id] || 0}`]), st.tab, (v) => { st.tab = v; redraw(); }),
+    segmented(LAYERS.map(([id, text]) => [id, `${text} ${counts[id] || 0}`]), st.tab, (v) => { st.tab = v; st.sel = null; redraw(); }),
     noteLine(a.note),
     body);
 }
@@ -1012,6 +1016,15 @@ function wireSearch() {
   tauri.event.listen("reveal", (e) => reveal(e.payload));
 }
 
+// Memory and orders have no selection of their own: a search hit's mark
+// is dropped once the window shows anything but that page (another area,
+// the chat or the board), so coming back from the nav finds it unmarked.
+function forgetReveals(s) {
+  const shown = s.open !== "chat" && s.open !== "board" && s.area ? s.area.kind : null;
+  if (shown !== "orders") ui.orders.sel = null;
+  if (shown !== "memory") ui.memory.sel = null;
+}
+
 // A search pick opened an area on one item: select it there, past the
 // page's own filter or tab if they hid it, and scroll to it. Only once:
 // later clicks are the person's.
@@ -1043,9 +1056,10 @@ function reveal(r) {
     if (!layer || !layer.notes.some((n) => n.id === r.id)) return;
     ui.memory.tab = r.layer;
     ui.memory.sel = `${r.layer}/${r.id}`;
+    ui.memory.open = ui.memory.sel;
     key = `note:${r.layer}/${r.id}`;
   } else return;
-  redraw();
+  try { redraw(); } finally { ui.memory.open = null; }
   const node = [...$("content").querySelectorAll("[data-reveal]")].find((n) => n.dataset.reveal === key);
   if (node) node.scrollIntoView({ block: "nearest" });
 }
