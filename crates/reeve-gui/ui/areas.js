@@ -16,7 +16,9 @@ const ui = {
   // redraw and no other: a later rebuild leaves it as drawn by default.
   memory: { tab: "facts", sel: null, open: null },
   orders: { sel: null },
-  settings: { keyFor: null, q: "" },
+  // `addrFor` is the connection whose address is being edited; `last` the
+  // section of the last change sent, where its note shows.
+  settings: { keyFor: null, q: "", addrFor: null, last: "spend" },
 };
 
 const act = (what) => call("act", { action: what });
@@ -770,7 +772,7 @@ function drawSpend(s, a) {
     el("div", { class: "card" },
       el("div", { class: "tile-big" }, usd(a.total), capFor ? el("span", { class: "unit" }, `of ${usd(capFor)}`) : null),
       capFor ? meter(a.total, capFor) : null,
-      el("div", { class: "muted small" }, [sessionCap ? `Session cap ${usd(sessionCap)}` : "No session cap", dayCap ? `daily ${usd(dayCap)}` : "no daily cap", monthCap ? `monthly ${usd(monthCap)}` : "no monthly cap", drafterCap ? `drafter ${usd(drafterCap)}/day` : null].filter(Boolean).join(" · ") + ". Caps stop work; they're set in ~/.reeve/config.toml.")),
+      el("div", { class: "muted small" }, [sessionCap ? `Session cap ${usd(sessionCap)}` : "No session cap", dayCap ? `daily ${usd(dayCap)}` : "no daily cap", monthCap ? `monthly ${usd(monthCap)}` : "no monthly cap", drafterCap ? `drafter ${usd(drafterCap)}/day` : null].filter(Boolean).join(" · ") + ". Caps stop work; change them in Settings.")),
     a.lines.length
       ? el("div", { class: "card" }, el("table", { class: "table" },
           el("thead", {}, el("tr", {}, el("th", {}, "Role"), el("th", {}, "Model"), el("th", { class: "num" }, "Calls"), el("th", { class: "num" }, "Cost"))),
@@ -915,8 +917,7 @@ function privacySection(p) {
       el("div", { class: "kv kv-wide kv-controls" },
         el("span", {}, "In the chat"), el("div", { class: "row" }, segmented(LEVELS, p.level, (v) => save({ level: v })), el("span", { class: "muted small" }, "standard: secrets, emails, public IPs, user and host names")),
         el("span", {}, "In the background"), el("div", { class: "row" }, segmented(LEVELS, p.background, (v) => save({ background: v })), el("span", { class: "muted small" }, "the drafter and standing orders; strict adds private IPs, MACs and UUIDs"))),
-      p.terms.length ? el("div", { class: "muted small" }, "Your own words, masked everywhere: " + p.terms.join(", ")) : null,
-      el("div", { class: "muted small" }, "Pattern matching, not a guarantee. Add your own words to mask in ~/.reeve/config.toml under [privacy] terms.")),
+      el("div", { class: "muted small" }, "Pattern matching, not a guarantee. Your own words to mask are below.")),
     el("div", { class: "card" },
       el("div", { class: "card-head" }, el("strong", {}, "OpenRouter routing"), p.openrouter ? null : el("span", { class: "muted small" }, "not the connection in use")),
       el("div", { class: "check" }, toggle(p.no_training, (on) => save({ no_training: on }), "No training on prompts"), el("span", {}, el("strong", {}, "No training on prompts"), el("br"), el("span", { class: "muted small" }, "Only providers that don't store or train on them"))),
@@ -929,6 +930,101 @@ function privacySection(p) {
             el("tbody", {}, p.masked.slice(0, 300).map(([ph, kind, preview]) => el("tr", {}, el("td", { class: "mono" }, ph), el("td", { class: "muted" }, kind), el("td", { class: "mono" }, preview))))))
         : el("div", { class: "muted small" }, "Nothing yet: the list fills as values turn up in what Reeve sends."),
       noteLine(p.note)));
+}
+
+// ── the settings form (the TUI's /settings) ───────────────────────────────
+
+// Every value goes to the controller as typed: reeve-app's one check per
+// setting (`settings::validate`) accepts or refuses it for both front ends,
+// and a refusal comes back as the form's note.
+function setSetting(f, value, section) {
+  ui.settings.last = section || f.section;
+  act({ do: "set", key: f.key, value: String(value) });
+}
+
+// One setting's control: a switch, a choice, a number with its unit, or
+// text. Kept across redraws while typing, under the saved value (as the
+// drafter's numbers are): once a save comes back, it shows what was saved.
+function settingControl(f) {
+  const keep = `set-${f.key}-${f.value}`;
+  if (f.kind === "toggle") {
+    return toggle(f.value === "on", (on) => setSetting(f, on ? "on" : "off"), f.label);
+  }
+  if (f.kind === "choice") {
+    const sel = el("select", { class: "field-input", "aria-label": f.label, "data-setting": f.key },
+      f.choices.map(([v, t]) => el("option", { value: v }, t)));
+    sel.value = f.value;
+    sel.addEventListener("change", () => setSetting(f, sel.value));
+    return sel;
+  }
+  const number = f.kind === "number";
+  const input = el("input", Object.assign(
+    { class: "field-input setting-input" + (number ? " setting-num" : ""), value: f.value, "data-keep": keep, "data-setting": f.key, "aria-label": f.label, spellcheck: "false", placeholder: f.placeholder || "" },
+    number ? { type: "number", min: String(f.min), max: String(f.max), step: String(f.step) } : { type: "text" }));
+  const send = () => { if (input.value !== f.value) setSetting(f, input.value); };
+  input.addEventListener("change", send);
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); send(); } });
+  if (!number) return input;
+  return el("span", { class: "setting-unit" }, f.unit === "$" ? el("span", { class: "muted" }, "$") : null, input, f.unit !== "$" ? el("span", { class: "muted" }, f.unit) : null);
+}
+
+// A row to add to (a price, a mount's level): typed, then Add.
+function settingAdd(f) {
+  const input = el("input", { type: "text", class: "field-input setting-input", placeholder: f.placeholder, "data-keep": "add-" + f.key, "data-setting": f.key, "aria-label": f.label, spellcheck: "false" });
+  const add = () => { if (input.value.trim()) { setSetting(f, input.value); input.value = ""; } };
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); add(); } });
+  return el("div", { class: "row" }, input, button("Add", "btn-secondary btn-sm", add));
+}
+
+function settingRow(f) {
+  const adding = f.key.endsWith(":+");
+  return el("div", { class: "setting", "data-key": f.key },
+    el("div", { class: "setting-text" }, el("div", { class: "setting-label" }, f.label), el("div", { class: "muted small" }, f.about)),
+    el("div", { class: "setting-control" },
+      adding ? settingAdd(f) : settingControl(f),
+      f.removable ? button("Remove", "btn-ghost-danger btn-sm", () => setSetting(f, ""), { title: `Remove ${f.label}`, "aria-label": `Remove ${f.label}` }) : null));
+}
+
+// The question the form is asking (a raised cap, a removal), where it was
+// asked: Spend for a cap, Connections for a removal.
+function settingConfirm(c) {
+  const yes = c.kind === "raise"
+    ? () => act({ do: "set", key: c.key, value: c.value, confirmed: true })
+    : () => act({ do: "remove_connection", connection: c.key, confirmed: true });
+  const [ask, more] = c.question.split(/\? (.*)/s);
+  return el("div", { class: "card card-warn setting-confirm", role: "alertdialog", "aria-label": ask + "?" },
+    el("strong", {}, ask + "?"),
+    more ? el("div", {}, more) : null,
+    el("div", { class: "row" },
+      button(c.kind === "raise" ? "Raise it" : "Remove it", c.kind === "raise" ? "btn-primary" : "btn-danger", yes),
+      button("Keep it", "btn-ghost", () => act({ do: "settings_cancel" }))));
+}
+
+// A section's settings, with its question and the last note when they're
+// this section's. `skip` leaves out rows drawn elsewhere (connections).
+function settingsCard(form, section, skip) {
+  if (!form) return null;
+  const rows = form.fields.filter((f) => f.section === section && !(skip && skip(f)));
+  const asking = form.confirm && (form.confirm.kind === "raise" ? "spend" : "connections") === section ? form.confirm : null;
+  const noted = !form.confirm && ui.settings.last === section ? noteLine(form.note) : null;
+  if (!rows.length && !asking && !noted) return null;
+  return el("div", { class: "stack" },
+    asking ? settingConfirm(asking) : null,
+    rows.length ? el("div", { class: "card settings-card", "data-section": section }, rows.map(settingRow)) : null,
+    noted);
+}
+
+// A connection's address, edited in place.
+function addressForm(c, form) {
+  const f = form && form.fields.find((x) => x.key === "connection:" + c.name);
+  const input = el("input", { type: "text", class: "field-input", value: c.base_url, "data-keep": "addr-" + c.name, "aria-label": `Address of ${c.name}`, spellcheck: "false" });
+  const save = () => {
+    if (f) setSetting(f, input.value, "connections");
+    ui.settings.addrFor = null;
+  };
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") save(); if (ev.key === "Escape") { ui.settings.addrFor = null; redraw(); } });
+  setTimeout(() => input.focus(), 0);
+  return el("div", { class: "row" }, input, button("Save", "btn-primary", save), button("Cancel", "btn-ghost", () => { ui.settings.addrFor = null; redraw(); }));
 }
 
 // Bring a section into view when it was asked for (search, /observer).
@@ -966,29 +1062,50 @@ function drawSettings(s, a) {
       c.key && c.kind !== "local" ? button("Replace key", "btn-ghost", () => { st.keyFor = c.name; redraw(); }) : null,
       c.key ? button("Check key", "btn-ghost", () => act({ do: "verify", connection: c.name })) : null,
       el("span", { class: "fill" }),
-      c.key && c.key.includes("keys/") ? button("Forget key", "btn-ghost-danger", async () => { if (await confirmBox(`Forget the key for ${c.name}?`, "Its file in ~/.reeve/keys is deleted.", "Forget", true)) act({ do: "forget_key", connection: c.name }); }) : null)));
+      c.key && c.key.includes("keys/") ? button("Forget key", "btn-ghost-danger", async () => { if (await confirmBox(`Forget the key for ${c.name}?`, "Its file in ~/.reeve/keys is deleted.", "Forget", true)) act({ do: "forget_key", connection: c.name }); }) : null),
+    // Its address, and removing it: the TUI's /settings → Connections.
+    st.addrFor === c.name ? addressForm(c, a.form) : el("div", { class: "row" },
+      button("Edit address", "btn-ghost btn-sm", () => { st.addrFor = c.name; redraw(); }),
+      !c.active ? button("Remove", "btn-ghost-danger btn-sm", () => { st.last = "connections"; act({ do: "remove_connection", connection: c.name }); }, { "aria-label": `Remove ${c.name}` }) : null)));
   focusSection(a.focus);
   const jump = (id) => () => showSection(id);
+  const form = a.form;
+  const isConn = (f) => f.key.startsWith("connection:");
+  // The sections: the page's own, then any the form adds (Appearance).
+  const nav = [["connections", "Connections"], ["observer", "Observer"], ["privacy", "Privacy"], ["approvals", "Approvals"], ["spend", "Spend"]];
+  for (const [id, title] of form ? form.sections : []) if (!nav.some(([n]) => n === id)) nav.push([id, title]);
+  if (!nav.some(([n]) => n === "updates")) nav.push(["updates", "Updates"]);
+  const extra = (form ? form.sections : []).filter(([id]) => !["connections", "observer", "privacy", "approvals", "spend", "updates"].includes(id));
   return el("div", { class: "area" },
-    head("Settings", "Model connections, reeved and the drafter, privacy, approvals and what Reeve may spend.",
+    head("Settings", "Model connections, reeved and the drafter, privacy, approvals, what Reeve may spend, and updates.",
       el("div", { class: "seg", role: "navigation", "aria-label": "Settings sections" },
-        [["connections", "Connections"], ["observer", "Observer"], ["privacy", "Privacy"], ["approvals", "Approvals"]].map(([id, text]) =>
+        nav.map(([id, text]) =>
           el("button", { type: "button", class: "seg-btn", onclick: jump(id) }, text)))),
     el("h3", { class: "section", id: "sec-connections" }, "Connections"),
     a.models ? modelPicker(a.models) : null,
+    // Removing a connection asks here, above the cards.
+    form && form.confirm && form.confirm.kind === "remove" ? settingConfirm(form.confirm) : null,
     el("div", { class: "stack" }, conns),
     addForm(a.kinds),
-    a.observer ? el("h3", { class: "section", id: "sec-observer" }, "Observer: reeved and the drafter") : null,
+    settingsCard(form && Object.assign({}, form, { confirm: null }), "connections", isConn),
+    el("h3", { class: "section", id: "sec-observer" }, "Observer: reeved, the drafter and notifications"),
     a.observer ? observerSection(s, a.observer, a.drafter_models) : null,
+    settingsCard(form, "observer"),
     a.privacy ? el("h3", { class: "section", id: "sec-privacy" }, "Privacy") : null,
     a.privacy ? privacySection(a.privacy) : null,
+    settingsCard(form, "privacy"),
     el("h3", { class: "section", id: "sec-approvals" }, "Approvals"),
     el("div", { class: "card" },
       el("div", { class: "card-head" }, toggle(a.yolo, () => act({ do: "yolo" }), "YOLO"), el("strong", {}, "YOLO: approve without asking"), el("span", { class: "fill" }), a.yolo ? el("span", { class: "pill pill-warn" }, "on") : null),
-      el("p", { class: "muted" }, "For this session only. T0–T2 steps run without asking; the safeguard floor (T3) still asks, every step still gets a receipt, and snapshots are still taken."),
-      el("div", { class: "muted small" }, a.auto_undo ? "Changes Reeve can undo run without asking ([approvals] undoable = true in config.toml)." : "Changes Reeve can undo still ask ([approvals] undoable in config.toml).")),
-    el("h3", { class: "section" }, "Spending caps"),
-    el("div", { class: "card" }, el("div", { class: "muted" }, `Today ${usd(s.spend.today_usd)}${s.spend.daily_cap ? " of " + usd(s.spend.daily_cap) : " (no daily cap)"} · this month ${usd(s.spend.month_usd)}${s.spend.monthly_cap ? " of " + usd(s.spend.monthly_cap) : " (no monthly cap)"}. Caps are set in ~/.reeve/config.toml under [spend].`)));
+      el("p", { class: "muted" }, "For this session only, and never saved. T0–T2 steps run without asking; the safeguard floor (T3) still asks, every step still gets a receipt, and snapshots are still taken.")),
+    settingsCard(form, "approvals"),
+    el("h3", { class: "section", id: "sec-spend" }, "Spend"),
+    el("div", { class: "card" }, el("div", { class: "muted" }, `Today ${usd(s.spend.today_usd)}${s.spend.daily_cap ? " of " + usd(s.spend.daily_cap) : " (no daily cap)"} · this month ${usd(s.spend.month_usd)}${s.spend.monthly_cap ? " of " + usd(s.spend.monthly_cap) : " (no monthly cap)"}. Lowering a cap saves at once; raising one asks first.`)),
+    settingsCard(form, "spend"),
+    ...extra.flatMap(([id, title]) => [el("h3", { class: "section", id: "sec-" + id }, title), settingsCard(form, id)]),
+    el("h3", { class: "section", id: "sec-updates" }, "Updates"),
+    settingsCard(form, "updates"),
+    form ? el("div", { class: "muted small" }, "Saved in ~/.reeve/settings.toml, over ~/.reeve/config.toml (which Reeve never rewrites). The terminal's /settings changes the same values.") : null);
 }
 
 // ── what a message is about ───────────────────────────────────────────────

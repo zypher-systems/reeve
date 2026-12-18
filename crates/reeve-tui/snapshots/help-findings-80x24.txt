@@ -19,6 +19,6 @@
   │  c                  copy the selected change's target                    │
  ▝│  v                  verify the chain of receipts                         │▘
  ▗│                                                                          │▖
-  │   ↑↓ pgup pgdn  scroll   tab  next section   esc ?  close  68–82 of 174  │
+  │   ↑↓ pgup pgdn  scroll   tab  next section   esc ?  close  68–82 of 183  │
   ╰──────────────────────────────────────────────────────────────────────────╯
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

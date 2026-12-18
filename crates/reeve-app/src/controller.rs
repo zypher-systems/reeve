@@ -799,6 +799,7 @@ impl App {
             "/ledger" => self.go(view, Screen::Chat),
             "/observer" => self.open_observer(view),
             "/privacy" => self.open_privacy(view),
+            "/settings" => self.open_settings(view),
             "/report" => {
                 view.push_transient("Drawing the state of the machine (last 7 days)…");
                 let _ = self.work.send(Work::Report);
@@ -1392,6 +1393,21 @@ impl App {
                 });
                 self.connect(view);
             }
+            Action::SetSetting {
+                key,
+                value,
+                confirmed,
+            } => self.set_setting(view, &key, &value, confirmed),
+            Action::RemoveConnection { name, confirmed } => {
+                self.remove_connection(view, &name, confirmed);
+            }
+            Action::SettingsCancel => {
+                if let Some(p) = settings_panel(view) {
+                    if p.confirm.take().is_some() {
+                        p.note = Some(Ok("kept as it was".into()));
+                    }
+                }
+            }
             Action::AddConnection { name, conn } => {
                 if self.cfg.connections.contains_key(&name) {
                     if let Some(Overlay::Add(f)) = view.overlays.last_mut() {
@@ -1404,6 +1420,9 @@ impl App {
                 view.overlays.pop();
                 self.edit_settings(view, |s| {
                     s.connections.insert(name.clone(), conn.clone());
+                    // A name removed before comes back as this one.
+                    s.removed_connections.remove(&name);
+                    s.connection_urls.remove(&name);
                 });
                 if let Some(Overlay::Providers(p)) = view.overlays.last_mut() {
                     if let Some(i) = p.rows.iter().position(|r| r.name == name) {
@@ -1492,7 +1511,139 @@ impl App {
             Ok(cfg) => self.cfg = cfg,
             Err(e) => view.push(Speaker::Error, e.to_string()),
         }
+        // What the screens show of the settings follows them.
+        view.auto_undo = self.cfg.approvals.undoable;
+        view.caps = Caps {
+            session: self.cfg.spend.session_usd,
+            daily: self.cfg.spend.daily_usd,
+            monthly: self.cfg.spend.monthly_usd,
+        };
+        let fields = crate::settings::fields(&self.cfg);
+        for o in &mut view.overlays {
+            if let Overlay::Settings(p) = o {
+                p.refresh(fields.clone());
+            }
+        }
         self.refresh_providers(view);
+    }
+
+    /// `/settings`: every setting config.toml has, by section.
+    pub fn open_settings(&self, view: &mut View) {
+        view.overlays.push(Overlay::Settings(Box::new(
+            crate::settings::SettingsPanel::new(crate::settings::fields(&self.cfg)),
+        )));
+    }
+
+    /// Say how a change in `/settings` went: on its panel, or in the chat
+    /// when none is open.
+    fn settings_note(&self, view: &mut View, note: Result<String, String>) {
+        match settings_panel(view) {
+            Some(p) => p.note = Some(note),
+            None => match note {
+                Ok(t) => view.push(Speaker::System, t),
+                Err(t) => view.push(Speaker::Error, t),
+            },
+        }
+    }
+
+    /// Change one setting, checked by [`crate::settings::validate`] (the
+    /// same check for both front ends) and kept in `settings.toml`. A
+    /// raised spend cap is asked about first, with what's been spent.
+    pub fn set_setting(&mut self, view: &mut View, key: &str, value: &str, confirmed: bool) {
+        use crate::settings::{Change, Confirm};
+        let change = match crate::settings::validate(&self.cfg, key, value) {
+            Ok(c) => c,
+            Err(e) => return self.settings_note(view, Err(e)),
+        };
+        // A yes counts only for the question on screen: the same cap, the
+        // same value (so no front end can raise a cap without asking).
+        let asked = settings_panel(view).and_then(|p| p.confirm.clone());
+        let confirmed = confirmed
+            && matches!(&asked, Some(Confirm::Raise { key: k, value: v, .. }) if k == key && v == value);
+        if !confirmed {
+            if let Some((cap, from, to)) = change.raise(&self.cfg) {
+                let ask = Confirm::Raise {
+                    key: key.to_string(),
+                    value: value.to_string(),
+                    cap,
+                    from,
+                    to,
+                    today: view.totals.today.usd,
+                    month: view.totals.month.usd,
+                    session: view.session.usd,
+                };
+                match settings_panel(view) {
+                    Some(p) => {
+                        p.edit = None;
+                        p.note = None;
+                        p.confirm = Some(ask);
+                    }
+                    None => view.push(
+                        Speaker::Error,
+                        format!("Raising the {} asks first: open /settings.", cap.name()),
+                    ),
+                }
+                return;
+            }
+        }
+        let cfg = self.cfg.clone();
+        if let Err(e) = Settings::modify(&self.home, |s| change.apply(s, &cfg)) {
+            return self.settings_note(view, Err(format!("couldn't save settings: {e}")));
+        }
+        self.reload(view);
+        // The agent reads it: rebuilt for the next request.
+        if change.reconnects() && view.ready {
+            self.connect(view);
+        }
+        if change == Change::Tray(true) {
+            start_tray();
+        }
+        if let Some(p) = settings_panel(view) {
+            p.edit = None;
+            p.confirm = None;
+        }
+        self.settings_note(view, Ok(format!("saved: {}", change.said())));
+    }
+
+    /// Remove a connection (not the one in use, nor the drafter's), and
+    /// its stored key. Asks first unless `confirmed`.
+    pub fn remove_connection(&mut self, view: &mut View, name: &str, confirmed: bool) {
+        if let Err(e) = crate::settings::check_removal(&self.cfg, name) {
+            return self.settings_note(view, Err(e));
+        }
+        let confirmed = confirmed
+            && settings_panel(view).is_some_and(|p| {
+                p.confirm == Some(crate::settings::Confirm::Remove(name.to_string()))
+            });
+        if !confirmed {
+            match settings_panel(view) {
+                Some(p) => {
+                    p.edit = None;
+                    p.note = None;
+                    p.confirm = Some(crate::settings::Confirm::Remove(name.to_string()));
+                }
+                None => view.push(
+                    Speaker::Error,
+                    "Removing a connection asks first: open /settings.",
+                ),
+            }
+            return;
+        }
+        if let Err(e) = Settings::modify(&self.home, |s| {
+            crate::settings::remove_connection(s, name);
+        }) {
+            return self.settings_note(view, Err(format!("couldn't save settings: {e}")));
+        }
+        let key = match config::remove_secret_at(&self.home, name) {
+            Ok(true) => " and its stored key",
+            _ => "",
+        };
+        self.catalog.remove(name);
+        self.reload(view);
+        if let Some(p) = settings_panel(view) {
+            p.confirm = None;
+        }
+        self.settings_note(view, Ok(format!("removed {name}{key}")));
     }
 
     /// Tell the worker to (re)build the agent from the current config.
@@ -2768,6 +2919,27 @@ fn csv_text(s: &str) -> std::borrow::Cow<'_, str> {
         Cow::Owned(format!("\"{}\"", s.replace('"', "\"\"")))
     } else {
         s
+    }
+}
+
+/// The `/settings` panel, if one is open.
+fn settings_panel(view: &mut View) -> Option<&mut crate::settings::SettingsPanel> {
+    view.overlays.iter_mut().rev().find_map(|o| match o {
+        Overlay::Settings(p) => Some(&mut **p),
+        _ => None,
+    })
+}
+
+/// The tray icon was turned on: show it now, where the window is installed
+/// and reeved runs (as `reeve tray on` does). Never from tests: they'd
+/// start the icon on the machine running them.
+fn start_tray() {
+    #[cfg(not(test))]
+    {
+        use reeve_observer::service;
+        if service::tray_installed() && service::state() == "active" {
+            let _ = service::tray_start();
+        }
     }
 }
 
@@ -4905,5 +5077,232 @@ mod tests {
             assert_eq!(r[8], usd[i]);
             assert_eq!(r[9], if i == 1 { "1" } else { "0" });
         }
+    }
+
+    // ── /settings ───────────────────────────────────────────────────────────
+
+    fn settings_app(dir: &std::path::Path) -> (App, View) {
+        std::fs::write(
+            dir.join("config.toml"),
+            "[spend]\ndaily_usd = 5.0\nmonthly_usd = 50.0\n",
+        )
+        .unwrap();
+        let (mut app, _rx) = app(dir);
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.reload(&mut view);
+        app.command(&mut view, "/settings");
+        (app, view)
+    }
+
+    fn panel(view: &View) -> &crate::settings::SettingsPanel {
+        match view.overlays.last() {
+            Some(Overlay::Settings(p)) => p,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn set(app: &mut App, view: &mut View, key: &str, value: &str) {
+        app.perform(
+            view,
+            Action::SetSetting {
+                key: key.into(),
+                value: value.into(),
+                confirmed: false,
+            },
+        );
+    }
+
+    #[test]
+    fn each_setter_saves_and_takes_effect() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = settings_app(dir.path());
+        let config = std::fs::read(dir.path().join("config.toml")).unwrap();
+        for (key, value) in [
+            ("spend.daily_usd", "2"),
+            ("spend.session_usd", "0.5"),
+            ("spend.warn_usd", "0.25"),
+            ("privacy.terms", "acme, project-x"),
+            ("observer.notify", "off"),
+            ("observer.notify_findings", "on"),
+            ("observer.notify_every_minutes", "15"),
+            ("observer.disk_warn", "80"),
+            ("disk_warn:+", "/home 95"),
+            ("observer.temp_warn", "85"),
+            ("approvals.undoable", "on"),
+            ("approvals.password_minutes", "0"),
+            ("snapshots.enabled", "off"),
+            ("memory.survey", "off"),
+            ("memory.auto_reflect", "off"),
+            ("updates.check", "off"),
+            ("reasoning", "high"),
+            ("pricing:+", "my/model 1 2"),
+            ("tray.enabled", "off"),
+            ("connection:openai", "https://proxy.example.com/v1/"),
+        ] {
+            set(&mut app, &mut view, key, value);
+            let note = panel(&view).note.clone();
+            assert!(
+                matches!(&note, Some(Ok(t)) if t.starts_with("saved")),
+                "{key}={value}: {note:?}"
+            );
+        }
+        let c = &app.cfg;
+        assert_eq!(
+            (c.spend.daily_usd, c.spend.session_usd, c.spend.warn_usd),
+            (2.0, 0.5, 0.25)
+        );
+        assert_eq!(c.spend.monthly_usd, 50.0, "config.toml's, untouched");
+        assert_eq!(c.privacy.terms, ["acme", "project-x"]);
+        assert!(!c.observer.notify && c.observer.notify_findings);
+        assert_eq!(c.observer.notify_every_minutes, 15);
+        assert_eq!(c.observer.disk_warn_for("/"), 0.8);
+        assert_eq!(c.observer.disk_warn_for("/home"), 0.95);
+        assert_eq!(c.observer.temp_warn, 85.0);
+        assert!(c.approvals.undoable && !c.approvals.yolo);
+        assert_eq!(c.approvals.password_minutes, 0);
+        assert!(!c.snapshots.enabled && !c.memory.survey && !c.memory.auto_reflect);
+        assert!(!c.updates.check && !c.tray.enabled);
+        assert_eq!(c.reasoning_effort().as_deref(), Some("high"));
+        assert!(c.pricing.contains_key("my/model"));
+        assert_eq!(
+            c.connections["openai"].base_url,
+            "https://proxy.example.com/v1"
+        );
+        // What the screens show follows.
+        assert!(view.auto_undo);
+        assert_eq!((view.caps.daily, view.caps.session), (2.0, 0.5));
+        // The form shows the new values.
+        let shown = |k: &str| {
+            panel(&view)
+                .fields
+                .iter()
+                .find(|f| f.key == k)
+                .map(|f| f.value.clone())
+        };
+        assert_eq!(shown("observer.disk_warn").as_deref(), Some("80"));
+        assert_eq!(shown("disk_warn:/home").as_deref(), Some("95"));
+        assert_eq!(shown("pricing:my/model").as_deref(), Some("1 / 2"));
+        // Taking a row away.
+        set(&mut app, &mut view, "disk_warn:/home", "");
+        set(&mut app, &mut view, "pricing:my/model", "");
+        assert!(app.cfg.observer.disk_warn_mounts.is_empty());
+        assert!(!app.cfg.pricing.contains_key("my/model"));
+        // config.toml is never written.
+        assert_eq!(
+            std::fs::read(dir.path().join("config.toml")).unwrap(),
+            config
+        );
+    }
+
+    #[test]
+    fn a_refused_value_keeps_the_typing_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = settings_app(dir.path());
+        if let Some(Overlay::Settings(p)) = view.overlays.last_mut() {
+            p.show(crate::settings::Section::Observer);
+            p.edit = Some("200".into());
+        }
+        set(&mut app, &mut view, "observer.temp_warn", "200");
+        let p = panel(&view);
+        assert!(
+            matches!(&p.note, Some(Err(e)) if e.contains("between 40 and 120")),
+            "{:?}",
+            p.note
+        );
+        assert_eq!(p.edit.as_deref(), Some("200"));
+        assert_eq!(app.cfg.observer.temp_warn, 90.0);
+        assert!(!reeve_core::settings::Settings::path(dir.path()).exists());
+    }
+
+    #[test]
+    fn raising_a_cap_asks_with_todays_spend_and_lowering_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = settings_app(dir.path());
+        view.totals.today.usd = 1.25;
+        set(&mut app, &mut view, "spend.daily_usd", "20");
+        let p = panel(&view);
+        let q = p.confirm.as_ref().expect("asks").question();
+        assert!(
+            q.contains("from $5.00 to $20.00") && q.contains("$1.25 today"),
+            "{q}"
+        );
+        assert_eq!(app.cfg.spend.daily_usd, 5.0, "not yet");
+        // No: kept.
+        app.perform(&mut view, Action::SettingsCancel);
+        assert!(panel(&view).confirm.is_none());
+        assert_eq!(app.cfg.spend.daily_usd, 5.0);
+        // Turning it off is a raise too; y says yes.
+        set(&mut app, &mut view, "spend.daily_usd", "0");
+        let q = panel(&view).confirm.as_ref().unwrap().question();
+        assert!(q.contains("no cap at all"), "{q}");
+        app.on_key(
+            &mut view,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
+        assert_eq!(app.cfg.spend.daily_usd, 0.0);
+        // A yes for a question never asked is a question.
+        app.perform(
+            &mut view,
+            Action::SetSetting {
+                key: "spend.monthly_usd".into(),
+                value: "500".into(),
+                confirmed: true,
+            },
+        );
+        assert!(panel(&view).confirm.is_some());
+        assert_eq!(app.cfg.spend.monthly_usd, 50.0);
+        app.perform(&mut view, Action::SettingsCancel);
+        // Lowering saves at once.
+        set(&mut app, &mut view, "spend.monthly_usd", "10");
+        assert!(panel(&view).confirm.is_none());
+        assert_eq!(app.cfg.spend.monthly_usd, 10.0);
+    }
+
+    #[test]
+    fn removing_a_connection_asks_and_takes_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = settings_app(dir.path());
+        config::store_secret_at(dir.path(), "openai", "sk-test").unwrap();
+        let remove = |app: &mut App, view: &mut View, name: &str, confirmed| {
+            app.perform(
+                view,
+                Action::RemoveConnection {
+                    name: name.into(),
+                    confirmed,
+                },
+            );
+        };
+        remove(&mut app, &mut view, "openai", true);
+        assert!(
+            panel(&view).confirm.is_some(),
+            "a yes nobody was asked for asks"
+        );
+        assert!(app.cfg.connections.contains_key("openai"));
+        app.perform(&mut view, Action::SettingsCancel);
+        remove(&mut app, &mut view, "openai", false);
+        assert!(panel(&view).confirm.is_some());
+        assert!(app.cfg.connections.contains_key("openai"), "not yet");
+        remove(&mut app, &mut view, "openai", true);
+        assert!(!app.cfg.connections.contains_key("openai"));
+        assert!(!dir.path().join("keys/openai").exists());
+        assert!(
+            panel(&view)
+                .fields
+                .iter()
+                .all(|f| f.key != "connection:openai")
+        );
+        // The one in use can't go.
+        remove(&mut app, &mut view, "openrouter", true);
+        assert!(matches!(&panel(&view).note, Some(Err(e)) if e.contains("in use")));
+        assert!(app.cfg.connections.contains_key("openrouter"));
+        // Added again by name, it's back.
+        app.perform(
+            &mut view,
+            Action::AddConnection {
+                name: "openai".into(),
+                conn: config::connection_template("openai").unwrap(),
+            },
+        );
+        assert!(app.cfg.connections.contains_key("openai"));
     }
 }

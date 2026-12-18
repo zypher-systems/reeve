@@ -736,6 +736,105 @@ const tests = {
     eq(c.querySelectorAll(".entry-system").length, 1, "the line");
   },
 
+  // #34: Settings' read-only cards are forms, the same fields as the
+  // TUI's /settings, each sending what was typed for the controller's check.
+  async settings_sections_are_forms_that_send_what_is_typed() {
+    const s = clone(BASE);
+    s.open = "settings";
+    s.area = clone(SETTINGS_AREA);
+    draw(s, true);
+    const c = $("content");
+    for (const id of ["connections", "privacy", "approvals", "spend", "observer", "updates"]) ok(c.querySelector("#sec-" + id), "section " + id);
+    const navs = [...c.querySelectorAll('[aria-label="Settings sections"] .seg-btn')].map((b) => b.textContent);
+    for (const want of ["Spend", "Updates", "Approvals"]) ok(navs.includes(want), want + " in " + navs.join(", "));
+    ok(!c.textContent.includes("set in ~/.reeve/config.toml") && !c.textContent.includes("config.toml under"), "no read-only config.toml cards");
+    // Each section's rows, with the controls their kinds ask for.
+    const row = (key) => c.querySelector(`.setting[data-key="${CSS.escape(key)}"]`);
+    for (const key of ["spend.daily_usd", "spend.warn_usd", "privacy.terms", "observer.notify", "observer.disk_warn", "disk_warn:/home", "observer.temp_warn", "approvals.undoable", "approvals.password_minutes", "snapshots.enabled", "memory.survey", "updates.check", "reasoning", "tray.enabled", "pricing:my/model"]) ok(shown(row(key)), key + " shows");
+    ok(!row("connection:openai"), "a connection's address is on its card, not a row");
+    eq(row("spend.daily_usd").querySelector("input").value, "5", "the cap");
+    ok(row("spend.daily_usd").textContent.includes("$"), "in dollars");
+    ok(row("observer.temp_warn").textContent.includes("°C"), "in degrees");
+    eq(row("reasoning").querySelector("select").value, "medium", "a choice");
+    ok(row("updates.check").querySelector('input[role="switch"]').checked, "a switch, on");
+    // A number typed and committed is sent as typed.
+    __calls.length = 0;
+    const cap = row("spend.daily_usd").querySelector("input");
+    cap.value = "7.5";
+    cap.dispatchEvent(new Event("change"));
+    const sets = () => __calls.filter((x) => x.cmd === "act" && x.args.action.do === "set").map((x) => x.args.action);
+    eq(sets(), [{ do: "set", key: "spend.daily_usd", value: "7.5" }], "the cap");
+    // A switch sends on or off; a choice its value.
+    __calls.length = 0;
+    row("updates.check").querySelector("input").click();
+    const sel = row("reasoning").querySelector("select");
+    sel.value = "high";
+    sel.dispatchEvent(new Event("change"));
+    eq(sets(), [{ do: "set", key: "updates.check", value: "off" }, { do: "set", key: "reasoning", value: "high" }], "switch and choice");
+    // Words to mask: text, sent on Enter.
+    __calls.length = 0;
+    const terms = row("privacy.terms").querySelector("input");
+    terms.value = "acme, project-x";
+    press(terms, "Enter");
+    eq(sets(), [{ do: "set", key: "privacy.terms", value: "acme, project-x" }], "terms");
+    // A mount's level and a price are added, and taken away.
+    __calls.length = 0;
+    const addMount = row("disk_warn:+").querySelector("input");
+    addMount.value = "/var 85";
+    row("disk_warn:+").querySelector("button").click();
+    row("pricing:my/model").querySelector(".btn-ghost-danger").click();
+    eq(sets(), [{ do: "set", key: "disk_warn:+", value: "/var 85" }, { do: "set", key: "pricing:my/model", value: "" }], "add and remove");
+    eq(addMount.value, "", "the add box empties");
+    // A connection's address is edited on its card, and it can be removed.
+    __calls.length = 0;
+    const card = [...c.querySelectorAll(".card")].find((x) => x.querySelector(".card-head strong") && x.querySelector(".card-head strong").textContent === "openai");
+    [...card.querySelectorAll("button")].find((b) => b.textContent === "Edit address").click();
+    const addr = $("content").querySelector('[data-keep="addr-openai"]');
+    ok(addr, "the address box");
+    addr.value = "https://proxy.example.com/v1";
+    press(addr, "Enter");
+    eq(sets(), [{ do: "set", key: "connection:openai", value: "https://proxy.example.com/v1" }], "address");
+    draw(s, true);
+    const card2 = [...$("content").querySelectorAll(".card")].find((x) => x.querySelector(".card-head strong") && x.querySelector(".card-head strong").textContent === "openai");
+    __calls.length = 0;
+    card2.querySelector('[aria-label="Remove openai"]').click();
+    eq(__calls.filter((x) => x.cmd === "act").map((x) => x.args.action), [{ do: "remove_connection", connection: "openai" }], "remove asks the controller, which asks you");
+  },
+
+  async settings_asks_before_a_raise_and_shows_a_refusal() {
+    const s = clone(BASE);
+    s.open = "settings";
+    s.area = clone(SETTINGS_AREA);
+    s.area.form.confirm = { kind: "raise", key: "spend.daily_usd", value: "20", question: "Raise the daily cap from $5.00 to $20.00? Spent so far: $1.25 today, $9.50 this month, $0.10 this session." };
+    draw(s, true);
+    const box = $("content").querySelector(".setting-confirm");
+    ok(shown(box), "the question shows");
+    ok(box.compareDocumentPosition($("sec-spend")) & Node.DOCUMENT_POSITION_PRECEDING, "in Spend");
+    ok(box.textContent.includes("$1.25 today"), "with today's spend");
+    __calls.length = 0;
+    [...box.querySelectorAll("button")].find((b) => b.textContent === "Raise it").click();
+    [...box.querySelectorAll("button")].find((b) => b.textContent === "Keep it").click();
+    eq(__calls.filter((x) => x.cmd === "act").map((x) => x.args.action), [{ do: "set", key: "spend.daily_usd", value: "20", confirmed: true }, { do: "settings_cancel" }], "yes and no");
+    // A removal asks above the connections.
+    s.area.form.confirm = { kind: "remove", key: "openai", value: "", question: "Remove the connection openai? Its stored key in ~/.reeve/keys is deleted too; config.toml isn't changed." };
+    draw(s, true);
+    const rm = $("content").querySelector(".setting-confirm");
+    ok(rm.compareDocumentPosition($("sec-observer")) & Node.DOCUMENT_POSITION_FOLLOWING, "in Connections");
+    __calls.length = 0;
+    [...rm.querySelectorAll("button")].find((b) => b.textContent === "Remove it").click();
+    eq(__calls.filter((x) => x.cmd === "act").map((x) => x.args.action), [{ do: "remove_connection", connection: "openai", confirmed: true }], "remove");
+    // A refusal shows in the section the change was made in.
+    s.area.form.confirm = null;
+    s.area.form.note = { ok: false, text: "the temperature warning must be between 40 and 120 °C" };
+    ui.settings.last = "observer";
+    draw(s, true);
+    const notes = [...$("content").querySelectorAll(".area-note.err")].map((n) => n.textContent);
+    eq(notes, ["the temperature warning must be between 40 and 120 °C"], "one note");
+    const note = $("content").querySelector(".area-note.err");
+    ok(note.compareDocumentPosition($("sec-observer")) & Node.DOCUMENT_POSITION_PRECEDING, "after Observer's heading");
+    ok(note.compareDocumentPosition($("sec-privacy")) & Node.DOCUMENT_POSITION_FOLLOWING, "before Privacy's");
+  },
+
   // #26 and #106: GitHub's short delimiters make a table, colons align
   // its columns, and a pipe inside code or escaped stays in its cell.
   async a_reply_table_takes_short_delimiters_and_lines_up() {

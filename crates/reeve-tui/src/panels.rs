@@ -58,6 +58,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
             area.height.saturating_sub(4),
         ),
         Overlay::Help(_) => (area.width.saturating_sub(4).min(100), area.height),
+        Overlay::Settings(_) => crate::settings::size(area),
         Overlay::Spend(_)
         | Overlay::System(_)
         | Overlay::Everything(_)
@@ -89,6 +90,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
         Overlay::Everything(_) => "everything",
         Overlay::Needs(_) => "needs you",
         Overlay::OrderForm(_) => "standing order",
+        Overlay::Settings(_) => "settings",
     };
     let block = panel(title, t, true);
     let inner = block.inner(r);
@@ -112,6 +114,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
         Overlay::Privacy(p) => privacy(f, inner, p, t),
         Overlay::Orders(_) => {}
         Overlay::Help(h) => help(f, inner, h, t),
+        Overlay::Settings(p) => crate::settings::draw(f, inner, p, t),
         Overlay::Spend(_)
         | Overlay::System(_)
         | Overlay::Everything(_)
@@ -855,7 +858,7 @@ fn privacy(f: &mut Frame, r: Rect, p: &crate::overlay::PrivacyPanel, t: &Theme) 
         ))),
         None => lines.push(Line::from(Span::styled(
             truncate(
-                "Pattern matching, not a guarantee. Add your own terms in config.toml [privacy].",
+                "Pattern matching, not a guarantee. Add your own words to mask in /settings.",
                 w,
             ),
             t.ghost(),

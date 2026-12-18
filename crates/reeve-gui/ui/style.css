@@ -755,6 +755,18 @@ select.field-input { padding: 6px 8px; }
 .picker { border-color: rgba(56, 189, 248, 0.45); }
 .picker-list { max-height: 360px; overflow-y: auto; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+
+/* Settings' form: a row per setting, what it does under its name, the
+   control at the right. */
+.settings-card { gap: 0; padding-top: 6px; padding-bottom: 6px; }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 10px 0; border-top: 1px solid var(--border); }
+.setting:first-child { border-top: 0; }
+.setting-label { color: var(--fg); font-weight: 500; }
+.setting-control { display: flex; align-items: center; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.setting-control .setting-input { width: 240px; flex: none; }
+.setting-control .setting-num { width: 96px; min-width: 0; flex: none; text-align: right; }
+.setting-unit { display: inline-flex; align-items: center; gap: 6px; }
+.setting-confirm strong { color: var(--warn); }
 .form-grid label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
 
 .ctx { position: fixed; z-index: 40; min-width: 200px; background: var(--raised); border: 1px solid var(--border); border-radius: 10px; padding: 4px; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45); }

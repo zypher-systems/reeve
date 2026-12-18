@@ -417,6 +417,28 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        id: "settings",
+        title: "Settings (/settings)",
+        at: &[],
+        keys: &[
+            k("tab backtab left right", "", "the next, the last section"),
+            k("up down j k", "", "the setting"),
+            k(
+                "enter space",
+                "",
+                "turn it on or off, the next choice, or type it",
+            ),
+            k("enter", "", "while typing: save it"),
+            k("esc", "", "while typing: drop it; else close"),
+            k(
+                "d delete",
+                "",
+                "remove a connection, a price, a mount's level",
+            ),
+            k("y n", "", "answer the question (a raised cap, a removal)"),
+        ],
+    },
+    Section {
         id: "order-form",
         title: "A standing order's form",
         at: &[],

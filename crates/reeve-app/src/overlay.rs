@@ -59,6 +59,10 @@ pub const COMMANDS: &[Command] = &[
         about: "what the model sees; OpenRouter routing",
     },
     Command {
+        name: "/settings",
+        about: "spend caps, approvals, notifications, thresholds, updates",
+    },
+    Command {
         name: "/memory",
         about: "what Reeve knows: facts, runbooks, preferences",
     },
@@ -262,6 +266,25 @@ pub enum Action {
     OpenReport,
     /// Write the statement shown to a CSV file.
     ExportSpend,
+    /// Change one setting (see [`crate::settings::validate`]). A raised
+    /// spend cap asks first unless `confirmed`.
+    SetSetting {
+        /// The field's key.
+        key: String,
+        /// What was typed or picked.
+        value: String,
+        /// The raise was confirmed.
+        confirmed: bool,
+    },
+    /// Remove a connection; asks first unless `confirmed`.
+    RemoveConnection {
+        /// Its name.
+        name: String,
+        /// Confirmed.
+        confirmed: bool,
+    },
+    /// Drop the question `/settings` is asking.
+    SettingsCancel,
     /// Save a new connection.
     AddConnection {
         /// Name (also the key's file name).
@@ -308,6 +331,8 @@ pub enum Overlay {
     Privacy(PrivacyPanel),
     /// `/help`.
     Help(HelpPanel),
+    /// `/settings`.
+    Settings(Box<crate::settings::SettingsPanel>),
 }
 
 impl Overlay {
@@ -316,6 +341,10 @@ impl Overlay {
         // The form decides what esc means (it asks before dropping changes).
         if let Self::OrderForm(f) = self {
             return f.on_key(k);
+        }
+        // So does settings' (esc drops what's typed, or the question).
+        if let Self::Settings(p) = self {
+            return p.on_key(k);
         }
         // A filter being typed takes every key, esc included (it ends the
         // typing, not the panel).
@@ -347,6 +376,7 @@ impl Overlay {
             Self::OrderForm(f) => f.on_key(k),
             Self::Privacy(p) => p.on_key(k),
             Self::Help(h) => h.on_key(k),
+            Self::Settings(p) => p.on_key(k),
         }
     }
 
@@ -355,6 +385,7 @@ impl Overlay {
         match self {
             Self::Findings(f) => f.list.typing,
             Self::Receipts(r) => r.list.typing,
+            Self::Settings(p) => p.edit.is_some() || p.confirm.is_some(),
             _ => false,
         }
     }
@@ -376,7 +407,8 @@ impl Overlay {
             | Self::Spend(_)
             | Self::Everything(_)
             | Self::Needs(_)
-            | Self::Privacy(_) => !self.typing(),
+            | Self::Privacy(_)
+            | Self::Settings(_) => !self.typing(),
             Self::Key(_)
             | Self::Add(_)
             | Self::Password(_)
@@ -434,6 +466,11 @@ impl Overlay {
                 r.sel = settle(&r.shown(), r.sel);
                 r.scroll = 0;
             }
+            Self::Settings(p) => {
+                if let Some(e) = p.edit.as_mut() {
+                    paste_line(e, s, crate::settings::VALUE_MAX);
+                }
+            }
             _ => {}
         }
     }
@@ -480,6 +517,9 @@ impl Overlay {
             }
             Self::Models(m) if i < m.filtered().len() => m.sel = i,
             Self::Everything(e) if i < e.matches().len() => e.sel = i,
+            Self::Settings(p) if i < p.rows().len() && p.edit.is_none() && p.confirm.is_none() => {
+                p.row = i;
+            }
             _ => return false,
         }
         true

@@ -61,8 +61,11 @@ auto_reflect = true                     # one model call per finished session to
 notify = true                           # popups when a proposed fix is ready (drafter, blocked orders)
 notify_findings = false                 # also pop up for findings themselves (they're in /findings either way)
 notify_every_minutes = 5                # with notify_findings: at most one popup this often
-disk_warn = 0.90
+disk_warn = 0.90                        # disk use that warns; 7 points more is critical
 temp_warn = 90.0
+
+[observer.disk_warn_mounts]             # a mount's own level, over disk_warn
+# "/home" = 0.95
 
 [observer.drafter]                      # pre-drafts fixes; off by default, own budget
 enabled = false

@@ -47,10 +47,15 @@ fn gib(b: u64) -> String {
 }
 
 /// Full disks, and disks filling fast.
-pub fn disks(disks: &[Disk], b: &Baselines, warn: f64) -> Vec<Signal> {
+pub fn disks(
+    disks: &[Disk],
+    b: &Baselines,
+    obs: &reeve_core::config::ObserverConfig,
+) -> Vec<Signal> {
     let mut out = Vec::new();
     for d in disks {
         let r = d.ratio();
+        let warn = obs.disk_warn_for(&d.mount);
         if r >= warn {
             let sev = if r >= (warn + 0.07).min(0.99) {
                 Severity::Critical
@@ -420,14 +425,21 @@ mod tests {
     #[test]
     fn disk_thresholds() {
         let b = Baselines::default();
-        let s = disks(
-            &[disk("/boot", 94), disk("/", 50), disk("/home", 98)],
-            &b,
-            0.90,
-        );
+        let mut obs = reeve_core::config::ObserverConfig {
+            disk_warn: 0.90,
+            ..Default::default()
+        };
+        let all = [disk("/boot", 94), disk("/", 50), disk("/home", 98)];
+        let s = disks(&all, &b, &obs);
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].severity, Severity::Warning);
         assert_eq!(s[1].severity, Severity::Critical);
+        // A mount's own level: /home warns later, / sooner.
+        obs.disk_warn_mounts.insert("/home".into(), 0.99);
+        obs.disk_warn_mounts.insert("/".into(), 0.40);
+        let s = disks(&all, &b, &obs);
+        let ids: Vec<&str> = s.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["disk-full:/boot", "disk-full:/"]);
     }
 
     #[test]

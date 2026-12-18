@@ -285,6 +285,9 @@ pub struct ObserverConfig {
     pub notify_every_minutes: u32,
     /// Disk use (0–1) that raises a warning; +0.07 is critical.
     pub disk_warn: f64,
+    /// `[observer.disk_warn_mounts]`: the same, for one mount point
+    /// (`"/home" = 0.95`). Mounts not listed use `disk_warn`.
+    pub disk_warn_mounts: BTreeMap<String, f64>,
     /// CPU temperature (°C) that raises a warning when sustained.
     pub temp_warn: f32,
     /// Pre-drafts proposals for findings (off by default).
@@ -298,9 +301,21 @@ impl Default for ObserverConfig {
             notify_findings: false,
             notify_every_minutes: 5,
             disk_warn: 0.90,
+            disk_warn_mounts: BTreeMap::new(),
             temp_warn: 90.0,
             drafter: DrafterConfig::default(),
         }
+    }
+}
+
+impl ObserverConfig {
+    /// The disk use (0–1) that raises a warning for `mount`: its own
+    /// level, or `disk_warn`.
+    pub fn disk_warn_for(&self, mount: &str) -> f64 {
+        self.disk_warn_mounts
+            .get(mount)
+            .copied()
+            .unwrap_or(self.disk_warn)
     }
 }
 

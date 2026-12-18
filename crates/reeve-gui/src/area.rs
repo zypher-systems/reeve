@@ -538,6 +538,117 @@ pub struct Settings {
     /// The section asked for last (`connections`, `observer`, `privacy`),
     /// for the page to bring into view.
     pub focus: &'static str,
+    /// Every setting config.toml has, as the TUI's `/settings` lists them,
+    /// and the question it's asking.
+    pub form: Option<SettingsForm>,
+}
+
+/// The settings form: the same fields, checks and questions as the TUI's
+/// `/settings` (`reeve_app::settings`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SettingsForm {
+    pub fields: Vec<FormField>,
+    /// The sections that have fields, in order: (id, title).
+    pub sections: Vec<(&'static str, &'static str)>,
+    /// A raised cap or a removal, waiting for a yes.
+    pub confirm: Option<FormConfirm>,
+    pub note: Option<Note>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FormField {
+    pub key: String,
+    /// Its section's id.
+    pub section: &'static str,
+    pub label: String,
+    pub about: String,
+    /// `toggle`, `number`, `choice` or `text`.
+    pub kind: &'static str,
+    pub value: String,
+    pub unit: &'static str,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    /// (value, what it means), for a choice.
+    pub choices: Vec<(&'static str, &'static str)>,
+    pub placeholder: &'static str,
+    pub removable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FormConfirm {
+    /// `raise` or `remove`.
+    pub kind: &'static str,
+    /// The question, as the TUI asks it.
+    pub question: String,
+    /// What saying yes sends back.
+    pub key: String,
+    pub value: String,
+}
+
+fn settings_form(p: &reeve_app::settings::SettingsPanel) -> SettingsForm {
+    use reeve_app::settings::{Confirm, Kind};
+    SettingsForm {
+        fields: p
+            .fields
+            .iter()
+            .map(|f| {
+                let (kind, unit, min, max, step, choices, placeholder) = match &f.kind {
+                    Kind::Toggle => ("toggle", "", None, None, None, Vec::new(), ""),
+                    Kind::Number {
+                        unit,
+                        min,
+                        max,
+                        step,
+                    } => (
+                        "number",
+                        *unit,
+                        Some(*min),
+                        Some(*max),
+                        Some(*step),
+                        Vec::new(),
+                        "",
+                    ),
+                    Kind::Choice(c) => ("choice", "", None, None, None, c.to_vec(), ""),
+                    Kind::Text { placeholder } => {
+                        ("text", "", None, None, None, Vec::new(), *placeholder)
+                    }
+                };
+                FormField {
+                    key: f.key.clone(),
+                    section: f.section.id(),
+                    label: f.label.clone(),
+                    about: f.about.clone(),
+                    kind,
+                    value: f.value.clone(),
+                    unit,
+                    min,
+                    max,
+                    step,
+                    choices,
+                    placeholder,
+                    removable: f.removable,
+                }
+            })
+            .collect(),
+        sections: p.sections().iter().map(|s| (s.id(), s.title())).collect(),
+        confirm: p.confirm.as_ref().map(|c| FormConfirm {
+            kind: match c {
+                Confirm::Raise { .. } => "raise",
+                Confirm::Remove(_) => "remove",
+            },
+            question: c.question(),
+            key: match c {
+                Confirm::Raise { key, .. } => key.clone(),
+                Confirm::Remove(name) => name.clone(),
+            },
+            value: match c {
+                Confirm::Raise { value, .. } => value.clone(),
+                Confirm::Remove(_) => String::new(),
+            },
+        }),
+        note: note(&p.note),
+    }
 }
 
 /// reeved's service and heartbeat, and the drafter's settings.
@@ -1018,6 +1129,7 @@ pub fn is_settings(o: &Overlay) -> bool {
             | Overlay::Add(_)
             | Overlay::Observer(_)
             | Overlay::Privacy(_)
+            | Overlay::Settings(_)
     )
 }
 
@@ -1029,6 +1141,7 @@ pub fn section(o: &Overlay) -> Option<&'static str> {
             for_drafter: true, ..
         }) => "observer",
         Overlay::Privacy(_) => "privacy",
+        Overlay::Settings(p) => p.section.id(),
         o if is_settings(o) => "connections",
         _ => return None,
     })
@@ -1161,6 +1274,10 @@ fn settings(v: &View) -> Settings {
             .rev()
             .find_map(section)
             .unwrap_or("connections"),
+        form: v.overlays.iter().rev().find_map(|o| match o {
+            Overlay::Settings(p) => Some(settings_form(p)),
+            _ => None,
+        }),
     }
 }
 
