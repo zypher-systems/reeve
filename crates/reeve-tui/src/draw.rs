@@ -841,6 +841,39 @@ mod tests {
         assert!(matches!(v.overlays.last(), Some(Overlay::System(_))));
     }
 
+    /// The filter picked last time is the one the list opens on, and a
+    /// click on ` f  filter` is remembered for the next start (the window
+    /// reads the same `[ui.filters]`).
+    #[test]
+    fn the_last_filter_comes_back_and_a_click_on_it_is_remembered() {
+        use crate::mouse::{Mouse, on_mouse};
+        use reeve_app::view::Tile;
+        use reeve_core::settings::Settings;
+        let dir = tempfile::tempdir().unwrap();
+        Settings::modify(dir.path(), |s| {
+            s.ui.filters.insert("findings".into(), "dismissed".into());
+        })
+        .unwrap();
+        let (mut app, mut v, _rx) = reeve_app::App::start(
+            reeve_core::config::Config::default(),
+            dir.path().to_path_buf(),
+            "tui",
+        )
+        .unwrap();
+        app.open_tile(&mut v, Tile::Findings);
+        let s = render(&v, 140, 30);
+        assert!(s.contains("showing dismissed"), "{s}");
+        let (fx, fy) = find(&v, 140, 30, " f  filter", 5);
+        on_mouse(&mut app, &mut v, Mouse::Click, fx + 1, fy);
+        assert!(render(&v, 140, 30).contains("showing resolved"));
+        app.remember.flush();
+        let saved = Settings::load(dir.path()).unwrap();
+        assert_eq!(
+            saved.ui.filters.get("findings").map(String::as_str),
+            Some("resolved")
+        );
+    }
+
     #[test]
     fn a_floating_panel_takes_every_click() {
         use crate::mouse::{Hit, Mouse, on_mouse};

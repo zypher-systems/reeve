@@ -161,6 +161,51 @@ const tests = {
     ui.activity.chain = null;
   },
 
+  // #34: the filter picked comes back at the next start (the controller
+  // keeps it, for the terminal too), and so does a pane's width after a
+  // drag; a drag sends one width, when it ends, not one per step.
+  async a_picked_filter_and_a_dragged_pane_are_remembered() {
+    $("content").replaceChildren();
+    chatView.root = null;
+    const rec = (seq, status) => ({ seq, at: "10:00", tool: "svc_control", target: "cups", tier: "T1", status, summary: "restart", approved_by: "user", why: null, undoable: false, undone: false, undoes: null, snapshot: null, snapshot_failed: null, txn: null, risk: null, prev: null, hash: null, args: "{}", session: "s1" });
+    const s = clone(BASE);
+    s.open = "activity";
+    s.area = { kind: "activity", receipts: [rec(2, "error"), rec(1, "ok")], note: null };
+    const was = { filter: ui.activity.filter, pane: paneWidths.activity };
+    // What the controller said was remembered, before the first draw.
+    applyRemembered({ filters: { activity: "failed" }, panes: { activity: 300 } });
+    draw(s);
+    const c = $("content");
+    eq([...c.querySelectorAll(".list-row")].length, 1, "opens on Failed: one row");
+    eq(c.querySelector('.seg-btn[aria-selected="true"]').textContent, "Failed", "Failed is picked");
+    eq(Math.round(c.querySelector(".pane-list").getBoundingClientRect().width), 300, "the list at its remembered width");
+    __calls.length = 0;
+    [...c.querySelectorAll(".seg-btn")].find((b) => b.textContent === "All").click();
+    await sleep(20);
+    eq([...$("content").querySelectorAll(".list-row")].length, 2, "All shows both");
+    eq(__calls.filter((x) => x.cmd === "act").map((x) => x.args.action), [{ do: "remember_filter", screen: "activity", filter: "all" }], "the pick is remembered");
+    // Drag the grip 80 px in ten steps: one width is sent, at the end.
+    __calls.length = 0;
+    const grip = $("content").querySelector(".pane-grip");
+    const r = grip.getBoundingClientRect();
+    const at = (x) => ({ clientX: x, clientY: r.top + 10, bubbles: true, button: 0 });
+    grip.dispatchEvent(new MouseEvent("mousedown", at(r.left)));
+    for (let i = 1; i <= 10; i++) document.dispatchEvent(new MouseEvent("mousemove", at(r.left + i * 8)));
+    eq(__calls.length, 0, "nothing while dragging");
+    document.dispatchEvent(new MouseEvent("mouseup", at(r.left + 80)));
+    const sent = __calls.filter((x) => x.cmd === "act").map((x) => x.args.action);
+    eq(sent, [{ do: "remember_pane", page: "activity", width: 380 }], "one width, when the drag ends");
+    // A click on the grip that moves nothing sends nothing.
+    __calls.length = 0;
+    const g2 = $("content").querySelector(".pane-grip");
+    const r2 = g2.getBoundingClientRect();
+    g2.dispatchEvent(new MouseEvent("mousedown", { clientX: r2.left, clientY: r2.top + 10, bubbles: true }));
+    document.dispatchEvent(new MouseEvent("mouseup", { clientX: r2.left, clientY: r2.top + 10, bubbles: true }));
+    eq(__calls.length, 0, "no width for a click");
+    ui.activity.filter = was.filter;
+    if (was.pane === undefined) delete paneWidths.activity; else paneWidths.activity = was.pane;
+  },
+
   async a_finding_without_a_draft_says_why() {
     const s = clone(BASE);
     s.open = "findings";

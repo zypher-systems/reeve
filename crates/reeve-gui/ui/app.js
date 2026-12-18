@@ -1391,6 +1391,13 @@ document.addEventListener("DOMContentLoaded", () => {
     editIdle();
     call("edit_save", { text: null });
   });
-  // Listen first, then ask: the answer is a "state" event.
-  tauri.event.listen("state", (e) => draw(e.payload)).then(() => invoke("hello"));
+  // What was remembered (the lists' filters, the panes' widths) first, so
+  // the first draw has it; then listen, then ask: the answer is a "state"
+  // event. Nothing remembered, or no answer, starts as before.
+  Promise.resolve()
+    .then(() => invoke("remembered"))
+    .then((r) => applyRemembered(r))
+    .catch(() => {})
+    .then(() => tauri.event.listen("state", (e) => draw(e.payload)))
+    .then(() => invoke("hello"));
 });

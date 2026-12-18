@@ -55,6 +55,8 @@ pub fn run(cfg: Config, home: PathBuf) -> io::Result<()> {
         &mut app,
     );
     restore(mouse);
+    // A filter picked in the last half second is still waiting to be saved.
+    app.remember.flush();
     result
 }
 

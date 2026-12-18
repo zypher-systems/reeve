@@ -34,6 +34,58 @@ pub struct Settings {
     /// "Hide this icon".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tray: Option<bool>,
+    /// What the front ends remember between starts: `[ui.window]` (the
+    /// window's geometry) and `[ui.filters]` (each list's filter).
+    #[serde(skip_serializing_if = "UiSettings::is_empty")]
+    pub ui: UiSettings,
+}
+
+/// `[ui]` in `settings.toml`: remembered state, not configuration. It is
+/// never read from `config.toml`; each value is checked where it's used
+/// (`reeve_app::remember`), so one written by hand that makes no sense is
+/// ignored rather than breaking a start.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    /// The window's size, position and pane widths (the window only: the
+    /// terminal fills whatever it's given).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowState>,
+    /// The filter last picked on each list, by screen (`activity`,
+    /// `findings`): a name from that screen's filters.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub filters: BTreeMap<String, String>,
+}
+
+impl UiSettings {
+    /// Nothing remembered: the table is left out of the file.
+    pub fn is_empty(&self) -> bool {
+        self.window.is_none() && self.filters.is_empty()
+    }
+}
+
+/// `[ui.window]`: in the display's own (physical) pixels, as the window
+/// system reports them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowState {
+    /// The size when not maximised.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// The top-left corner when not maximised. Left out where the window
+    /// system doesn't say (Wayland).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub maximized: bool,
+    /// The list's width in each two-pane page (`activity`, `findings`), in
+    /// the page's CSS pixels.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub panes: BTreeMap<String, u32>,
 }
 
 impl Settings {
@@ -196,6 +248,56 @@ mod tests {
         let s = Settings::load(&path).unwrap();
         assert_eq!(s.default_connection.as_deref(), Some("groq"));
         assert_eq!(s.models.get("groq").map(String::as_str), Some("llama-4"));
+    }
+
+    #[test]
+    fn remembered_state_round_trips_and_leaves_config_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        fs::write(&config, "[ui]\nanimate = false\n").unwrap();
+        let before = fs::read(&config).unwrap();
+        Settings::modify(home.path(), |s| {
+            s.ui.filters.insert("activity".into(), "failed".into());
+            s.ui.window = Some(WindowState {
+                width: Some(1200),
+                height: Some(800),
+                x: Some(-1900),
+                y: Some(40),
+                maximized: true,
+                panes: [("findings".to_string(), 420)].into(),
+            });
+        })
+        .unwrap();
+        let text = fs::read_to_string(Settings::path(home.path())).unwrap();
+        assert!(text.contains("[ui.window]"), "{text}");
+        assert!(text.contains("[ui.filters]"), "{text}");
+        let back = Settings::load(home.path()).unwrap();
+        assert_eq!(
+            back.ui.filters.get("activity").map(String::as_str),
+            Some("failed")
+        );
+        let w = back.ui.window.unwrap();
+        assert_eq!(
+            (w.width, w.height, w.x, w.y),
+            (Some(1200), Some(800), Some(-1900), Some(40))
+        );
+        assert!(w.maximized);
+        assert_eq!(w.panes.get("findings"), Some(&420));
+        // Layered, not merged into config.toml: it's as it was, and what
+        // it says still holds.
+        assert_eq!(fs::read(&config).unwrap(), before);
+        let cfg = crate::config::load_at(home.path()).unwrap();
+        assert!(!cfg.ui.animate);
+    }
+
+    #[test]
+    fn nothing_remembered_writes_no_ui_table() {
+        let home = tempfile::tempdir().unwrap();
+        Settings::modify(home.path(), |s| s.tray = Some(false)).unwrap();
+        let text = fs::read_to_string(Settings::path(home.path())).unwrap();
+        assert!(!text.contains("[ui"), "{text}");
+        // An older settings.toml (no [ui]) reads as nothing remembered.
+        assert!(Settings::load(home.path()).unwrap().ui.is_empty());
     }
 
     #[test]
