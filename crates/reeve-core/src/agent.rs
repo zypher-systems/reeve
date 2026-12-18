@@ -790,13 +790,9 @@ impl Agent {
                     if a.tier >= Tier::T1 || plan.undoable {
                         draft.txn = self.txn.as_ref().map(|t| t.id.clone());
                     }
-                    // Root changes get a snapper pair when snapper covers `/`.
-                    // pacman (and the AUR helpers, which sudo on their own) counts
-                    // as root; with snap-pac it takes the pair itself.
                     let pacman = matches!(self.tools.distro, crate::distro::Distro::Arch { .. })
                         && plan.assessment.pacman;
-                    let snap = if (plan.assessment.sudo || pacman)
-                        && a.tier >= Tier::T2
+                    let snap = if takes_root_pair(&plan.assessment, pacman)
                         && self.cfg.snapshots.enabled
                     {
                         match crate::snapshots::root_config(&self.tools).await {
@@ -1483,6 +1479,15 @@ enum Snap {
     SnapPac(String, u64),
 }
 
+/// Whether a step gets a snapper pair (when snapper covers `/`): a root
+/// change. pacman on Arch (and the AUR helpers, which sudo on their own)
+/// counts as root; with snap-pac it takes the pair itself. A T2 step that
+/// runs as you (rpm-ostree, transactional-update, Nix) isn't one: those
+/// keep their own deployments or generations.
+fn takes_root_pair(a: &crate::policy::Assessment, pacman_on_arch: bool) -> bool {
+    (a.sudo || pacman_on_arch) && a.tier >= Tier::T2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1887,6 +1892,107 @@ mod tests {
         assert_eq!(asked[0].session_scope.as_deref(), Some("writes in ~"));
         assert_eq!(asked[1].session_scope.as_deref(), Some("writes in ~/d"));
         assert_eq!(asked[2].session_scope.as_deref(), Some("deletes in ~"));
+    }
+
+    /// rpm-ostree, transactional-update, Nix, zypper, apk, xbps and emerge
+    /// changes are T2: a yes for the session or for the rest of the request
+    /// doesn't cover the next one. The program is at a path that doesn't
+    /// exist, so nothing runs on the machine running the tests.
+    #[tokio::test]
+    async fn a_session_yes_never_covers_another_systems_package_change() {
+        for answer in [Decision::AllowSession, Decision::AllowTurn] {
+            let approver = fixed(answer, false);
+            let cmd = "/nonexistent-reeve-test/rpm-ostree install htop";
+            let (_home, mut a) = agent(
+                vec![
+                    call("shell", serde_json::json!({"command": cmd})),
+                    call("shell", serde_json::json!({"command": cmd})),
+                    call(
+                        "shell",
+                        serde_json::json!({"command": "/nonexistent-reeve-test/zypper -n in htop"}),
+                    ),
+                    call(
+                        "shell",
+                        serde_json::json!({"command": "/nonexistent-reeve-test/nix-collect-garbage -d"}),
+                    ),
+                    call(
+                        "shell",
+                        serde_json::json!({"command": "/nonexistent-reeve-test/nix-collect-garbage -d"}),
+                    ),
+                    done("ok"),
+                ],
+                approver.clone(),
+            );
+            run(&mut a).await;
+            let asked = approver.asked.lock().unwrap();
+            assert_eq!(asked.len(), 5, "{asked:?}");
+            for req in asked.iter() {
+                assert_eq!(req.tier, Tier::T2);
+                assert!(!req.can_allow_session && !req.can_allow_turn, "{req:?}");
+                assert!(!req.sudo, "{req:?}");
+            }
+        }
+    }
+
+    /// YOLO answers T0–T2 (DECISIONS 2026-09-27: T2 asks every time, and
+    /// session YOLO is the one exception), so it covers these changes as it
+    /// covers `sudo dnf install`. Only `owner_only` steps (reboots, AUR
+    /// builds, orders) are beyond it, and these aren't among them.
+    #[tokio::test]
+    async fn yolo_covers_another_systems_package_change_as_it_covers_dnf() {
+        let approver = fixed(Decision::Deny(None), true);
+        let (_home, mut a) = agent(
+            vec![
+                call(
+                    "shell",
+                    serde_json::json!({"command": "/nonexistent-reeve-test/rpm-ostree install htop"}),
+                ),
+                call(
+                    "shell",
+                    serde_json::json!({"command": "/nonexistent-reeve-test/nix-collect-garbage -d"}),
+                ),
+                done("ok"),
+            ],
+            approver.clone(),
+        );
+        run(&mut a).await;
+        assert!(approver.asked.lock().unwrap().is_empty());
+        let ctx = crate::policy::PathCtx::for_tests();
+        for cmd in ["rpm-ostree install htop", "nix-collect-garbage -d"] {
+            let p = crate::policy::shell::assess(&ctx, cmd);
+            assert_eq!(p.tier, Tier::T2, "{cmd}");
+            assert!(!p.owner_only, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn only_root_changes_take_a_snapper_pair() {
+        let ctx = crate::policy::PathCtx::for_tests();
+        let pair = |cmd: &str| takes_root_pair(&crate::policy::shell::assess(&ctx, cmd), false);
+        for cmd in [
+            "rpm-ostree install htop",
+            "rpm-ostree upgrade",
+            "transactional-update dup",
+            "nix-env -iA nixpkgs.hello",
+            "nix profile install nixpkgs#hello",
+            "nix-collect-garbage -d",
+            "nix-store --gc",
+            "nix-channel --update",
+            "zypper -n in htop",
+            "apk add htop",
+            "xbps-install -Su",
+            "emerge htop",
+            "rpm-ostree status",
+        ] {
+            assert!(!pair(cmd), "{cmd}");
+        }
+        for cmd in [
+            "sudo rpm-ostree install htop",
+            "sudo zypper -n in htop",
+            "sudo dnf install htop",
+        ] {
+            assert!(pair(cmd), "{cmd}");
+        }
     }
 
     #[tokio::test]

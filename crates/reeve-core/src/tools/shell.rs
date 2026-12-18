@@ -437,6 +437,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_t2_step_without_sudo_arms_no_askpass() {
+        // rpm-ostree, transactional-update, Nix, zypper, apk, xbps and
+        // emerge changes are T2 but run as you: the askpass stays unarmed,
+        // as for any line without sudo. Stand-ins say what they were given.
+        use std::os::unix::fs::PermissionsExt;
+        struct Never;
+        #[async_trait::async_trait]
+        impl crate::sudo::PasswordSource for Never {
+            async fn password(&self, _prompt: String) -> Option<crate::sudo::Answer> {
+                None
+            }
+        }
+        let (d, mut c) = ctx();
+        let ap = crate::sudo::Askpass::start(
+            &c.paths.reeve_home,
+            std::sync::Arc::new(Never),
+            std::time::Duration::from_secs(300),
+        )
+        .unwrap();
+        c.askpass = Some(ap);
+        for (prog, args) in [
+            ("rpm-ostree", "install htop"),
+            ("transactional-update", "pkg install htop"),
+            ("nix-env", "-iA nixpkgs.hello"),
+            ("zypper", "--non-interactive in htop"),
+            ("apk", "add htop"),
+            ("xbps-install", "-Su"),
+            ("emerge", "htop"),
+        ] {
+            let stub = d.path().join(prog);
+            std::fs::write(&stub, "#!/bin/sh\necho \"askpass=${SUDO_ASKPASS:-none}\"\n").unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let line = format!("{} {args}", stub.display());
+            let p = prepare(&c, "shell", &json!({"command": line}).to_string()).unwrap();
+            assert_eq!(p.assessment.tier, crate::policy::Tier::T2, "{line}");
+            assert!(!p.assessment.sudo, "{line}");
+            let e = execute(&c, &p).await;
+            assert!(e.output.contains("askpass=none"), "{line}: {}", e.output);
+        }
+    }
+
+    #[tokio::test]
     async fn no_terminal_means_sudo_fails_fast() {
         // A real sudo attempt: it logs an auth failure (at alert level) and may
         // count toward pam_faillock. Opt in on a developer machine.
