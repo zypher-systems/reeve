@@ -72,6 +72,29 @@ const tests = {
     draw(chatState());
   },
 
+  async a_sheet_over_the_card_has_the_keys() {
+    __calls.length = 0;
+    draw(chatState({ approval: Object.assign(approval(301), { tier: "T1", keys: KEYS }) }));
+    const card = document.querySelector(".chat-approval .approval");
+    card.focus();
+    press(card, "?");
+    ok(!$("keys-modal").hidden, "? opens the shortcuts sheet");
+    for (const k of ["y", "a", "n"]) press(document.activeElement, k);
+    eq(answers(), [], "y, a and n answer nothing behind the sheet");
+    press(document.activeElement, "Escape");
+    eq({ sheetHidden: $("keys-modal").hidden, answers: answers() }, { sheetHidden: true, answers: [] }, "Esc closes the sheet and denies nothing");
+    // With the sheet closed, the card has its keys again.
+    press(card, "Escape");
+    eq(answers(), [{ id: 301, decision: "deny" }], "then Esc denies");
+    // The password box, the same.
+    __calls.length = 0;
+    $("pw-modal").hidden = false;
+    press(card, "y");
+    eq(answers(), [], "nothing behind the password box");
+    $("pw-modal").hidden = true;
+    draw(chatState());
+  },
+
   async load_earlier_adds_to_the_front_and_keeps_the_rest() {
     $("content").replaceChildren();
     chatView.root = null;
@@ -91,11 +114,55 @@ const tests = {
     eq(list.children[0].textContent.includes("earlier 0"), true, "the earliest first");
     ok(list.children[10] === kept, "the entries already shown are the same nodes");
     ok($("content").querySelector(".chat-earlier").hidden, "nothing more to load");
-    // The front moves on as new entries come: the rest stay put.
-    const third = list.children[2];
-    draw(chatState({ chat: earlier.slice(1).concat(later, [entry({ n: 15, text: "newest" })]), chat_earlier: 1 }));
-    eq(list.children.length, 15, "one off the front, one on the end");
-    ok(list.children[1] === third, "kept, one place up");
+    // Once loaded, they stay as new entries come (the controller anchors
+    // at the first one loaded): the newest goes on the end.
+    const firstNode = list.children[0];
+    draw(chatState({ chat: earlier.concat(later, [entry({ n: 15, text: "newest" })]), chat_earlier: 0 }));
+    eq(list.children.length, 16, "one on the end, none off the front");
+    ok(list.children[0] === firstNode, "the earliest loaded is still first");
+    ok($("content").querySelector(".chat-earlier").hidden, "no button comes back");
+  },
+
+  async before_a_load_the_front_moves_on_and_the_view_stays() {
+    $("content").replaceChildren();
+    chatView.root = null;
+    const tall = (n) => entry({ n, text: "line " + n });
+    const first = Array.from({ length: 120 }, (_, i) => tall(100 + i));
+    draw(chatState({ chat: first, chat_earlier: 100 }));
+    const content = $("content");
+    const list = content.querySelector(".chat-list");
+    // The reader is up in the middle, on the 20th entry.
+    const reading = list.children[20];
+    // Earlier tests' cards asked for a scroll to the bottom on the next
+    // frame: let that pass first.
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    content.scrollTop += reading.getBoundingClientRect().top - content.getBoundingClientRect().top;
+    ok(content.scrollHeight - content.scrollTop - content.clientHeight > 200, `well above the bottom: ${content.scrollTop} ${content.scrollHeight} ${content.clientHeight}`);
+    const before = reading.getBoundingClientRect().top;
+    // Two new entries: two leave the front of the tail.
+    draw(chatState({ chat: first.slice(2).concat([tall(220), tall(221)]), chat_earlier: 102 }));
+    ok(list.children[18] === reading, "kept, two places up");
+    const after = reading.getBoundingClientRect().top;
+    ok(Math.abs(after - before) < 2, `the view stays on it: ${before} then ${after}`);
+  },
+
+  async loading_earlier_keeps_the_view_on_what_was_read() {
+    $("content").replaceChildren();
+    chatView.root = null;
+    const line = (n) => entry({ n, text: "line " + n });
+    const tail = Array.from({ length: 120 }, (_, i) => line(300 + i));
+    draw(chatState({ chat: tail, chat_earlier: 300 }));
+    const content = $("content");
+    const list = content.querySelector(".chat-list");
+    const reading = list.children[20];
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    content.scrollTop += reading.getBoundingClientRect().top - content.getBoundingClientRect().top;
+    const before = reading.getBoundingClientRect().top;
+    const earlier = Array.from({ length: 30 }, (_, i) => line(270 + i));
+    draw(chatState({ chat: earlier.concat(tail), chat_earlier: 270 }));
+    ok(list.children[50] === reading, "kept, thirty places down");
+    const after = reading.getBoundingClientRect().top;
+    ok(Math.abs(after - before) < 2, `the view stays on it: ${before} then ${after}`);
   },
 
   async show_all_fetches_the_whole_output() {
@@ -337,5 +404,7 @@ window.addEventListener("load", async () => {
     catch (e) { results.push([name, "FAIL " + String(e.message).replace(/\s+/g, " ")]); }
   }
   const fails = results.filter((r) => r[1] !== "ok").length;
+  // Failures first: a long title is cut, and they mustn't be.
+  results.sort((a, b) => (a[1] === "ok") - (b[1] === "ok"));
   document.title = "DONE " + fails + " " + results.map((r) => r[0] + " -> " + r[1].slice(0, 200)).join(" || ");
 });

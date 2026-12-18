@@ -524,6 +524,9 @@ function approvalCard(a) {
   // The TUI's keys, from the same table, once the card has the focus (a
   // click on it, or Tab): never while typing in the message box.
   card.addEventListener("keydown", (ev) => {
+    // A sheet or dialog over the chat has the keys: Esc closes it, and
+    // y/a/s/n answer nothing behind it.
+    if (document.querySelector(".modal:not([hidden])")) return;
     const d = cardKey(a, ev);
     if (!d) return;
     // Esc with the Allow menu open closes the menu, as everywhere else.
@@ -647,19 +650,27 @@ function drawChat(s, content) {
     const keys = s.chat.map((e, i) => JSON.stringify(e) + (i === waitingAt ? "|waiting" : ""));
     // The window is sent the last few hundred entries: when the first one
     // sent moves on, entries leave the front; when earlier ones were
-    // loaded, they go in at the front, and the view stays where it was.
+    // loaded, they go in at the front. Either way the view stays on the
+    // entry the reader was looking at: its place on screen is noted
+    // before, and the scroll put back after (whether or not the browser
+    // anchors the scroll itself).
     const first = s.chat.length ? s.chat[0].n : 0;
-    const heightBefore = content.scrollHeight;
-    let prepended = false;
+    let anchor = null, anchorTop = 0;
     if (chatView.firstN !== null && chatView.keys.length && list.children.length === chatView.keys.length) {
       const shift = chatView.firstN - first;
+      if (shift !== 0 && !nearBottom) {
+        const top = content.getBoundingClientRect().top;
+        for (let i = Math.max(0, -shift); i < list.children.length; i++) {
+          const r = list.children[i].getBoundingClientRect();
+          if (r.bottom > top) { anchor = list.children[i]; anchorTop = r.top; break; }
+        }
+      }
       if (shift < 0) {
         for (let i = 0; i < -shift && list.firstChild; i++) { list.firstChild.remove(); chatView.keys.shift(); }
       } else if (shift > 0 && shift <= keys.length) {
         const at = list.firstChild;
         s.chat.slice(0, shift).forEach((e, i) => list.insertBefore(chatEntry(e, i === waitingAt), at));
         chatView.keys.unshift(...keys.slice(0, shift));
-        prepended = true;
       }
     }
     chatView.firstN = first;
@@ -673,7 +684,7 @@ function drawChat(s, content) {
     while (list.children.length > keys.length) list.lastChild.remove();
     chatView.keys.length = keys.length;
     if (!s.chat.length && !list.children.length) list.append(el("div", { class: "empty" }, el("h2", {}, "What should Reeve look into?"), el("p", {}, "Ask about this machine, or ask Reeve to change something. Every change is approved by you first, receipted, and can usually be undone.")));
-    if (prepended) content.scrollTop += content.scrollHeight - heightBefore;
+    if (anchor && anchor.parentNode === list) content.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
   }
   // Earlier entries of this session, fetched when asked for.
   const earlier = setup ? 0 : s.chat_earlier || 0;

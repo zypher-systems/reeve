@@ -67,6 +67,35 @@ pub struct State {
 /// How much of the conversation the window is sent at first, and how
 /// many more each "Load earlier" adds.
 pub const CHAT_ENTRIES: usize = 300;
+
+/// Where the chat the window is sent starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatFrom {
+    /// The last [`CHAT_ENTRIES`]: the front moves on as entries come.
+    #[default]
+    Tail,
+    /// From this entry on, after "Load earlier": what was loaded stays
+    /// however many entries come after it.
+    Entry(usize),
+}
+
+impl ChatFrom {
+    /// The first entry sent, of a chat `len` entries long. Never later
+    /// than the tail's start, so a chat that shrank still shows its end.
+    pub fn first(self, len: usize) -> usize {
+        let tail = len.saturating_sub(CHAT_ENTRIES);
+        match self {
+            ChatFrom::Tail => tail,
+            ChatFrom::Entry(k) => k.min(tail),
+        }
+    }
+
+    /// After "Load earlier": [`CHAT_ENTRIES`] more before the first one
+    /// shown, anchored there.
+    pub fn earlier(self, len: usize) -> ChatFrom {
+        ChatFrom::Entry(self.first(len).saturating_sub(CHAT_ENTRIES))
+    }
+}
 /// A tool's output, cut to this many characters for the window; "Show
 /// all" fetches the rest ([`full_result`]).
 pub const RESULT_CHARS: usize = 4000;
@@ -363,11 +392,16 @@ fn badge(t: Tile, v: &View) -> (Option<String>, bool) {
 
 /// The window's picture of `v`, with the last [`CHAT_ENTRIES`] of the chat.
 pub fn of(v: &View) -> State {
-    of_chat(v, CHAT_ENTRIES)
+    of_chat(v, ChatFrom::Tail)
 }
 
-/// The window's picture of `v`, with the last `chat_limit` chat entries.
-pub fn of_chat(v: &View, chat_limit: usize) -> State {
+/// The window's picture of `v`, with the chat from where `from` says.
+pub fn of_chat(v: &View, from: ChatFrom) -> State {
+    of_at(v, from.first(v.entries.len()))
+}
+
+/// The window's picture of `v`, with the chat from entry `first` on.
+fn of_at(v: &View, first: usize) -> State {
     let mut nav = vec![
         NavItem {
             id: "chat".into(),
@@ -438,8 +472,8 @@ pub fn of_chat(v: &View, chat_limit: usize) -> State {
         },
         nav,
         open,
-        chat: chat(v, chat_limit),
-        chat_earlier: v.entries.len().saturating_sub(chat_limit),
+        chat: chat(v, first),
+        chat_earlier: first.min(v.entries.len()),
         battery: v.snap.battery.as_ref().map(|b| {
             let b = reeve_app::vitals::battery(b);
             Battery {
@@ -575,8 +609,7 @@ fn entry(n: usize, e: &Entry, m: reeve_app::ledger::Mark) -> ChatEntry {
 
 /// The last `limit` entries. The marks come from the whole chat, so a
 /// change opened before the first entry sent still brackets its steps.
-fn chat(v: &View, limit: usize) -> Vec<ChatEntry> {
-    let skip = v.entries.len().saturating_sub(limit);
+fn chat(v: &View, skip: usize) -> Vec<ChatEntry> {
     let marks = reeve_app::ledger::marks(&v.entries);
     v.entries
         .iter()
@@ -886,10 +919,53 @@ mod tests {
         assert_eq!(s.chat_earlier, 50);
         assert_eq!(s.chat[0].n, 50, "each entry knows its place");
         assert_eq!(s.chat[0].text, "m50");
-        let more = of_chat(&v, CHAT_ENTRIES * 2);
+        let from = ChatFrom::Tail.earlier(v.entries.len());
+        let more = of_chat(&v, from);
         assert_eq!(more.chat.len(), CHAT_ENTRIES + 50);
         assert_eq!(more.chat_earlier, 0);
         assert_eq!(more.chat[0].n, 0);
+    }
+
+    /// What "Load earlier" brought in stays as new entries come: the
+    /// window is anchored at the first entry it loaded, not sent a count.
+    #[test]
+    fn loaded_entries_stay_as_new_ones_come() {
+        let mut v = View::new(HostInfo::default());
+        for i in 0..(CHAT_ENTRIES + 50) {
+            v.push(Speaker::User, format!("m{i}"));
+        }
+        let from = ChatFrom::Tail.earlier(v.entries.len());
+        assert_eq!(from, ChatFrom::Entry(0));
+        for i in 0..3 {
+            v.push(Speaker::Reeve, format!("new{i}"));
+        }
+        let s = of_chat(&v, from);
+        assert_eq!(s.chat_earlier, 0, "nothing goes back behind the button");
+        assert_eq!(s.chat[0].n, 0, "the earliest loaded is still first");
+        assert_eq!(s.chat.len(), CHAT_ENTRIES + 53);
+        // Without a load, the tail moves on as before.
+        let tail = of(&v);
+        assert_eq!(tail.chat_earlier, 53);
+        assert_eq!(tail.chat.len(), CHAT_ENTRIES);
+    }
+
+    /// Each "Load earlier" reaches back another batch from the first entry
+    /// shown, and a chat that shrank still shows its end.
+    #[test]
+    fn each_load_reaches_back_a_batch_from_the_first_shown() {
+        let len = CHAT_ENTRIES * 3 + 10;
+        let once = ChatFrom::Tail.earlier(len);
+        assert_eq!(once, ChatFrom::Entry(CHAT_ENTRIES + 10));
+        let twice = once.earlier(len + 5);
+        assert_eq!(
+            twice,
+            ChatFrom::Entry(10),
+            "from the first shown, not the end"
+        );
+        assert_eq!(twice.earlier(len + 9), ChatFrom::Entry(0));
+        assert_eq!(ChatFrom::Entry(10).first(len + 100), 10);
+        assert_eq!(ChatFrom::Entry(500).first(20), 0, "shrunk: the whole of it");
+        assert_eq!(ChatFrom::Tail.first(20), 0);
     }
 
     /// A long output is cut for the window, and "Show all" fetches the
@@ -963,7 +1039,8 @@ mod tests {
         assert_eq!(c[2]["mark"]["rest"], "2 of 2");
         assert!(c[3]["mark"].is_null());
         // Sent only the tail, a step still knows it's inside the change.
-        let s = of_chat(&v, 3);
+        let s = of_at(&v, 1);
+        assert_eq!(s.chat_earlier, 1);
         assert_eq!(s.chat[0].mark, Some(ChatMark::Inside));
     }
 

@@ -452,9 +452,11 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
     // What the last pick opened, sent after the state that shows it.
     let mut reveal: Option<crate::area::Reveal> = None;
     let mut editing: Option<Editing> = None;
-    // How much of the chat the window is sent: more with each "Load
-    // earlier", back to the start with a reloaded page or a new session.
-    let mut chat_limit = state::CHAT_ENTRIES;
+    // Where the chat the window is sent starts: the tail, then anchored
+    // further back with each "Load earlier" (so what was loaded stays as
+    // new entries come), back to the tail with a reloaded page or a new
+    // session.
+    let mut chat_from = state::ChatFrom::Tail;
     let mut session = view.session_id.clone();
     loop {
         while let Ok(msg) = ui_rx.try_recv() {
@@ -489,9 +491,9 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
 
         if view.session_id != session {
             session = view.session_id.clone();
-            chat_limit = state::CHAT_ENTRIES;
+            chat_from = state::ChatFrom::Tail;
         }
-        let now = state::of_chat(&view, chat_limit);
+        let now = state::of_chat(&view, chat_from);
         if last.as_ref() != Some(&now) {
             send(handle, &now);
             last = Some(now);
@@ -507,7 +509,7 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
         match cmds.recv_timeout(Duration::from_millis(50)) {
             Ok(Cmd::Hello) => {
                 last = None;
-                chat_limit = state::CHAT_ENTRIES;
+                chat_from = state::ChatFrom::Tail;
                 // A reloaded page numbers its queries from the start again.
                 searches = Searches::default();
                 reveal = None;
@@ -536,9 +538,7 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
                 }
             }
             Ok(Cmd::ChatEarlier) => {
-                chat_limit = chat_limit
-                    .saturating_add(state::CHAT_ENTRIES)
-                    .min(view.entries.len().max(state::CHAT_ENTRIES));
+                chat_from = chat_from.earlier(view.entries.len());
             }
             Ok(Cmd::FullResult { n, call, reply }) => {
                 let _ = reply.send(state::full_result(&view, n, &call));
