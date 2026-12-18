@@ -316,7 +316,9 @@ pub struct Masker {
     /// without that context: a placeholder in documentation (a quoted
     /// `"<your-api-key>"`), and a URL password of only letters that
     /// repeats its user name (`nginx:nginx@`, a service's default), which
-    /// the user name beside it discloses anyway.
+    /// the user name beside it discloses anyway. Also a span the
+    /// known-secret pass masked that wasn't an entry yet: pieces of known
+    /// secrets, which those find again.
     context_only: HashSet<usize>,
 }
 
@@ -1060,8 +1062,15 @@ impl Masker {
         for (s, e) in spans {
             out.push_str(&text[last..s]);
             // One secret's own value gets its placeholder; overlapping
-            // ones together are registered as one.
+            // ones together are registered as one. A span that is new (a
+            // start or end of one read cut short, or several together) is
+            // made only of known secrets, which find it again: it is not
+            // looked for on its own, or each piece of a long secret a
+            // text shows would add patterns of its own, as many bytes as
+            // the square of its length, to every later call.
+            let fresh = self.entries.len();
             let p = self.placeholder(Kind::Secret, &text[s..e]);
+            self.context_only.extend(fresh..self.entries.len());
             out.push_str(&p);
             last = e;
         }
@@ -3180,6 +3189,41 @@ mod tests {
         assert_eq!(m.mask(&format!("DB_PASSWORD={v}")), "DB_PASSWORD=<secret1>");
         let out = m.mask("Kq7wZ2-other and other-mXb9TrLp");
         assert_eq!(out, "<secret2>-other and other-<secret3>");
+    }
+
+    /// The bytes of every known-secret pattern.
+    fn pattern_bytes(m: &Masker) -> usize {
+        m.known.tiers.iter().map(|t| t.bytes).sum()
+    }
+
+    /// Each start and end of a secret a text showed became a known secret
+    /// of its own, and each of those up to [`LONG_KNOWN`] bytes added a
+    /// pattern for every start and end of it: a text of cut-short reads
+    /// made the next call take seconds and gigabytes. The pieces are
+    /// masked, restore, and add no patterns.
+    #[test]
+    fn pieces_of_a_known_secret_add_no_patterns() {
+        for n in [100, 600] {
+            let v = long_secret(n);
+            let mut m = masker(Level::Standard);
+            assert_eq!(m.mask(&format!("DB_PASSWORD={v}")), "DB_PASSWORD=<secret1>");
+            m.mask("hello world");
+            let before = pattern_bytes(&m);
+            let mut text = String::new();
+            for k in (MIN_KNOWN..n.min(257)).step_by(7) {
+                text.push_str(&format!("{}\n{}\n", &v[..k], &v[n - k..]));
+            }
+            let out = m.mask(&text);
+            none_of(&v, &out);
+            assert_eq!(m.unmask(&out, true), text);
+            assert_eq!(m.mask(&out), out);
+            assert_eq!(m.mask("hello world"), "hello world");
+            assert_eq!(pattern_bytes(&m), before, "{n}");
+            // Seen again, a piece gets the same placeholder.
+            let piece = format!("{}\n", &v[..20]);
+            let again = m.mask(&piece);
+            assert!(out.contains(&again), "{again}");
+        }
     }
 
     /// The head and tail of a long text, as a capped tool read keeps them.
