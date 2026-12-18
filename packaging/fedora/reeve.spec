@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.16.1
+Version:        0.16.2
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.2-1
+- Search opens the exact receipt, finding, order or note picked (on its own memory layer), and the window never sends a half-typed query.
+- Activity never offers Undo or chat context for a receipt it doesn't show, and an undo is never left selected for a second undo.
+- A question sent during New session stays in the new chat; a late Stop no longer stops the next turn.
+- A failed snapper snapshot is recorded on the receipt and shown in both front ends.
+
 * Thu Dec 17 2026 Zypher Systems <zypher@zyphersystems.com> - 0.16.1-1
 - Standing orders: overlapping runs keep the latest start; a draft order survives navigation and interruptions in both front ends; the window's form takes examples and recalculated limits; pasted limits stick in the terminal.
 - Editing orders, skills and notes never overwrites a change made meanwhile, in the window or through $EDITOR; saves are atomic and receipt what they replaced.
