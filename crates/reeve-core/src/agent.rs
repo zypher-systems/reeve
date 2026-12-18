@@ -1503,8 +1503,10 @@ enum RootSnap {
 /// tool result, so neither the owner nor the model reads its absence as
 /// "no snapshot was expected".
 fn snapshot_failed(draft: &mut crate::receipts::Receipt, why: String) -> String {
+    // snapper's messages end in a full stop already; don't double it.
+    let said = why.trim_end().trim_end_matches('.');
     let note = format!(
-        "(no snapper snapshot was taken before this, though snapper covers /: {why}. \
+        "(no snapper snapshot was taken before this, though snapper covers /: {said}. \
          `snapper undochange` can't roll this one back; tell the owner.)"
     );
     draft.snapshot = None;
@@ -2014,6 +2016,9 @@ mod tests {
         );
         assert!(note.contains("no snapper snapshot was taken"), "{note}");
         assert!(note.contains("Creating snapshot failed."), "{note}");
+        assert!(!note.contains(".."), "{note}");
+        let note = snapshot_failed(&mut draft, "snapper exited with status 1".into());
+        assert!(note.contains("status 1. `snapper undochange`"), "{note}");
     }
 
     #[test]

@@ -1203,6 +1203,15 @@ mod tests {
             "{s}"
         );
 
+        // A stored reason that cleans to nothing still says it failed.
+        let mut v = View::new(HostInfo::default());
+        v.overlays
+            .push(Overlay::Receipts(crate::overlay::ReceiptsPanel::new(vec![
+                receipt(Some("\x07")),
+            ])));
+        let s = render(&v);
+        assert!(s.contains("snapshot failed: snapper gave no reason"), "{s}");
+
         // No snapper, nothing tried: no snapshot line at all.
         let mut v = View::new(HostInfo::default());
         v.overlays

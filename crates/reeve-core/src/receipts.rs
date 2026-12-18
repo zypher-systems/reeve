@@ -172,6 +172,21 @@ impl Receipt {
         }
     }
 
+    /// Why the snapshot before it failed, for showing: one clean line,
+    /// never empty. A stored reason that cleans to nothing (an edited
+    /// file, a control character alone) still says the snapshot failed,
+    /// so no front end can read it as "none".
+    pub fn snapshot_failure(&self) -> Option<String> {
+        self.snapshot_failed.as_deref().map(|w| {
+            let w = crate::snapshots::reason(w);
+            if w.is_empty() {
+                "snapper gave no reason".to_string()
+            } else {
+                w
+            }
+        })
+    }
+
     fn compute_hash(&self) -> Result<String> {
         let mut bare = self.clone();
         bare.hash.clear();
@@ -669,6 +684,7 @@ mod tests {
         );
         assert_eq!(b.find(1).unwrap().snapshot.unwrap().pre, 4);
         assert_eq!(b.find(3).unwrap().snapshot_failed, None);
+        assert_eq!(b.find(3).unwrap().snapshot_failure(), None);
 
         // The reason is under the hash: changing it breaks the chain.
         let file = b.months().pop().unwrap();
@@ -867,6 +883,25 @@ mod tests {
         assert!(
             set.contains(&did) && set.contains(&redo) && !set.contains(&first),
             "{set:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_snapshot_failure_still_reads_as_failed() {
+        let mut r = Receipt::draft("s", "shell", json!({}), Tier::T2);
+        assert_eq!(r.snapshot_failure(), None);
+        for stored in ["", "\x07", "  \x1b "] {
+            r.snapshot_failed = Some(stored.into());
+            assert_eq!(
+                r.snapshot_failure().as_deref(),
+                Some("snapper gave no reason"),
+                "{stored:?}"
+            );
+        }
+        r.snapshot_failed = Some("Creating\x1b snapshot failed.".into());
+        assert_eq!(
+            r.snapshot_failure().as_deref(),
+            Some("Creating snapshot failed.")
         );
     }
 }

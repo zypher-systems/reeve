@@ -793,7 +793,7 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
                 format!("snapper {} #{}..#{post}", sp.config, sp.pre),
                 Style::default().fg(t.teal),
             ));
-        } else if let Some(why) = &rc.snapshot_failed {
+        } else if let Some(why) = rc.snapshot_failure() {
             // snapper covers / but took none: not the same as "none".
             out.push(field(
                 "snapshot",

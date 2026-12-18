@@ -187,7 +187,7 @@ function receiptDetail(r) {
       r.why ? el("span", {}, "Why") : null, r.why ? el("span", {}, r.why) : null,
       el("span", {}, "Snapshot"), r.snapshot
         ? el("span", {}, "taken before and after")
-        : r.snapshot_failed
+        : r.snapshot_failed != null
           ? el("span", { class: "warn" }, `snapshot failed: ${r.snapshot_failed}`)
           : el("span", {}, "none"),
       r.undoes !== null ? el("span", {}, "Undoes") : null, r.undoes !== null ? el("button", { type: "button", class: "link", onclick: () => { ui.activity.sel = r.undoes; redraw(); } }, `#${r.undoes}`) : null,

@@ -717,7 +717,7 @@ pub fn of(v: &View) -> Option<Area> {
                         undone,
                         undoes: r.undoes,
                         snapshot: r.snapshot.is_some(),
-                        snapshot_failed: r.snapshot_failed.as_deref().map(|w| cut(w, 300)),
+                        snapshot_failed: r.snapshot_failure().map(|w| cut(&w, 300)),
                         session: r.session.clone(),
                     }
                 })
@@ -1093,9 +1093,12 @@ mod tests {
         let mut plain = r.clone();
         plain.seq = 2;
         plain.snapshot_failed = None;
+        let mut blank = r.clone();
+        blank.seq = 3;
+        blank.snapshot_failed = Some("\x07".into());
         let mut v = View::new(HostInfo::default());
         v.overlays
-            .push(Overlay::Receipts(ReceiptsPanel::new(vec![plain, r])));
+            .push(Overlay::Receipts(ReceiptsPanel::new(vec![plain, r, blank])));
         let Some(Area::Activity(a)) = of(&v) else {
             panic!("activity")
         };
@@ -1107,6 +1110,13 @@ mod tests {
         );
         let plain = a.receipts.iter().find(|r| r.seq == 2).unwrap();
         assert_eq!(plain.snapshot_failed, None);
+        // A stored reason that cleans to nothing still reaches the page
+        // as a failure, never as an empty (falsy) string.
+        let blank = a.receipts.iter().find(|r| r.seq == 3).unwrap();
+        assert_eq!(
+            blank.snapshot_failed.as_deref(),
+            Some("snapper gave no reason")
+        );
         // The page reads it by this name.
         let json = serde_json::to_value(failed).unwrap();
         assert_eq!(json["snapshot_failed"], "Creating snapshot failed.");
