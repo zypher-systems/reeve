@@ -2167,6 +2167,16 @@ fn assess_words(
                 a.raise(Tier::T2, "changes installed snaps");
             }
         }
+        "rpm-ostree"
+        | "nix"
+        | "nix-env"
+        | "zypper"
+        | "transactional-update"
+        | "apk"
+        | "xbps-install"
+        | "xbps-remove"
+        | "xbps-query"
+        | "emerge" => assess_other_pkg(ctx, prog, args, &mut a),
 
         // ── the floor: disks, partitions, boot ──
         p if p.starts_with("mkfs") || p == "mke2fs" || p == "mkswap" => {
@@ -3276,6 +3286,282 @@ fn assess_dnf(ctx: &PathCtx, args: &[String], a: &mut Assessment) {
     } else {
         a.raise(Tier::T2, "changes installed packages");
     }
+}
+
+/// Whether `w` is one of `flags`, or a cluster of the short ones (`-nq`).
+fn known_flag(w: &str, flags: &[&str]) -> bool {
+    let short = |c: char| {
+        flags.iter().any(|f| {
+            let mut cs = f.chars();
+            cs.next() == Some('-') && cs.next() == Some(c) && cs.next().is_none()
+        })
+    };
+    flags.contains(&w)
+        || (w.len() > 1 && w.starts_with('-') && !w.starts_with("--") && w[1..].chars().all(short))
+}
+
+/// The first `n` words that aren't options, read only while every option
+/// before them is one Reeve knows: in `flags` (takes no value) or `valued`
+/// (takes the next word). None when an option Reeve doesn't know comes
+/// first, since it may take the next word as its value and which word is
+/// the verb can't be told, and at `--`.
+fn leading_words<'a>(
+    args: &'a [String],
+    flags: &[&str],
+    valued: &[&str],
+    n: usize,
+) -> Option<Vec<&'a str>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() && out.len() < n {
+        let w = args[i].as_str();
+        i += 1;
+        if w.starts_with('-') {
+            if valued.contains(&w) {
+                i += 1;
+            } else if !known_flag(w, flags) {
+                return None;
+            }
+            continue;
+        }
+        out.push(w);
+    }
+    Some(out)
+}
+
+/// Every option on the line is one Reeve knows (as for [`leading_words`]).
+fn only_known_options(args: &[String], flags: &[&str], valued: &[&str]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let w = args[i].as_str();
+        i += 1;
+        if w.starts_with('-') {
+            if valued.contains(&w) {
+                i += 1;
+            } else if !known_flag(w, flags) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The package tools of image-based systems (rpm-ostree,
+/// transactional-update), Nix, openSUSE, Alpine, Void and Gentoo. A read
+/// is only a form Reeve can tell is one; anything else, an unknown verb or
+/// an option Reeve can't place included, changes the system: T2 even
+/// without sudo, since rpm-ostree and Nix's daemon act for you through
+/// polkit or their own daemon. These run as you, so nothing here calls
+/// sudo: `sudo` on the line is what arms the askpass and takes a snapper
+/// pair, as everywhere else.
+fn assess_other_pkg(ctx: &PathCtx, prog: &str, args: &[String], a: &mut Assessment) {
+    let read = match prog {
+        // rpm-ostree (like ostree) takes the first word that isn't an
+        // option as its command, wherever the options are; Reeve reads one
+        // only behind options it knows take no value.
+        "rpm-ostree" => {
+            const FLAGS: &[&str] = &["-q", "--quiet"];
+            // The command decides which options follow it: read no further
+            // than the words it takes.
+            match leading_words(args, FLAGS, &[], 1).as_deref() {
+                Some(["status"]) => true,
+                Some(["db"]) => matches!(
+                    leading_words(args, FLAGS, &[], 2).as_deref(),
+                    Some(["db", "diff" | "list" | "version"])
+                ),
+                _ => false,
+            }
+        }
+        "nix" => {
+            // Any nix setting is an option (`--option post-build-hook …`,
+            // `--store …`), so a read has only options Reeve knows.
+            const FLAGS: &[&str] = &[
+                "-v",
+                "--verbose",
+                "-L",
+                "--print-build-logs",
+                "--quiet",
+                "--json",
+                "--offline",
+                "--refresh",
+            ];
+            const VALUED: &[&str] = &["--extra-experimental-features", "--experimental-features"];
+            only_known_options(args, FLAGS, VALUED)
+                && matches!(
+                    leading_words(args, FLAGS, VALUED, 2).as_deref(),
+                    Some(
+                        ["search", ..]
+                            | ["profile", "list" | "history"]
+                            | ["show-config", ..]
+                            | ["config", "show"]
+                    )
+                )
+        }
+        "nix-env" => {
+            // The operation is an option: a read is a query or a list of
+            // generations, with only the options that shape what's shown.
+            const FLAGS: &[&str] = &[
+                "-q",
+                "--query",
+                "--list-generations",
+                "-a",
+                "--available",
+                "-P",
+                "--attr-path",
+                "-s",
+                "--status",
+                "--installed",
+                "-c",
+                "--compare-versions",
+                "--json",
+                "--xml",
+                "--out-path",
+                "--drv-path",
+                "--description",
+                "--meta",
+                "--no-name",
+                "-b",
+                "--prebuilt-only",
+                "--system",
+                "-A",
+                "--attr",
+                "-v",
+                "--verbose",
+            ];
+            only_known_options(args, FLAGS, &[])
+                && args.iter().any(|w| {
+                    w == "--query"
+                        || w == "--list-generations"
+                        || (w.starts_with('-') && !w.starts_with("--") && w.contains('q'))
+                })
+        }
+        "zypper" => {
+            // Global options come before the command; these take no value.
+            const FLAGS: &[&str] = &[
+                "-n",
+                "--non-interactive",
+                "-q",
+                "--quiet",
+                "-v",
+                "--verbose",
+                "-x",
+                "--xmlout",
+                "-t",
+                "--terse",
+                "-A",
+                "--no-abbrev",
+                "-i",
+                "--ignore-unknown",
+                "--no-refresh",
+                "--no-color",
+            ];
+            matches!(
+                leading_words(args, FLAGS, &[], 1).as_deref(),
+                Some(["search"
+                    | "se"
+                    | "info"
+                    | "if"
+                    | "list-updates"
+                    | "lu"
+                    | "list-patches"
+                    | "lp"
+                    | "packages"
+                    | "pa"
+                    | "patterns"
+                    | "pt"
+                    | "products"
+                    | "pd"
+                    | "what-provides"
+                    | "wp"
+                    | "locks"
+                    | "ll"
+                    | "patch-check"
+                    | "pchk"
+                    | "needs-rebooting"])
+            )
+        }
+        // apk runs the first word that's an applet's name, past options
+        // and their values; the first word that isn't an option, behind
+        // options Reeve knows take none, is that applet or none.
+        "apk" => {
+            const FLAGS: &[&str] = &[
+                "-q",
+                "--quiet",
+                "-v",
+                "--verbose",
+                "--no-network",
+                "--no-progress",
+                "--no-cache",
+            ];
+            matches!(
+                leading_words(args, FLAGS, &[], 1).as_deref(),
+                Some(["info" | "search" | "list" | "policy" | "stats"])
+            )
+        }
+        // xbps-query has no form that changes anything.
+        "xbps-query" => true,
+        "emerge" => {
+            // emerge's action is an option too: a read searches, prints
+            // `--info`, or only pretends, with options that shape what a
+            // pretend would merge.
+            const FLAGS: &[&str] = &[
+                "--pretend",
+                "-p",
+                "--search",
+                "-s",
+                "--searchdesc",
+                "-S",
+                "--info",
+                "--verbose",
+                "-v",
+                "--quiet",
+                "-q",
+                "--update",
+                "-u",
+                "--deep",
+                "-D",
+                "--newuse",
+                "-N",
+                "--changed-use",
+                "-U",
+                "--tree",
+                "-t",
+                "--emptytree",
+                "-e",
+                "--oneshot",
+                "-1",
+                "--nodeps",
+                "-O",
+            ];
+            let short = |c: char| {
+                args.iter()
+                    .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains(c))
+            };
+            only_known_options(args, FLAGS, &[])
+                && (args.iter().any(|w| {
+                    matches!(
+                        w.as_str(),
+                        "--pretend" | "--search" | "--searchdesc" | "--info"
+                    )
+                }) || short('p')
+                    || short('s')
+                    || short('S'))
+        }
+        // transactional-update, xbps-install, xbps-remove: every form changes
+        // the system (a dry run still syncs repositories or opens a snapshot).
+        _ => false,
+    };
+    if !read {
+        let what = match prog {
+            "rpm-ostree" | "transactional-update" => {
+                format!("changes the system image or what it boots ({prog})")
+            }
+            "nix" | "nix-env" => format!("changes Nix profiles or the Nix store ({prog})"),
+            _ => format!("changes installed packages ({prog})"),
+        };
+        a.raise(Tier::T2, what);
+    }
+    reads(ctx, args, a);
 }
 
 /// The words of dpkg's force options: `--force-depends`,
@@ -5215,6 +5501,230 @@ mod tests {
     fn restarting_a_critical_unit_is_not_the_floor() {
         assert_eq!(tier("systemctl restart NetworkManager"), Tier::T2);
         assert_eq!(tier("systemctl stop NetworkManager"), Tier::T3);
+    }
+
+    /// Reads of the image-based and other distributions' package tools.
+    const OTHER_PKG_READS: &[&str] = &[
+        "rpm-ostree status",
+        "rpm-ostree status -v --json",
+        "rpm-ostree -q status",
+        "rpm-ostree --quiet status",
+        "rpm-ostree db diff",
+        "rpm-ostree db diff 1 2",
+        "rpm-ostree db list",
+        "rpm-ostree db version",
+        "/usr/bin/rpm-ostree status",
+        "env rpm-ostree status",
+        "command rpm-ostree status",
+        "nix search nixpkgs firefox",
+        "nix search nixpkgs firefox --json",
+        "nix --extra-experimental-features 'nix-command flakes' search nixpkgs hello",
+        "nix -v search nixpkgs hello",
+        "nix profile list",
+        "nix profile history",
+        "nix-env -q",
+        "nix-env -qaP firefox",
+        "nix-env --query --installed",
+        "nix-env -q --json",
+        "nix-env --list-generations",
+        "zypper search htop",
+        "zypper se htop",
+        "zypper info htop",
+        "zypper if htop",
+        "zypper --non-interactive search htop",
+        "zypper -n se -t package htop",
+        "zypper -nq info htop",
+        "zypper --xmlout lu",
+        "zypper list-updates",
+        "zypper what-provides /usr/bin/ls",
+        "apk info",
+        "apk info -a busybox",
+        "apk -q info busybox",
+        "apk search htop",
+        "apk list --installed",
+        "apk policy busybox",
+        "xbps-query -Rs htop",
+        "xbps-query -l",
+        "xbps-query -f bash",
+        "emerge --search htop",
+        "emerge -s htop",
+        "emerge -S htop",
+        "emerge --searchdesc htop",
+        "emerge --pretend --update --deep @world",
+        "emerge -pv htop",
+        "emerge -pvuDN @world",
+        "emerge --info",
+    ];
+
+    /// Changes, and forms Reeve can't tell are reads: T2 with or without
+    /// `sudo`.
+    const OTHER_PKG_CHANGES: &[&str] = &[
+        "rpm-ostree install htop",
+        "rpm-ostree uninstall htop",
+        "rpm-ostree upgrade",
+        "rpm-ostree update",
+        "rpm-ostree upgrade --check",
+        "rpm-ostree rebase fedora:fedora/41/x86_64/silverblue",
+        "rpm-ostree reset",
+        "rpm-ostree kargs",
+        "rpm-ostree kargs --append=quiet",
+        "rpm-ostree deploy 41.20241001.0",
+        "rpm-ostree rollback",
+        "rpm-ostree override remove firefox",
+        "rpm-ostree apply-live",
+        "rpm-ostree cleanup -p",
+        "rpm-ostree initramfs --enable",
+        "rpm-ostree --quiet install htop",
+        "rpm-ostree -q install htop",
+        "rpm-ostree install -y htop",
+        "rpm-ostree --sysroot=/ status",
+        "rpm-ostree --sysroot / install htop",
+        "rpm-ostree db",
+        "rpm-ostree db frobnicate",
+        "rpm-ostree frobnicate",
+        "rpm-ostree",
+        "rpm-ostree -- status",
+        "env rpm-ostree install htop",
+        "env -i rpm-ostree install htop",
+        "command rpm-ostree install htop",
+        "/usr/bin/rpm-ostree install htop",
+        "nohup rpm-ostree upgrade",
+        "nix profile install nixpkgs#hello",
+        "nix profile remove 0",
+        "nix profile upgrade '.*'",
+        "nix profile rollback",
+        "nix profile install --profile /nix/var/nix/profiles/default nixpkgs#hello",
+        "nix profile frobnicate",
+        "nix-env -iA nixpkgs.hello",
+        "nix-env -i hello",
+        "nix-env --install hello",
+        "nix-env -e hello",
+        "nix-env --uninstall hello",
+        "nix-env -u",
+        "nix-env --upgrade",
+        "nix-env --rollback",
+        "nix-env -p /nix/var/nix/profiles/default -iA nixpkgs.hello",
+        "nix-env -p /nix/var/nix/profiles/system --set /nix/store/x",
+        "nix-env --profile /nix/var/nix/profiles/default -q",
+        "nix-env --delete-generations old",
+        "nix-env --switch-generation 3",
+        "nix-env -qi hello",
+        "nix-env",
+        "nix run nixpkgs#hello",
+        "nix build nixpkgs#hello",
+        "nix shell nixpkgs#hello",
+        "nix store gc",
+        "nix --option post-build-hook /tmp/x search nixpkgs hello",
+        "nix search nixpkgs hello --option post-build-hook /tmp/x",
+        "nix --store /mnt profile list",
+        "nix",
+        "zypper in htop",
+        "zypper install htop",
+        "zypper rm htop",
+        "zypper remove htop",
+        "zypper up",
+        "zypper update",
+        "zypper dup",
+        "zypper dist-upgrade",
+        "zypper patch",
+        "zypper ref",
+        "zypper refresh",
+        "zypper ar https://example.com/repo foo",
+        "zypper addlock htop",
+        "zypper --non-interactive in htop",
+        "zypper -n in htop",
+        "zypper -n --gpg-auto-import-keys in htop",
+        "zypper --root /mnt search htop",
+        "zypper -R /mnt se htop",
+        "zypper -c /etc/zypp/x.conf info htop",
+        "zypper lr -e /tmp/repos.repo",
+        "zypper frobnicate",
+        "zypper",
+        "zypper -- search htop",
+        "transactional-update",
+        "transactional-update up",
+        "transactional-update dup",
+        "transactional-update pkg install htop",
+        "transactional-update shell",
+        "transactional-update rollback",
+        "transactional-update -n pkg in htop",
+        "apk add htop",
+        "apk del htop",
+        "apk upgrade",
+        "apk update",
+        "apk fix",
+        "apk cache clean",
+        "apk -X https://example.com add htop",
+        "apk --root /mnt info",
+        "apk fix info",
+        "apk frobnicate",
+        "apk",
+        "xbps-install htop",
+        "xbps-install -Su",
+        "xbps-install -n htop",
+        "xbps-remove htop",
+        "xbps-remove -Oo",
+        "emerge htop",
+        "emerge app-misc/htop",
+        "emerge -av htop",
+        "emerge --ask --update --deep --newuse @world",
+        "emerge --sync",
+        "emerge --pretend --sync",
+        "emerge -p --sync",
+        "emerge --depclean",
+        "emerge -c",
+        "emerge --unmerge htop",
+        "emerge -C htop",
+        "emerge -pf htop",
+        "emerge",
+    ];
+
+    #[test]
+    fn other_distributions_package_tools_are_tiered_by_what_they_do() {
+        let ctx = PathCtx::for_tests();
+        for cmd in OTHER_PKG_READS {
+            let a = assess(&ctx, cmd);
+            assert_eq!(a.tier, Tier::T0, "{cmd}: {a:?}");
+            assert!(!a.sudo, "{cmd}");
+            // The same read under sudo runs as root.
+            let s = format!("sudo {cmd}");
+            let a = assess(&ctx, &s);
+            assert_eq!(a.tier, Tier::T2, "{s}: {a:?}");
+            assert!(a.sudo, "{s}");
+        }
+        for cmd in OTHER_PKG_CHANGES {
+            let a = assess(&ctx, cmd);
+            assert_eq!(a.tier, Tier::T2, "{cmd}: {a:?}");
+            // No yes for the session, and no `run:` key to remember one by.
+            assert_eq!(a.session_keys(), None, "{cmd}");
+            assert!(
+                !a.keys.iter().any(|k| k.starts_with("run:")),
+                "{cmd}: {:?}",
+                a.keys
+            );
+            // These run as you: nothing here calls sudo.
+            assert!(!a.sudo, "{cmd}");
+            assert!(!a.pacman, "{cmd}");
+            for s in [
+                format!("sudo {cmd}"),
+                format!("sudo -u root {cmd}"),
+                format!("sudo -E {cmd}"),
+            ] {
+                let a = assess(&ctx, &s);
+                assert_eq!(a.tier, Tier::T2, "{s}: {a:?}");
+                assert!(a.sudo, "{s}");
+                assert_eq!(a.session_keys(), None, "{s}");
+            }
+        }
+        // A read in a line with a change is the change.
+        assert_eq!(tier("rpm-ostree status && rpm-ostree upgrade"), Tier::T2);
+        assert_eq!(tier("zypper se htop; zypper -n in htop"), Tier::T2);
+        // A secret named on the line is still the floor.
+        assert_eq!(tier("zypper in ~/.ssh/id_ed25519"), Tier::T3);
+        assert_eq!(tier("apk info ~/.ssh/id_ed25519"), Tier::T3);
+        // Asking the tool about itself runs nothing, as for every program.
+        assert_eq!(tier("rpm-ostree --version"), Tier::T0);
+        assert_eq!(tier("zypper install --help"), Tier::T0);
     }
 
     #[test]
