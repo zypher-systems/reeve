@@ -36,7 +36,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/observer",
-        about: "reeved service and the drafter's budget",
+        about: "the reeved service and the drafter's budget",
     },
     Command {
         name: "/spend",
@@ -307,7 +307,7 @@ pub enum Overlay {
     /// `/privacy`.
     Privacy(PrivacyPanel),
     /// `/help`.
-    Help,
+    Help(HelpPanel),
 }
 
 impl Overlay {
@@ -346,7 +346,7 @@ impl Overlay {
             Self::Needs(n) => n.on_key(k),
             Self::OrderForm(f) => f.on_key(k),
             Self::Privacy(p) => p.on_key(k),
-            Self::Help => Action::Close,
+            Self::Help(h) => h.on_key(k),
         }
     }
 
@@ -361,7 +361,8 @@ impl Overlay {
 
     /// The arrow keys move this panel's pick (or scroll it), so the wheel
     /// over it may press them. Not where the arrows mean something else:
-    /// help closes on any key, the forms and the observer move between
+    /// help scrolls as a whole (see [`Self::scroll_detail`]), the forms
+    /// and the observer move between
     /// fields, the key and password entries take text, and health and
     /// what changed don't use them.
     pub fn wheel_moves_pick(&self) -> bool {
@@ -382,7 +383,7 @@ impl Overlay {
             | Self::Observer(_)
             | Self::System(_)
             | Self::OrderForm(_)
-            | Self::Help => false,
+            | Self::Help(_) => false,
         }
     }
 
@@ -502,6 +503,18 @@ impl Overlay {
     /// Scroll the detail beside the list by `lines`, down or up, for the
     /// wheel. `false` where the detail doesn't scroll.
     pub fn scroll_detail(&mut self, down: bool, lines: usize) -> bool {
+        // Help is one long page: the wheel scrolls it as its arrows do,
+        // never past the end.
+        if let Self::Help(h) = self {
+            let max = h.max_top();
+            let top = h.top.min(max);
+            h.top = if down {
+                (top + lines).min(max)
+            } else {
+                top.saturating_sub(lines)
+            };
+            return true;
+        }
         let scroll = match self {
             Self::Findings(f) => &mut f.scroll,
             Self::Needs(n) => &mut n.scroll,
@@ -1778,6 +1791,95 @@ pub fn template_url(kind: &str) -> String {
         .unwrap_or_default()
 }
 
+// ── /help ───────────────────────────────────────────────────────────────────
+
+/// `/help`: every key and command ([`crate::help`]), scrolled a line (a
+/// heading or a row) at a time. Only esc and `?` close it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HelpPanel {
+    /// The line at the top.
+    pub top: usize,
+    /// How many lines there are.
+    pub len: usize,
+    /// Where each section's heading is: (id, line).
+    pub heads: Vec<(&'static str, usize)>,
+    /// The furthest `top` the front end can show the end from; set as it
+    /// draws, so scrolling stops at the end rather than past it.
+    pub last_top: std::cell::Cell<Option<usize>>,
+}
+
+impl HelpPanel {
+    /// Help, open at the section for `screen` (the screen it was opened
+    /// on), or at the top.
+    pub fn new(screen: Option<crate::view::Screen>) -> Self {
+        use crate::help::{Side, blocks, items, opens_at, screen_id};
+        let (lines, heads) = items(Side::Tui);
+        let top = screen
+            .map(|s| {
+                let b = blocks(Side::Tui);
+                let at = b[opens_at(&b, screen_id(s))].id;
+                heads
+                    .iter()
+                    .find(|(id, _)| *id == at)
+                    .map_or(0, |(_, line)| *line)
+            })
+            .unwrap_or(0);
+        Self {
+            top,
+            len: lines.len(),
+            heads,
+            last_top: std::cell::Cell::new(None),
+        }
+    }
+
+    /// The furthest down `top` goes.
+    pub fn max_top(&self) -> usize {
+        self.last_top
+            .get()
+            .unwrap_or(self.len.saturating_sub(1))
+            .min(self.len.saturating_sub(1))
+    }
+
+    /// The section the top line is in.
+    pub fn section(&self) -> &'static str {
+        self.heads
+            .iter()
+            .rev()
+            .find(|(_, line)| *line <= self.top)
+            .map_or("", |(id, _)| id)
+    }
+
+    fn on_key(&mut self, k: KeyEvent) -> Action {
+        let max = self.max_top();
+        let top = self.top.min(max);
+        self.top = match k.code {
+            KeyCode::Char('?') => return Action::Close,
+            KeyCode::Up | KeyCode::Char('k') => top.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => (top + 1).min(max),
+            KeyCode::PageUp => top.saturating_sub(10),
+            KeyCode::PageDown => (top + 10).min(max),
+            KeyCode::Home | KeyCode::Char('g') => 0,
+            KeyCode::End | KeyCode::Char('G') => max,
+            KeyCode::Tab => self
+                .heads
+                .iter()
+                .map(|(_, l)| *l)
+                .find(|l| *l > top)
+                .unwrap_or(top)
+                .min(max),
+            KeyCode::BackTab => self
+                .heads
+                .iter()
+                .rev()
+                .map(|(_, l)| *l)
+                .find(|l| *l < top)
+                .unwrap_or(0),
+            _ => top,
+        };
+        Action::None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1995,7 +2097,7 @@ mod tests {
         )]));
         assert!(o.select(0));
         assert!(!o.select(1));
-        assert!(!Overlay::Help.select(0));
+        assert!(!Overlay::Help(HelpPanel::new(None)).select(0));
     }
 
     #[test]
@@ -2014,7 +2116,7 @@ mod tests {
         assert!(m.on_skills());
         assert_eq!((m.sel, m.confirm_delete.as_deref()), (0, None));
         assert!(!o.pick_tab(MemoryPanel::SKILLS_TAB + 1));
-        assert!(!Overlay::Help.pick_tab(0));
+        assert!(!Overlay::Help(HelpPanel::new(None)).pick_tab(0));
     }
 
     #[test]
@@ -2035,7 +2137,18 @@ mod tests {
             unreachable!()
         };
         assert_eq!(f.scroll, 0, "never above the top");
-        assert!(!Overlay::Help.scroll_detail(true, 3));
+        let mut help = Overlay::Help(HelpPanel::new(None));
+        assert!(help.scroll_detail(true, 3), "help scrolls with the wheel");
+        let Overlay::Help(h) = &help else {
+            unreachable!()
+        };
+        assert_eq!(h.top, 3);
+        help.scroll_detail(false, 30);
+        let Overlay::Help(h) = &help else {
+            unreachable!()
+        };
+        assert_eq!(h.top, 0, "never above the top");
+        assert!(!Overlay::Key(KeyEntry::new("openrouter", false)).scroll_detail(true, 3));
     }
 
     #[test]
@@ -2080,7 +2193,10 @@ mod tests {
         let mut typing = FindingsPanel::default();
         typing.list.typing = true;
         assert!(!Overlay::Findings(typing).wheel_moves_pick());
-        assert!(!Overlay::Help.wheel_moves_pick(), "any key closes help");
+        assert!(
+            !Overlay::Help(HelpPanel::new(None)).wheel_moves_pick(),
+            "help scrolls as a page, with no pick"
+        );
         assert!(!Overlay::Key(KeyEntry::new("openrouter", false)).wheel_moves_pick());
         assert!(!Overlay::Add(AddForm::new()).wheel_moves_pick());
     }
@@ -2156,6 +2272,267 @@ mod tests {
         }
     }
 
+    /// Every key a panel answers is in help, under that panel's section
+    /// (or the keys that work everywhere, or on any area). Each panel is
+    /// given something to act on, so keys that need a selection count.
+    #[test]
+    fn every_key_a_panel_answers_is_in_help() {
+        use crate::help::sweep::{bare, candidates, covered};
+        use reeve_core::memory::{Layer, Note};
+        let mut missing = Vec::new();
+        let mut check = |name: &str, sections: &[&str], o: Overlay, text: bool| {
+            let mut sections = sections.to_vec();
+            sections.push("everywhere");
+            let press = |k: KeyEvent| {
+                let mut c = o.clone();
+                let a = c.on_key(k);
+                (a, c)
+            };
+            // What a key nothing answers does (a form forgets its last
+            // note on any key).
+            let idle = press(KeyEvent::from(KeyCode::Null));
+            for k in candidates() {
+                // Typing into a text box: characters (alt held or not),
+                // backspace and delete are text, not commands.
+                if text
+                    && (matches!(k.code, KeyCode::Backspace | KeyCode::Delete)
+                        || (matches!(k.code, KeyCode::Char(_))
+                            && !k.modifiers.contains(KeyModifiers::CONTROL)))
+                {
+                    continue;
+                }
+                let got = press(k);
+                if (got.0 == Action::None && got.1 == o) || got == idle {
+                    continue;
+                }
+                if covered(&sections, k) {
+                    continue;
+                }
+                // A modifier the panel ignores: the bare key's row covers it.
+                if !k.modifiers.is_empty() && covered(&sections, bare(k)) && press(bare(k)) == got {
+                    continue;
+                }
+                missing.push(format!("{name}: {k:?} does {:?}", got.0));
+            }
+        };
+        let row = |key: Option<&str>| ProviderRow {
+            name: "openai".into(),
+            kind: "openai".into(),
+            base_url: String::new(),
+            key: key.map(Into::into),
+            active: false,
+            model: None,
+            status: None,
+        };
+        for key in [None, Some("sk-…")] {
+            check(
+                "providers",
+                &["providers"],
+                Overlay::Providers(Providers {
+                    rows: vec![row(key)],
+                    sel: 0,
+                }),
+                false,
+            );
+        }
+        let mut models = ModelPicker {
+            connection: "c".into(),
+            models: vec![ModelInfo {
+                id: "a/one".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        check("models", &["models"], Overlay::Models(models.clone()), true);
+        models.query = "one".into();
+        check("models", &["models"], Overlay::Models(models), true);
+        for focus in 0..FIELDS.len() {
+            let mut a = AddForm::new();
+            a.focus = focus;
+            check("add", &["add"], Overlay::Add(a), true);
+        }
+        check(
+            "key",
+            &["key"],
+            Overlay::Key(KeyEntry::new("c", false)),
+            true,
+        );
+        check(
+            "password",
+            &["key"],
+            Overlay::Password(PasswordEntry {
+                prompt: String::new(),
+                action: String::new(),
+                secret: "x".into(),
+                remember: false,
+                minutes: 5,
+            }),
+            true,
+        );
+        for field in 0..DRAFTER_FIELDS.len() {
+            check(
+                "observer",
+                &["observer"],
+                Overlay::Observer(ObserverPanel {
+                    service: String::new(),
+                    status: None,
+                    drafter: Default::default(),
+                    connections: vec!["a".into(), "b".into()],
+                    main_model: String::new(),
+                    field,
+                    note: None,
+                }),
+                false,
+            );
+        }
+        check(
+            "privacy",
+            &["privacy"],
+            Overlay::Privacy(PrivacyPanel {
+                cfg: Default::default(),
+                state: None,
+                local: false,
+                openrouter: true,
+                scroll: 1,
+                note: None,
+            }),
+            false,
+        );
+        check(
+            "search",
+            &["search"],
+            Overlay::Everything(EverythingPanel {
+                query: "disk".into(),
+                items: vec![Hit {
+                    group: "findings",
+                    title: "Disk".into(),
+                    detail: String::new(),
+                    place: String::new(),
+                    action: Action::Close,
+                }],
+                sel: 0,
+            }),
+            true,
+        );
+        let form = crate::orderform::OrderForm::new();
+        for focus in 0..form.fields().len() {
+            let mut f = form.clone();
+            f.focus = focus;
+            check(
+                "order form",
+                &["order-form"],
+                Overlay::OrderForm(Box::new(f)),
+                true,
+            );
+        }
+        let mut help = HelpPanel::new(None);
+        help.top = 5;
+        check("help", &["help"], Overlay::Help(help), false);
+
+        // The areas, each with something selected.
+        let tile = |id: &'static str| [id, "area"];
+        for fix in [false, true] {
+            check(
+                "needs",
+                &tile("needs"),
+                Overlay::Needs(NeedsPanel {
+                    fixes: vec![finding("a", fix)],
+                    ..Default::default()
+                }),
+                false,
+            );
+        }
+        check(
+            "needs",
+            &tile("needs"),
+            Overlay::Needs(NeedsPanel {
+                reboot: Some("6.18".into()),
+                ..Default::default()
+            }),
+            false,
+        );
+        check(
+            "findings",
+            &tile("findings"),
+            Overlay::Findings(FindingsPanel {
+                items: vec![finding("a", true)],
+                ..Default::default()
+            }),
+            false,
+        );
+        let mut r = reeve_core::receipts::Receipt::draft(
+            "s",
+            "pkg_install",
+            serde_json::json!({}),
+            reeve_core::policy::Tier::T2,
+        );
+        r.seq = 1;
+        r.undo = Some(reeve_core::undo::Undo::Pacman { changes: vec![] });
+        check(
+            "activity",
+            &tile("activity"),
+            Overlay::Receipts(ReceiptsPanel::new(vec![r.clone(), r])),
+            false,
+        );
+        for days in [1, 7, 30] {
+            for changed in [false, true] {
+                check(
+                    if changed { "changed" } else { "health" },
+                    &tile(if changed { "changed" } else { "health" }),
+                    Overlay::System(SystemPanel {
+                        changed,
+                        days,
+                        report: None,
+                        loading: false,
+                    }),
+                    false,
+                );
+            }
+        }
+        check(
+            "spend",
+            &tile("spend"),
+            Overlay::Spend(SpendPanel {
+                range: SpendRange::Week,
+                records: Vec::new(),
+                month: Vec::new(),
+                sel: 0,
+                current: String::new(),
+                caps: (0.0, 0.0, 0.0, 1.0),
+                drafter_cap: None,
+                note: None,
+            }),
+            false,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let orders = reeve_core::orders::Orders::new(dir.path());
+        orders.seed_examples_once().unwrap();
+        let mut o = OrdersPanel::load(&orders);
+        o.last = Some(3);
+        check("orders", &tile("orders"), Overlay::Orders(o), false);
+        let note = Note::new(Layer::Facts, "The disk is a 2 TB NVMe", "x", "user");
+        let skill = reeve_core::skills::Skill {
+            id: "tidy".into(),
+            name: "Tidy".into(),
+            description: "tidy up".into(),
+            body: String::new(),
+        };
+        for tab in [0, MemoryPanel::SKILLS_TAB] {
+            check(
+                "memory",
+                &tile("memory"),
+                Overlay::Memory(MemoryPanel {
+                    tab,
+                    notes: vec![vec![note.clone()], vec![], vec![], vec![]],
+                    skills: vec![skill.clone()],
+                    ..Default::default()
+                }),
+                false,
+            );
+        }
+        assert!(missing.is_empty(), "not in help:\n{}", missing.join("\n"));
+    }
+
     #[test]
     fn needs_you_is_one_queue_approval_first() {
         let mut p = NeedsPanel {
@@ -2201,7 +2578,7 @@ mod tests {
             Overlay::Receipts(ReceiptsPanel::default()).tile(),
             Some(Tile::Activity)
         );
-        assert_eq!(Overlay::Help.tile(), None);
+        assert_eq!(Overlay::Help(HelpPanel::new(None)).tile(), None);
     }
 
     #[test]

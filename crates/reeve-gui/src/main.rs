@@ -6,6 +6,7 @@
 
 mod area;
 mod bridge;
+mod keys;
 mod single;
 mod smoke;
 mod state;
@@ -202,7 +203,8 @@ fn main() -> ExitCode {
             pick,
             edit_save,
             chat_earlier,
-            full_result
+            full_result,
+            keys::keys
         ])
         .setup(move |app| {
             smoke::console(app.handle());

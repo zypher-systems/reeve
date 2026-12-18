@@ -858,21 +858,25 @@ mod tests {
         render(&v, 160, 44);
         // The tile is one button, its F-key included.
         assert_eq!(crate::mouse::at(r.x + 3, r.y + 1), Some(Hit::Tile(tile)));
-        v.overlays.push(Overlay::Help);
+        v.overlays
+            .push(Overlay::Help(crate::overlay::HelpPanel::new(None)));
         render(&v, 160, 44);
         on_mouse(&mut app, &mut v, Mouse::Click, r.x + 3, r.y + 1);
-        assert_eq!(
-            v.overlays,
-            vec![Overlay::Help],
+        assert!(
+            matches!(v.overlays.as_slice(), [Overlay::Help(_)]),
             "the tile under it stays shut"
         );
-        // No key under the backdrop is a button.
+        // No key under the backdrop is a button: only help's own (it runs
+        // the screen's height, its hints at its foot).
+        let all = crate::mouse::all();
+        let panel = all
+            .iter()
+            .find_map(|(r, h)| matches!(h, Hit::Pane(_)).then_some(*r))
+            .expect("help's pane");
         assert!(
-            crate::mouse::all()
-                .iter()
-                .all(|(r, h)| !matches!(h, Hit::Key(_)) || r.y > 3 && r.y < 40),
-            "{:?}",
-            crate::mouse::all()
+            all.iter()
+                .all(|(r, h)| !matches!(h, Hit::Key(_)) || panel.intersection(*r) == *r),
+            "{all:?}"
         );
     }
 
@@ -1073,20 +1077,25 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_over_help_leaves_it_open() {
+    fn the_wheel_scrolls_help_and_leaves_it_open() {
         use crate::mouse::{Mouse, on_mouse};
-        use crate::overlay::Overlay;
+        use crate::overlay::{HelpPanel, Overlay};
         let (mut app, _dir, _rx) = app_for_wheel();
         let mut v = View::new(HostInfo::default());
-        v.overlays.push(Overlay::Help);
+        v.overlays.push(Overlay::Help(HelpPanel::new(None)));
         render(&v, 160, 44);
         assert!(matches!(
             crate::mouse::pane_at(80, 22),
-            Some(crate::mouse::Hit::Pane(_))
+            Some(crate::mouse::Hit::Pane(crate::mouse::Pane::Detail))
         ));
+        let top = |v: &View| match v.overlays.as_slice() {
+            [Overlay::Help(h)] => h.top,
+            o => panic!("help closed: {o:?}"),
+        };
         on_mouse(&mut app, &mut v, Mouse::WheelDown, 80, 22);
+        assert_eq!(top(&v), 3, "the wheel scrolls help");
         on_mouse(&mut app, &mut v, Mouse::WheelUp, 80, 22);
-        assert_eq!(v.overlays, vec![Overlay::Help]);
+        assert_eq!(top(&v), 0);
     }
 
     #[test]

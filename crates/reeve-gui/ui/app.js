@@ -1149,6 +1149,52 @@ function replaceKeeping(content, page) {
   [...content.querySelectorAll(".pane-list, .pane-detail, .picker-list")].forEach((p, i) => { if (panes[i] !== undefined) p.scrollTop = panes[i]; });
 }
 
+// ── the keyboard-shortcuts sheet ──────────────────────────────────────────
+
+// reeve-app's table of keys and commands, as the window has them (the
+// `keys` command): [{id, title, at, rows: [{keys, about}]}], `keys` each
+// alternative's keycaps. The TUI's /help draws the same table.
+let keysTable = null;
+
+function loadKeys() {
+  return Promise.resolve(invoke("keys")).then((t) => { if (Array.isArray(t)) keysTable = t; return keysTable; }, () => keysTable);
+}
+
+// The section the sheet opens at for an area: the first that names it,
+// else the first.
+function keysAt(table, area) {
+  const i = (table || []).findIndex((s) => (s.at || []).includes(area));
+  return i < 0 ? 0 : i;
+}
+
+// The sheet's sections, built from the table; the one for `area` marked.
+function keysSheet(table, area) {
+  const here = keysAt(table, area);
+  return (table || []).map((s, i) => el("section", { class: "keys-section" + (i === here ? " here" : ""), "data-section": s.id },
+    el("h3", {}, s.title),
+    el("dl", { class: "keys" }, s.rows.flatMap((r) => [
+      el("dt", {}, r.keys.flatMap((alt, j) => [j ? el("span", { class: "or" }, " or ") : null, el("span", { class: "alt" }, alt.flatMap((cap, n) => [n ? " " : null, el("kbd", {}, cap)]))])),
+      el("dd", {}, r.about),
+    ])),
+  ));
+}
+
+// Open the sheet at the current area's keys.
+function openKeys() {
+  const show = (table) => {
+    const list = $("keys-list");
+    const area = state ? state.open : null;
+    list.replaceChildren(...(table ? keysSheet(table, area) : [el("p", { class: "modal-note" }, "The keys are on their way…")]));
+    $("keys-modal").hidden = false;
+    list.scrollTop = 0;
+    const at = table && keysAt(table, area) > 0 ? list.children[keysAt(table, area)] : null;
+    if (at) list.scrollTop = at.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    list.focus();
+  };
+  show(keysTable);
+  if (!keysTable) loadKeys().then((t) => { if (t && !$("keys-modal").hidden) show(t); });
+}
+
 // Redraw after something changed on the page itself (a filter, a tab).
 function redraw() { if (state) draw(state, true); }
 
@@ -1192,7 +1238,7 @@ function wire() {
   $("spend-chip").addEventListener("click", () => open("spend"));
   $("update-chip").addEventListener("click", () => call("act", { action: { do: "update_note" } }));
   $("settings-btn").addEventListener("click", () => open("settings"));
-  $("help-btn").addEventListener("click", () => { $("keys-modal").hidden = false; });
+  $("help-btn").addEventListener("click", () => openKeys());
   $("keys-close").addEventListener("click", () => { $("keys-modal").hidden = true; });
   wireSearch();
   wirePager();
@@ -1208,7 +1254,11 @@ function wire() {
     if (mod && ev.key.toLowerCase() === "n") { ev.preventDefault(); call("new_session"); return; }
     if (mod && ev.key.toLowerCase() === "l") { ev.preventDefault(); open("chat"); $("input").focus(); return; }
     if (mod && ev.key.toLowerCase() === "b") { ev.preventDefault(); open("board"); return; }
-    if (ev.key === "?" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) { $("keys-modal").hidden = false; }
+    // ? opens the sheet and closes it again, as in the TUI.
+    if (ev.key === "?" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+      if ($("keys-modal").hidden) openKeys(); else $("keys-modal").hidden = true;
+      return;
+    }
     if (ev.key === "Escape" && !$("keys-modal").hidden) { $("keys-modal").hidden = true; }
   });
   $("needs-open").addEventListener("click", () => open("chat"));
@@ -1282,8 +1332,9 @@ function wire() {
 document.addEventListener("DOMContentLoaded", () => {
   wire();
   tauri.event.listen("notice", (e) => toast(String(e.payload)));
+  loadKeys();
   // The TUI's /help, from search or typed: the shortcuts sheet.
-  tauri.event.listen("help", () => { $("keys-modal").hidden = false; });
+  tauri.event.listen("help", () => openKeys());
   // A file to edit, where the TUI would open $EDITOR.
   // It stays open, with its text, until the controller says the save
   // went through ("edit-saved"): a file changed or deleted since it was

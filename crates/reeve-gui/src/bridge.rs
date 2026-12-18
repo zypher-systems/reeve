@@ -472,7 +472,7 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
         // The TUI's `/help` (from search): the window's own sheet.
         if matches!(
             view.overlays.last(),
-            Some(reeve_app::overlay::Overlay::Help)
+            Some(reeve_app::overlay::Overlay::Help(_))
         ) {
             view.overlays.pop();
             let _ = handle.emit(HELP_EVENT, ());

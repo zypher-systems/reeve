@@ -393,16 +393,7 @@ pub struct NavItem {
 
 /// An area's id, as the window names it.
 pub fn tile_id(t: Tile) -> &'static str {
-    match t {
-        Tile::Needs => "needs",
-        Tile::Health => "health",
-        Tile::Findings => "findings",
-        Tile::Activity => "activity",
-        Tile::Spend => "spend",
-        Tile::Changed => "changed",
-        Tile::Orders => "orders",
-        Tile::Memory => "memory",
-    }
+    t.id()
 }
 
 /// The screen a sidebar id opens.

@@ -99,6 +99,20 @@ impl Tile {
         }
     }
 
+    /// Its id, as the window names the area and help its section.
+    pub fn id(self) -> &'static str {
+        match self {
+            Tile::Needs => "needs",
+            Tile::Health => "health",
+            Tile::Findings => "findings",
+            Tile::Activity => "activity",
+            Tile::Spend => "spend",
+            Tile::Changed => "changed",
+            Tile::Orders => "orders",
+            Tile::Memory => "memory",
+        }
+    }
+
     /// Its number, 1–8.
     pub fn key(self) -> char {
         char::from(b'1' + Tile::ALL.iter().position(|t| *t == self).unwrap_or(0) as u8)

@@ -625,6 +625,56 @@ const tests = {
     }
   },
 
+  // The ? sheet is reeve-app's table (keys.js is what the `keys` command
+  // returns): every row shows, it opens at the area's section, scrolls to
+  // the end, and ? or Esc closes it.
+  async the_keys_sheet_is_the_shared_table() {
+    const press = (key) => document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    keysTable = KEYS;
+    draw(chatState({ open: "findings" }));
+    document.activeElement.blur();
+    press("?");
+    eq($("keys-modal").hidden, false, "? opens it");
+    const list = $("keys-list");
+    const secs = [...list.querySelectorAll(".keys-section")];
+    eq(secs.map((s) => s.dataset.section), KEYS.map((s) => s.id), "a section for each of the table's");
+    eq(list.querySelectorAll("dt").length, KEYS.reduce((n, s) => n + s.rows.length, 0), "every row");
+    eq(secs[secs.length - 1].dataset.section, "commands", "commands last");
+    ok(list.textContent.includes("/providers") && list.textContent.includes("/quit"), "the commands");
+    const kbds = [...secs[0].querySelectorAll("dt")[0].querySelectorAll("kbd")].map((k) => k.textContent);
+    eq(kbds, ["F1–F8"], "keycaps");
+    ok([...list.querySelectorAll("kbd")].some((k) => k.textContent === "Ctrl"), "Ctrl as a keycap");
+    // An area with no keys of its own: the top, Everywhere marked.
+    eq(list.scrollTop, 0, "at the top for an area with no keys of its own");
+    ok(secs[0].classList.contains("here"), "Everywhere marked");
+    // Scrolls, to the very end: the last command is in view.
+    ok(list.scrollHeight > list.clientHeight, `it scrolls (${list.scrollHeight} > ${list.clientHeight})`);
+    list.scrollTop = list.scrollHeight;
+    const last = [...list.querySelectorAll("dd")].pop().getBoundingClientRect();
+    const box = list.getBoundingClientRect();
+    ok(last.bottom <= box.bottom + 1 && last.top >= box.top, "the last row in view at the end");
+    const card = document.querySelector(".keys-card").getBoundingClientRect();
+    ok(card.top >= 0 && card.bottom <= window.innerHeight, "the card fits the window");
+    press("?");
+    eq($("keys-modal").hidden, true, "? closes it");
+    // From the chat: the message box's keys, scrolled to.
+    draw(chatState());
+    $("help-btn").click();
+    eq($("keys-modal").hidden, false, "the ? button opens it");
+    const here = list.querySelector(".keys-section.here");
+    eq(here && here.dataset.section, "message", "the message box's section marked");
+    const top = here.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    ok(Math.abs(top) <= 1, `scrolled to it (${top})`);
+    ok(list.scrollTop > 0, "scrolled down");
+    press("Escape");
+    eq($("keys-modal").hidden, true, "Esc closes it");
+    // Typing ? in the message box is a question mark, not the sheet.
+    $("input").focus();
+    press("?");
+    eq($("keys-modal").hidden, true, "not from the message box");
+    $("input").blur();
+  },
+
   async the_setup_panel_keeps_other_system_lines() {
     $("content").replaceChildren();
     chatView.root = null;
