@@ -51,6 +51,7 @@ fn done(output: String, summary: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 
@@ -65,6 +66,7 @@ fn fail(msg: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 

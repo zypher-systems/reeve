@@ -47,6 +47,22 @@ function aurApproval(id) {
   });
 }
 
+// The pager as the controller sends it: `top` and the 500 rows from there.
+function pagerState(top, o) {
+  const rows = [];
+  for (let i = top; i < Math.min(top + 500, 2000); i++) rows.push({ at: i, kind: "add", line: i + 1, text: "row " + i });
+  return Object.assign({ title: "rewrite ~/big.txt · 2,000 rows", about: "approval", back: "Back to the request", total: 2000, top, rows, position: `rows ${top + 1}–${top + rows.length} of 2,000`, query: "", hit: null, note: null }, o || {});
+}
+function bigApproval(id) {
+  const a = approval(id);
+  a.tool = "fs_write"; a.command = null; a.summary = "rewrite ~/big.txt"; a.tier = "T1";
+  a.preview = { added: 2000, removed: 0, truncated: true, total: 2000, lines: Array.from({ length: 400 }, (_, i) => ({ kind: "Add", line: i + 1, text: "row " + i })) };
+  a.see_all = "See all 2,000 rows"; a.rows_note = "400 of 2,000 rows";
+  return a;
+}
+const answered = () => __calls.filter((c) => c.cmd === "answer" || c.cmd === "stop");
+const pagerCalls = () => __calls.filter((c) => c.cmd === "act" && /^pager_/.test(c.args.action.do)).map((c) => c.args.action);
+
 const tests = {
   async a_verified_change_card_shows_its_goal_and_rollback_and_folds_long_checks() {
     draw(chatState({ approval: txnApproval(201, CHECKS5.slice(0, 2)) }));
@@ -381,6 +397,109 @@ const tests = {
     s.area.report.temp_caption = "";
     draw(s, true);
     ok(![...$("content").querySelectorAll(".card-head strong")].some((x) => x.textContent === "Temperature"), "no sensor, no chart");
+  },
+
+  async a_two_thousand_row_diff_reads_to_its_end_and_the_card_waits() {
+    __calls.length = 0;
+    const a = bigApproval(31);
+    draw(chatState({ approval: a, busy: true }));
+    const card = document.querySelector(".chat-approval .approval");
+    ok(card.textContent.includes("400 of 2,000 rows"), "the card says how much it shows");
+    const see = [...card.querySelectorAll("button")].find((b) => b.textContent === "See all 2,000 rows");
+    ok(see, "the card offers the whole diff");
+    see.click();
+    eq(pagerCalls(), [{ do: "pager_open", approval: 31 }], "it asks for the pager on this card");
+    // The controller opens it.
+    draw(chatState({ approval: a, busy: true, pager: pagerState(0) }));
+    const m = $("pager-modal");
+    eq(m.hidden, false, "the pager shows");
+    eq($("pager-close").textContent, "Back to the request", "its way back");
+    eq($("pager-start").disabled, true, "at the start");
+    const list = $("pager-rows");
+    eq(list.querySelectorAll(".diff-row").length, 500, "a page of rows");
+    ok(list.scrollHeight > list.clientHeight, "the rows scroll");
+    $("pager-next").click();
+    eq(pagerCalls().pop(), { do: "pager_go", top: 500 }, "later rows");
+    $("pager-end").click();
+    eq(pagerCalls().pop(), { do: "pager_end" }, "the end");
+    draw(chatState({ approval: a, busy: true, pager: pagerState(1500) }));
+    eq(list.scrollTop, 0, "a new page starts at its top");
+    list.scrollTop = list.scrollHeight;
+    await sleep(20);
+    const last = list.lastElementChild;
+    eq(last.textContent, "2000+row 1999", "the last row");
+    const r = last.getBoundingClientRect(), box = list.getBoundingClientRect();
+    ok(r.bottom <= box.bottom + 1 && r.top >= box.top - 1, "the last row is on screen");
+    eq($("pager-end").disabled, true, "nothing after it");
+    eq($("pager-pos").textContent, "rows 1501–2000 of 2,000", "where it is");
+    // Esc closes it, and neither answers the card nor stops the turn.
+    $("pager-query").focus();
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    eq(pagerCalls().pop(), { do: "pager_close" }, "esc closes it");
+    eq(answered(), [], "nothing answered, nothing stopped");
+    draw(chatState({ approval: a, busy: true }));
+    eq(m.hidden, true, "closed");
+    ok(document.querySelector(".chat-approval .approval"), "the card is still there");
+    eq(answered(), [], "still nothing answered");
+    draw(chatState());
+  },
+
+  async the_pagers_search_finds_and_shows_the_hit() {
+    __calls.length = 0;
+    draw(chatState({ pager: pagerState(0) }));
+    $("pager-query").value = "row 420";
+    $("pager-query").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    eq(pagerCalls().pop(), { do: "pager_find", query: "row 420", back: false }, "enter finds the next");
+    $("pager-query").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+    eq(pagerCalls().pop(), { do: "pager_find", query: "row 420", back: true }, "shift+enter the one before");
+    draw(chatState({ pager: pagerState(0, { query: "row 420", hit: 420 }) }));
+    const hit = $("pager-rows").querySelector(".pager-hit");
+    ok(hit && hit.textContent === "421+row 420", "the hit is marked");
+    const r = hit.getBoundingClientRect(), box = $("pager-rows").getBoundingClientRect();
+    ok(r.top >= box.top && r.bottom <= box.bottom, "and scrolled into view");
+    eq($("pager-query").value, "row 420", "the search stays");
+    eq($("pager-older").hidden, true, "no steps for a card");
+    draw(chatState());
+  },
+
+  async a_tool_card_shows_its_full_output() {
+    __calls.length = 0;
+    const tool = { tool: "shell", tier: "T0", summary: "journalctl -b", status: "ok", result: "exit 0", cut: false, diff: null, call: "call-7", more: "Show full output", rows_note: null, seq: 3, undoable: false, approved_by: null };
+    draw(chatState({ chat: [{ who: "tool", text: "", at: "10:00", tool, usd: null, no_model: false }] }));
+    const b = [...document.querySelectorAll(".chat-list button")].find((x) => x.textContent === "Show full output");
+    ok(b, "the button");
+    b.click();
+    eq(pagerCalls(), [{ do: "pager_open", tool: "call-7" }], "opens the pager on that step");
+    draw(chatState({ pager: { title: "journalctl -b · output", about: "tool", back: "Close", total: 2, top: 0, rows: [{ at: 0, kind: "text", line: null, text: "a" }, { at: 1, kind: "text", line: null, text: "b" }], position: "rows 1–2 of 2", query: "", hit: null, note: null } }));
+    eq($("pager-older").hidden, false, "steps between results");
+    eq($("pager-close").textContent, "Close");
+    eq($("pager-rows").textContent, "ab");
+    $("pager-older").click();
+    eq(pagerCalls().pop(), { do: "pager_step", to: "older" });
+    draw(chatState());
+    eq($("pager-modal").hidden, true);
+  },
+
+  // The TUI wraps long rows in its pager; the window does too, and
+  // nothing past the edge is lost. Clicks and the wheel land on the pager,
+  // not the page under it.
+  async the_pager_wraps_long_rows_and_covers_the_page() {
+    __calls.length = 0;
+    let json = "{";
+    for (let i = 0; i < 240; i++) json += `"k${String(i).padStart(3, "0")}":"v${String(i).padStart(3, "0")}",`;
+    json += '"NEEDLE":true}';
+    const rows = [{ at: 0, kind: "text", line: null, text: "before" }, { at: 1, kind: "text", line: null, text: json }, { at: 2, kind: "text", line: null, text: "after" }];
+    draw(chatState({ pager: { title: "cat config.json · output", about: "tool", back: "Close", total: 3, top: 0, rows, position: "rows 1–3 of 3", query: "needle", hit: 1, note: null } }));
+    const list = $("pager-rows");
+    eq(list.scrollWidth <= list.clientWidth + 1, true, "no row runs past the edge");
+    const long = list.querySelectorAll(".diff-row")[1].querySelector(".diff-text");
+    ok(long.getBoundingClientRect().height > 3 * (parseFloat(getComputedStyle(long).lineHeight) || 16), "the long row wraps over many lines");
+    eq(long.textContent.endsWith('"NEEDLE":true}'), true, "to its last character");
+    // A point over the page under the modal hits the modal.
+    const box = $("pager-modal").getBoundingClientRect();
+    const under = document.elementFromPoint(box.left + 5, box.top + 5);
+    ok($("pager-modal").contains(under), "the pager takes clicks: " + (under && under.className));
+    draw(chatState());
   },
 
   async fifty_approval_cards_add_no_document_click_listeners() {

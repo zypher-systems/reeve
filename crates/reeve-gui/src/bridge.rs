@@ -851,6 +851,61 @@ fn known(app: &App, v: &serde_json::Value) -> Result<(), String> {
     }
 }
 
+/// The pager's buttons (the TUI's `v`, ⌃O and the pager's keys). The
+/// window pages a whole [`reeve_app::pager::CHUNK`] at a time. Nothing
+/// here answers an approval.
+fn pager_act(
+    app: &mut App,
+    view: &mut View,
+    what: &str,
+    v: &serde_json::Value,
+) -> Result<(), String> {
+    use reeve_app::pager::{About, CHUNK, Step};
+    if what == "pager_open" {
+        let on = match (v.get("approval").and_then(|x| x.as_u64()), text(v, "tool")) {
+            (Some(id), _) => About::Approval(id),
+            (None, Ok(id)) => About::Tool(id),
+            (None, Err(_)) => return Err("missing approval or tool".into()),
+        };
+        app.open_pager(view, Some(on))?;
+        if let Some(p) = view.pager.as_mut() {
+            p.shown.set(CHUNK);
+        }
+        return Ok(());
+    }
+    let p = view
+        .pager
+        .as_mut()
+        .ok_or("the full view was already closed")?;
+    match what {
+        "pager_close" => app.pager_step(view, Step::Close),
+        "pager_go" => p.go(v.get("top").and_then(|x| x.as_u64()).ok_or("missing top")? as usize),
+        "pager_end" => p.end(),
+        "pager_find" => {
+            let query = text(v, "query").unwrap_or_default();
+            let back = v.get("back").and_then(|x| x.as_bool()).unwrap_or(false);
+            // A new search starts from the rows shown; the same one moves on.
+            if query != p.query {
+                p.hit = None;
+            }
+            p.find(&query, back);
+        }
+        "pager_step" => {
+            let step = match text(v, "to")?.as_str() {
+                "older" => Step::Older,
+                "newer" => Step::Newer,
+                other => return Err(format!("no such step: {other}")),
+            };
+            app.pager_step(view, step);
+            if let Some(p) = view.pager.as_mut() {
+                p.shown.set(CHUNK);
+            }
+        }
+        other => return Err(format!("no such pager action: {other}")),
+    }
+    Ok(())
+}
+
 /// The order form a page names: `null` for a new order, else the id of
 /// the order it changes.
 fn form_named(v: &serde_json::Value) -> Result<Option<String>, String> {
@@ -865,6 +920,9 @@ fn form_named(v: &serde_json::Value) -> Result<Option<String>, String> {
 /// a few need the window's own handling first.
 fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<String>, String> {
     let what = text(v, "do")?;
+    if what.starts_with("pager_") {
+        return pager_act(app, view, &what, v).map(|()| None);
+    }
     match what.as_str() {
         // The spend panel reloads for a range when its area reopens.
         "spend_range" => {
@@ -1278,6 +1336,105 @@ mod tests {
             "a blank reason is none"
         );
         assert_eq!(decision("yolo", None), None);
+    }
+
+    /// "See all 2,000 rows" pages the whole diff to its end, and nothing
+    /// the pager does answers the card under it.
+    #[test]
+    fn the_windows_pager_reads_a_two_thousand_row_diff_and_never_answers() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        app.reply = Some(tx);
+        let new: String = (0..2000).map(|i| format!("row {i}\n")).collect();
+        view.approval = Some(reeve_app::view::Pending {
+            req: reeve_core::agent::ApprovalRequest {
+                tool: "fs_write".into(),
+                summary: "rewrite ~/big.txt".into(),
+                tier: reeve_core::policy::Tier::T1,
+                reasons: vec![],
+                sudo: false,
+                why: None,
+                preview: Some(reeve_core::diff::diff_kept(
+                    "",
+                    &new,
+                    400,
+                    Some(&dir.path().join("s")),
+                )),
+                undoable: true,
+                can_allow_session: false,
+                session_scope: None,
+                can_allow_turn: true,
+                command: None,
+                paths: vec![],
+                txn: None,
+                details: vec![],
+            },
+            typed: String::new(),
+            reason: None,
+            id: 5,
+        });
+        let s = crate::state::of(&view);
+        let a = s.approval.as_ref().unwrap();
+        assert_eq!(a.see_all.as_deref(), Some("See all 2,000 rows"));
+        assert_eq!(a.rows_note.as_deref(), Some("400 of 2,000 rows"));
+        assert!(
+            act(
+                &mut app,
+                &mut view,
+                &json!({"do": "pager_open", "approval": 4})
+            )
+            .is_err(),
+            "not the card that's up"
+        );
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "pager_open", "approval": 5}),
+        )
+        .unwrap();
+        let p = crate::state::of(&view).pager.unwrap();
+        assert_eq!((p.total, p.top, p.rows.len()), (2000, 0, 500));
+        assert_eq!(p.about, "approval");
+        act(&mut app, &mut view, &json!({"do": "pager_go", "top": 500})).unwrap();
+        assert_eq!(
+            crate::state::of(&view).pager.unwrap().rows[0].text,
+            "row 500"
+        );
+        act(&mut app, &mut view, &json!({"do": "pager_end"})).unwrap();
+        let p = crate::state::of(&view).pager.unwrap();
+        assert_eq!(p.rows.last().unwrap().text, "row 1999", "read to its end");
+        assert_eq!(p.position, "rows 1,501–2,000 of 2,000");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "pager_find", "query": "ROW 42", "back": false}),
+        )
+        .unwrap();
+        let p = crate::state::of(&view).pager.unwrap();
+        assert_eq!(p.hit, Some(42));
+        assert!(p.rows.iter().any(|r| r.at == 42), "the hit is sent");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "pager_find", "query": "ROW 42", "back": false}),
+        )
+        .unwrap();
+        assert_eq!(
+            view.pager.as_ref().unwrap().hit,
+            Some(420),
+            "on to the next"
+        );
+        act(&mut app, &mut view, &json!({"do": "pager_close"})).unwrap();
+        assert!(view.pager.is_none());
+        assert_eq!(
+            view.approval.as_ref().map(|p| p.id),
+            Some(5),
+            "the same card"
+        );
+        assert!(rx.try_recv().is_err(), "nothing was answered");
+        assert!(act(&mut app, &mut view, &json!({"do": "pager_end"})).is_err());
     }
 
     /// A controller with no worker behind it, as the TUI's tests have.

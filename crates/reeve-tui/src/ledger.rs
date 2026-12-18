@@ -152,6 +152,8 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
     let mut rows: Vec<Row> = Vec::new();
     let mut bracket = false;
     let entries = &v.entries;
+    // Which key reaches each step's whole diff.
+    let back = reeve_app::pager::steps_back(entries);
     for (i, e) in entries.iter().enumerate() {
         let spine = |bracket: bool| {
             if bracket {
@@ -291,8 +293,16 @@ pub fn lines(v: &View, t: &Theme, width: usize, money: bool) -> Vec<Line<'static
                         } else {
                             Span::styled("├", Style::default().fg(t.faint))
                         };
-                        let mut tr =
-                            tool_rows(tv, branch, spine(bracket), content_w, v.frame, t, money);
+                        let mut tr = tool_rows(
+                            tv,
+                            back[i],
+                            branch,
+                            spine(bracket),
+                            content_w,
+                            v.frame,
+                            t,
+                            money,
+                        );
                         // The round that asked for this call, when it said nothing.
                         if let (Some(c), Some(first)) = (e.cost, tr.first_mut()) {
                             if money {
@@ -461,8 +471,10 @@ fn tier_pill(tier: Tier, t: &Theme) -> Span<'static> {
 
 /// A tool call: status, tier, what, what came of it, its receipt; then
 /// the diff for a file change.
+#[allow(clippy::too_many_arguments)]
 fn tool_rows(
     tv: &ToolView,
+    back: Option<usize>,
     branch: Span<'static>,
     spine: Span<'static>,
     width: usize,
@@ -552,7 +564,8 @@ fn tool_rows(
         rows.push(Row::filler(spine.clone(), vec![Span::raw("    "), s]));
     }
     if let Some(d) = &tv.diff {
-        for l in crate::cards::diff_lines(d, width.saturating_sub(2), 8, t) {
+        let see = crate::cards::see_from_chat(back.unwrap_or(0));
+        for l in crate::cards::diff_lines(d, width.saturating_sub(2), 8, Some(&see), t) {
             let mut spans = vec![Span::raw("  ")];
             spans.extend(l.spans);
             rows.push(Row::filler(spine.clone(), spans));
@@ -651,8 +664,49 @@ mod tests {
             status,
             summary: result.into(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(r)),
         });
+    }
+
+    /// Each cut diff names the keys that reach it, not the newest's.
+    #[test]
+    fn each_cut_diff_says_how_to_reach_it() {
+        let home = tempfile::tempdir().unwrap();
+        let mut v = View::new(HostInfo::default());
+        v.chat = true;
+        v.push(Speaker::User, "go");
+        let big: String = (0..2000).map(|i| format!("row {i}\n")).collect();
+        for (id, diff, out) in [("w", true, false), ("s", false, true), ("w2", true, false)] {
+            v.apply(AgentEvent::ToolStarted {
+                id: id.into(),
+                tool: "fs_write".into(),
+                tier: Tier::T1,
+                summary: format!("write {id}"),
+            });
+            v.apply(AgentEvent::ToolFinished {
+                id: id.into(),
+                status: Status::Ok,
+                summary: "written".into(),
+                diff: diff.then(|| {
+                    reeve_core::diff::diff_kept("", &big, 400, Some(&home.path().join("s")))
+                }),
+                output: out
+                    .then(|| reeve_core::paged::keep_text(&home.path().join("s"), "x\n").unwrap()),
+                receipt: None,
+            });
+        }
+        let s = text(&lines(&v, &Theme::slate(), 100, false));
+        let hints: Vec<&str> = s
+            .lines()
+            .filter(|l| l.contains("of 2,000 rows"))
+            .map(|l| l.split(" · ").last().unwrap().trim())
+            .collect();
+        assert_eq!(
+            hints,
+            vec!["ctrl+o then [ ×2 to see all", "ctrl+o to see all"],
+            "{s}"
+        );
     }
 
     #[test]

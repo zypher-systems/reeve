@@ -10,6 +10,8 @@
 //! - The wheel scrolls what it's over: the chat, a list (moving the pick),
 //!   or a detail pane.
 //! - A floating panel takes every click: what's under it can't be reached.
+//! - The pager is over everything: the wheel scrolls it wherever it turns,
+//!   and only its own keys take a click.
 //!
 //! The window has its own mouse (every row, button and pane is a DOM
 //! element); this is the terminal's catch-up.
@@ -51,6 +53,8 @@ pub enum Pane {
     List,
     /// A detail pane beside a list.
     Detail,
+    /// The pager, over everything.
+    Pager,
 }
 
 thread_local! {
@@ -127,6 +131,20 @@ pub enum Mouse {
 /// Everything it does is something the keys do too, through the shared
 /// controller.
 pub fn on_mouse(app: &mut App, view: &mut View, m: Mouse, column: u16, row: u16) {
+    // The pager takes the wheel wherever it turns; a click reaches only
+    // its own keys (the map under it was covered when it was drawn).
+    if let Some(p) = view.pager.as_mut() {
+        match m {
+            Mouse::WheelUp => p.scroll(-3),
+            Mouse::WheelDown => p.scroll(3),
+            Mouse::Click => {
+                if let Some(Hit::Key(k)) = at(column, row) {
+                    app.on_key(view, k);
+                }
+            }
+        }
+        return;
+    }
     match m {
         Mouse::Click => match at(column, row) {
             Some(Hit::Tile(tile)) => app.open_tile(view, tile),

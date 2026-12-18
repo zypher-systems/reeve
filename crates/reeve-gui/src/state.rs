@@ -63,6 +63,30 @@ pub struct State {
     pub skills: Vec<(String, String)>,
     /// The TUI's update badge: `↑ 0.17.0`, `restart for 0.17.0`.
     pub update: Option<String>,
+    /// The pager: a whole diff or a tool's whole output, a page at a time.
+    pub pager: Option<PagerView>,
+}
+
+/// The pager as the window draws it (the TUI's `v` and ⌃O).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PagerView {
+    pub title: String,
+    /// `approval` or `tool`: what Esc goes back to.
+    pub about: &'static str,
+    /// Its close button: back to the request, or close.
+    pub back: &'static str,
+    /// Rows in all.
+    pub total: usize,
+    /// The first row sent.
+    pub top: usize,
+    /// Rows from `top`, at most [`reeve_app::pager::CHUNK`].
+    pub rows: Vec<reeve_app::pager::Row>,
+    /// `rows 1–500 of 2,000`.
+    pub position: String,
+    pub query: String,
+    /// The row the search found.
+    pub hit: Option<usize>,
+    pub note: Option<String>,
 }
 
 /// How much of the conversation the window is sent at first, and how
@@ -177,8 +201,8 @@ pub struct ChatEntry {
 /// A tool call as its card shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ToolCard {
-    /// The provider's call id: "Show all" names it, so a fetch can't
-    /// pick up another call's output.
+    /// The provider's call id: "Show all" and the pager name it, so a
+    /// fetch can't pick up another call's output.
     pub call: String,
     pub tool: String,
     /// `T0` … `T3`.
@@ -190,6 +214,11 @@ pub struct ToolCard {
     /// `result` was cut to [`RESULT_CHARS`].
     pub cut: bool,
     pub diff: Option<FileDiff>,
+    /// The button that opens the pager on it: `See all 214 rows` or
+    /// `Show full output`.
+    pub more: Option<String>,
+    /// `12 of 214 rows`, when the card's diff is cut.
+    pub rows_note: Option<String>,
     /// Its receipt.
     pub seq: Option<u64>,
     pub undoable: bool,
@@ -215,6 +244,10 @@ pub struct Approval {
     pub command: Option<String>,
     pub paths: Vec<String>,
     pub preview: Option<FileDiff>,
+    /// The button that opens the pager on its whole diff.
+    pub see_all: Option<String>,
+    /// `400 of 2,000 rows`, when the card's diff is cut.
+    pub rows_note: Option<String>,
     /// What the step means in plain words, and code (an AUR package's
     /// PKGBUILD) as code, in the order the card shows them.
     pub details: Vec<DetailBlock>,
@@ -527,6 +560,29 @@ fn of_at(v: &View, first: usize) -> State {
             reeve_core::update::Badge::Available(ver) => format!("↑ {ver}"),
             reeve_core::update::Badge::Restart(ver) => format!("restart for {ver}"),
         }),
+        pager: v.pager.as_deref().map(pager),
+    }
+}
+
+fn pager(p: &reeve_app::pager::Pager) -> PagerView {
+    use reeve_app::pager::About;
+    PagerView {
+        title: p.title.clone(),
+        about: match p.about {
+            About::Approval(_) => "approval",
+            About::Tool(_) => "tool",
+        },
+        back: match p.about {
+            About::Approval(_) => "Back to the request",
+            About::Tool(_) => "Close",
+        },
+        total: p.total,
+        top: p.top,
+        rows: p.page.clone(),
+        position: p.position(),
+        query: p.query.clone(),
+        hit: p.hit,
+        note: p.note.clone(),
     }
 }
 
@@ -587,9 +643,31 @@ fn cut(s: &str, n: usize) -> String {
     }
 }
 
+/// A diff's rows past what the window shows of it: the pager's button,
+/// and how much shows.
+fn cut_diff(d: Option<&FileDiff>) -> (Option<String>, Option<String>) {
+    use reeve_app::pager::{diff_total, rows_shown, see_all};
+    match d {
+        Some(d) if diff_total(d) > d.lines.len() => (
+            Some(see_all(diff_total(d))),
+            Some(rows_shown(d.lines.len(), diff_total(d))),
+        ),
+        _ => (None, None),
+    }
+}
+
 fn card(t: &ToolView) -> ToolCard {
+    let (see, rows_note) = cut_diff(t.diff.as_ref());
+    // Its diff when there's more of it; else what it said, when it said
+    // more than the line its card shows.
+    let more = see.or_else(|| {
+        (t.output.is_some() && t.diff.as_ref().is_none_or(|d| d.lines.is_empty()))
+            .then(|| reeve_app::pager::SHOW_OUTPUT.to_string())
+    });
     ToolCard {
         call: t.id.clone(),
+        more,
+        rows_note,
         tool: t.tool.clone(),
         tier: tier(t.tier),
         summary: t.summary.clone(),
@@ -727,7 +805,10 @@ fn capital(s: &str) -> String {
 fn approval(id: u64, r: &reeve_core::agent::ApprovalRequest) -> Approval {
     let floor = r.tier == Tier::T3;
     let card = safety::Card::of(r);
+    let (see_all, rows_note) = cut_diff(r.preview.as_ref());
     Approval {
+        see_all,
+        rows_note,
         id,
         tool: r.tool.clone(),
         summary: r.summary.clone(),
@@ -914,6 +995,59 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_card_offers_its_full_output_or_its_whole_diff() {
+        use reeve_core::agent::AgentEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = View::new(HostInfo::default());
+        let out = reeve_core::paged::keep_text(&dir.path().join("s"), "a\nb\n").unwrap();
+        let new: String = (0..900).map(|i| format!("{i}\n")).collect();
+        let big = reeve_core::diff::diff_kept("", &new, 400, Some(&dir.path().join("s")));
+        let small = reeve_core::diff::diff("a\n", "b\n", 400);
+        for (id, diff, output) in [
+            ("shell", None, Some(out.clone())),
+            ("big", Some(big), Some(out.clone())),
+            ("small", Some(small), Some(out)),
+            ("quiet", None, None),
+        ] {
+            v.apply(AgentEvent::ToolStarted {
+                id: id.into(),
+                tool: "t".into(),
+                tier: Tier::T0,
+                summary: id.into(),
+            });
+            v.apply(AgentEvent::ToolFinished {
+                id: id.into(),
+                status: Status::Ok,
+                summary: "ok".into(),
+                diff,
+                output,
+                receipt: None,
+            });
+        }
+        let s = of(&v);
+        let more: Vec<(String, Option<String>, Option<String>)> = s
+            .chat
+            .iter()
+            .filter_map(|e| e.tool.as_ref())
+            .map(|t| (t.call.clone(), t.more.clone(), t.rows_note.clone()))
+            .collect();
+        assert_eq!(
+            more,
+            [
+                ("shell".into(), Some("Show full output".into()), None),
+                (
+                    "big".into(),
+                    Some("See all 900 rows".into()),
+                    Some("400 of 900 rows".into())
+                ),
+                ("small".into(), None, None),
+                ("quiet".into(), None, None),
+            ]
+        );
+        assert!(s.pager.is_none());
+    }
+
+    #[test]
     fn every_sidebar_id_opens_its_screen() {
         for n in of(&View::new(HostInfo::default())).nav {
             let screen = screen_for(&n.id).unwrap_or_else(|| panic!("{} opens nothing", n.id));
@@ -1082,6 +1216,7 @@ mod tests {
                 status: Some(Status::Ok),
                 result: result.into(),
                 diff: None,
+                output: None,
                 seq: Some(3),
                 undoable: false,
                 approved_by: None,

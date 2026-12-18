@@ -585,6 +585,7 @@ pub(crate) async fn survey(tools: ToolCtx, home: PathBuf, tx: Sender<UiMsg>, fir
             status: reeve_core::receipts::Status::Ok,
             summary: sealed.outcome.summary.clone(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(sealed)),
         }));
     }

@@ -152,6 +152,7 @@ mod tests {
                 status,
                 result: result.into(),
                 diff: None,
+                output: None,
                 seq: Some(7),
                 undoable: false,
                 approved_by: None,

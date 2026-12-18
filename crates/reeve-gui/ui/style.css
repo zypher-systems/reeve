@@ -587,6 +587,22 @@ button, input, textarea { font: inherit; color: inherit; }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--sky); flex: none; }
 .modal-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
+/* ── the pager: a whole diff or a tool's whole output ───── */
+
+.pager-card { width: min(1100px, calc(100vw - 64px)); height: calc(100vh - 80px); grid-template-rows: auto auto 1fr auto auto; }
+.pager-head { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.pager-head h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pager-pos { color: var(--muted); font-size: 12.5px; flex: none; }
+.pager-search { display: flex; gap: 8px; }
+.pager-search input { flex: 1; border: 1px solid var(--border); background: var(--inset); border-radius: 8px; padding: 6px 10px; outline: 0; }
+.pager-search input:focus { border-color: var(--sky); }
+.pager-rows { overflow: auto; min-height: 0; border: 1px solid var(--border); }
+.diff-out { grid-template-columns: 0 0 1fr; padding-left: 10px; }
+.diff-out .diff-num, .diff-out .diff-sign { visibility: hidden; padding: 0; }
+.pager-hit { outline: 2px solid var(--warn); outline-offset: -2px; }
+.pager-buttons { flex-wrap: wrap; align-items: center; }
+.pager-open { justify-self: start; }
+
 .toast {
   position: fixed;
   bottom: 96px;

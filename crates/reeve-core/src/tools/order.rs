@@ -272,7 +272,10 @@ fn build(a: &SaveArgs, base: Option<&Order>) -> Result<Order, String> {
 }
 
 /// Every order change asks the owner: it's what Reeve does on its own.
-pub(super) fn plan(p: &Planned) -> (Assessment, String, Option<FileDiff>, bool, Vec<String>) {
+pub(super) fn plan(
+    ctx: &ToolCtx,
+    p: &Planned,
+) -> (Assessment, String, Option<FileDiff>, bool, Vec<String>) {
     let mut a = Assessment::new(Tier::T2);
     a.owner_only = true;
     let name = p.order.as_ref().map_or(p.id.as_str(), |o| o.name.as_str());
@@ -294,7 +297,7 @@ pub(super) fn plan(p: &Planned) -> (Assessment, String, Option<FileDiff>, bool, 
         }
     };
     let after = p.text.as_deref().unwrap_or("");
-    let preview = crate::diff::diff(&p.before, after, 400);
+    let preview = crate::diff::diff_kept(&p.before, after, 400, ctx.paths.scratch.as_deref());
     (a, summary, Some(preview), true, Vec::new())
 }
 
@@ -324,12 +327,18 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     };
     let change = match orders.write_file(&p.id, p.text.as_deref().map(str::as_bytes), &p.expect) {
         Ok(c) => c,
         Err(e) => return fail(e.to_string()),
     };
-    let diff = crate::diff::diff(&p.before, p.text.as_deref().unwrap_or(""), 400);
+    let diff = crate::diff::diff_kept(
+        &p.before,
+        p.text.as_deref().unwrap_or(""),
+        400,
+        ctx.paths.scratch.as_deref(),
+    );
     let (summary, mut output) = match (&p.order, &p.text) {
         (Some(o), Some(_)) => {
             let verb = if p.before.is_empty() {
@@ -377,6 +386,7 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
             changes: vec![change],
         }),
         diff: Some(diff),
+        full: None,
     }
 }
 

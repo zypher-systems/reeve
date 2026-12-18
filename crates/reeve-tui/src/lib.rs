@@ -9,6 +9,7 @@ pub mod edit;
 pub mod ledger;
 pub mod mouse;
 pub mod orderform;
+pub mod pager;
 pub mod panels;
 pub mod run;
 pub mod screens;

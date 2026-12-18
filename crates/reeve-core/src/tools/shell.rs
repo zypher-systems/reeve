@@ -240,21 +240,30 @@ pub(crate) fn report(out: &RunOut) -> Executed {
     let code = out.code;
     let so = String::from_utf8_lossy(&out.stdout);
     let se = String::from_utf8_lossy(&out.stderr);
-    let mut text = format!(
+    let head = format!(
         "exit {} · {:.1}s\n",
         code.map_or("signal".to_string(), |c| c.to_string()),
         out.secs
     );
-    if !so.trim().is_empty() {
-        text.push_str(&cap(&so, MAX_OUTPUT));
-        if !text.ends_with('\n') {
-            text.push('\n');
+    // The model's copy is cut to its caps; the owner's pager gets it whole
+    // (up to what run_command reads, 8 MiB a stream).
+    let body = |so_max: usize, se_max: usize| {
+        let mut text = head.clone();
+        if !so.trim().is_empty() {
+            text.push_str(&cap(&so, so_max));
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
         }
-    }
-    if !se.trim().is_empty() {
-        text.push_str("--- stderr ---\n");
-        text.push_str(&cap(&se, MAX_OUTPUT / 2));
-    }
+        if !se.trim().is_empty() {
+            text.push_str("--- stderr ---\n");
+            text.push_str(&cap(&se, se_max));
+        }
+        text
+    };
+    let mut text = body(MAX_OUTPUT, MAX_OUTPUT / 2);
+    let full =
+        (so.len() > MAX_OUTPUT || se.len() > MAX_OUTPUT / 2).then(|| body(usize::MAX, usize::MAX));
     if se.contains("no password was provided")
         || se.contains("a password is required")
         || se.contains("a terminal is required")
@@ -292,6 +301,7 @@ pub(crate) fn report(out: &RunOut) -> Executed {
         },
         undo: None,
         diff: None,
+        full,
     }
 }
 
@@ -330,6 +340,7 @@ pub(crate) fn failed(msg: String) -> Executed {
         },
         undo: None,
         diff: None,
+        full: None,
     }
 }
 
@@ -363,6 +374,38 @@ mod tests {
             "{}",
             e.output
         );
+    }
+
+    /// The model gets a cut copy; the pager's copy is whole, stderr too.
+    #[test]
+    fn a_cut_report_keeps_the_whole_text_beside_it() {
+        let so: String = (1..=100_000).map(|i| format!("{i}\n")).collect();
+        let out = super::RunOut {
+            code: Some(0),
+            stdout: so.clone().into_bytes(),
+            stderr: b"warn\n".to_vec(),
+            secs: 0.1,
+            failure: None,
+        };
+        let e = super::report(&out);
+        assert!(e.output.contains("lines omitted") && !e.output.contains("\n50000\n"));
+        let full = e.full.expect("cut, so kept whole");
+        assert!(full.contains("\n50000\n") && full.contains("\n100000\n"));
+        assert!(!full.contains("lines omitted"));
+        assert!(
+            full.ends_with("--- stderr ---\nwarn\n"),
+            "{}",
+            &full[full.len() - 40..]
+        );
+        // Short output isn't copied twice.
+        let small = super::RunOut {
+            code: Some(0),
+            stdout: b"hi\n".to_vec(),
+            stderr: vec![],
+            secs: 0.1,
+            failure: None,
+        };
+        assert!(super::report(&small).full.is_none());
     }
 
     #[tokio::test]

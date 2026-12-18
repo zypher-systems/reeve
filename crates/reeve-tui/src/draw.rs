@@ -55,6 +55,9 @@ pub fn draw(f: &mut Frame, v: &View, t: &Theme) {
         }
     }
     crate::panels::draw_overlay(f, v, t);
+    if let Some(p) = &v.pager {
+        crate::pager::draw(f, p, t);
+    }
     // Every key drawn as a key is a button (see `crate::mouse`).
     mouse::find_keys(f.buffer_mut(), t.key());
 }
@@ -871,6 +874,70 @@ mod tests {
             "{:?}",
             crate::mouse::all()
         );
+    }
+
+    /// With the pager up, the wheel scrolls it, not the chat under it; a
+    /// tile behind it opens nothing; its own `esc` key is a button.
+    #[test]
+    fn the_mouse_reaches_the_pager_not_the_screen_under_it() {
+        use crate::mouse::{Hit, Mouse, on_mouse};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut v, _rx) = reeve_app::App::start(
+            reeve_core::config::Config::default(),
+            dir.path().to_path_buf(),
+            "tui",
+        )
+        .unwrap();
+        v.chat = true;
+        render(&v, 100, 40);
+        let (spot, tile) = crate::mouse::all()
+            .into_iter()
+            .find_map(|(r, h)| match h {
+                Hit::Tile(t) => Some(((r.x + 1, r.y + 1), t)),
+                _ => None,
+            })
+            .expect("a mini tile to click");
+        let pend = reeve_app::pager::Pager::for_approval(&crate::view::Pending {
+            req: reeve_core::agent::ApprovalRequest {
+                tool: "shell".into(),
+                summary: "seq".into(),
+                tier: reeve_core::policy::Tier::T1,
+                reasons: vec![],
+                sudo: false,
+                why: None,
+                preview: None,
+                undoable: false,
+                can_allow_session: false,
+                session_scope: None,
+                can_allow_turn: false,
+                command: Some((0..100).map(|i| format!("{i}\n")).collect()),
+                paths: vec![],
+                txn: None,
+                details: vec![],
+            },
+            typed: String::new(),
+            reason: None,
+            id: 1,
+        });
+        v.pager = Some(Box::new(pend));
+        v.scroll = 5;
+        render(&v, 100, 40);
+        on_mouse(&mut app, &mut v, Mouse::WheelDown, 1, 1);
+        assert_eq!(v.pager.as_ref().unwrap().top, 3, "the pager moved");
+        assert_eq!(v.scroll, 5, "the chat didn't");
+        on_mouse(&mut app, &mut v, Mouse::WheelUp, 50, 20);
+        assert_eq!((v.pager.as_ref().unwrap().top, v.scroll), (0, 5));
+        render(&v, 100, 40);
+        on_mouse(&mut app, &mut v, Mouse::Click, spot.0, spot.1);
+        assert!(v.pager.is_some(), "nothing under the pager opens");
+        assert!(
+            v.overlays.iter().all(|o| o.tile() != Some(tile)),
+            "{tile:?} stays shut"
+        );
+        // Its `esc  back to the card` closes it.
+        let (x, y) = find(&v, 100, 40, " esc  back to the card", 1);
+        on_mouse(&mut app, &mut v, Mouse::Click, x, y);
+        assert!(v.pager.is_none(), "esc, clicked, closes the pager");
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod ledger;
 pub mod markdown;
 pub mod orderform;
 pub mod overlay;
+pub mod pager;
 pub mod safety;
 pub mod view;
 pub mod vitals;

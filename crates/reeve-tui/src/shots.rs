@@ -330,6 +330,7 @@ fn tool(
         status,
         summary: result.into(),
         diff: None,
+        output: None,
         receipt: Some(Box::new(r)),
     });
 }
@@ -604,6 +605,7 @@ fn shots() {
         status: Status::Ok,
         summary: "moved".into(),
         diff: None,
+        output: None,
         receipt: Some(Box::new(r)),
     });
     tool(
@@ -1085,6 +1087,119 @@ fn every_screen_fits_80x24() {
         &text(&frame(&v, &t, w, h)),
         &mut failed,
     );
+    finish(failed);
+}
+
+/// The pager at 80x24: a card with a 2,000-row diff, its pager on the
+/// first and last page and on a search hit, and a tool's whole output.
+#[test]
+fn the_pager_fits_80x24() {
+    let (w, h) = SMALL;
+    let t = Theme::slate();
+    let mut failed = Vec::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let new: String = (0..2000)
+        .map(|i| format!("line {i} of the new file\n"))
+        .collect();
+    let mut v = ledger();
+    v.chat = true;
+    let mut card = asking();
+    card.req.tool = "fs_write".into();
+    card.req.summary = "rewrite ~/notes/big.txt".into();
+    card.req.txn = None;
+    card.req.can_allow_session = false;
+    card.req.preview = Some(reeve_core::diff::diff_kept(
+        "",
+        &new,
+        400,
+        Some(&tmp.path().join("s")),
+    ));
+    v.approval = Some(card);
+    check("card-diff-80x24", &text(&frame(&v, &t, w, h)), &mut failed);
+
+    let app_pager = reeve_app::pager::Pager::for_approval(v.approval.as_ref().unwrap());
+    app_pager.shown.set(16);
+    v.pager = Some(Box::new(app_pager));
+    check("pager-80x24", &text(&frame(&v, &t, w, h)), &mut failed);
+    v.pager.as_mut().unwrap().end();
+    check("pager-end-80x24", &text(&frame(&v, &t, w, h)), &mut failed);
+    v.pager.as_mut().unwrap().find("line 1234 ", false);
+    check(
+        "pager-search-80x24",
+        &text(&frame(&v, &t, w, h)),
+        &mut failed,
+    );
+
+    // ⌃O on a tool's output.
+    let mut v = ledger();
+    v.chat = true;
+    let out: String = (0..300)
+        .map(|i| {
+            format!(
+                "Dec 17 10:{:02}:00 nexus mailsync[{i}]: sync pass {i}\n",
+                i % 60
+            )
+        })
+        .collect();
+    v.apply(AgentEvent::ToolStarted {
+        id: "out".into(),
+        tool: "shell".into(),
+        tier: Tier::T0,
+        summary: "journalctl --user -u mailsync -n 300".into(),
+    });
+    v.apply(AgentEvent::ToolFinished {
+        id: "out".into(),
+        status: Status::Ok,
+        summary: "exit 0 · 0.2s".into(),
+        diff: None,
+        output: Some(reeve_core::paged::keep_text(&tmp.path().join("s"), &out).unwrap()),
+        receipt: None,
+    });
+    // The turn is over: the composer says how to read it all.
+    v.busy = false;
+    check(
+        "chat-output-80x24",
+        &text(&frame(&v, &t, w, h)),
+        &mut failed,
+    );
+    v.pager = reeve_app::pager::Pager::for_tool(
+        v.entries
+            .iter()
+            .rev()
+            .find_map(|e| e.tool.as_ref())
+            .unwrap(),
+    )
+    .map(Box::new);
+    check(
+        "pager-output-80x24",
+        &text(&frame(&v, &t, w, h)),
+        &mut failed,
+    );
+
+    // A one-line command of 600 characters: the card wraps six lines and
+    // says v; the pager wraps all of it, so its end can be read.
+    let mut v = ledger();
+    v.chat = true;
+    let long = format!(
+        "find ~/.config/Mailspring -type f -name '*.json' {} -print",
+        (0..44)
+            .map(|i| format!("-not -path '*/c{i:02}/*'"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let long = long[..600.min(long.len())].to_string() + " -print";
+    let mut card = asking();
+    card.req.tool = "shell".into();
+    card.req.summary = long.clone();
+    card.req.command = Some(long);
+    card.req.txn = None;
+    card.req.why = None;
+    v.approval = Some(card);
+    check("card-long-80x24", &text(&frame(&v, &t, w, h)), &mut failed);
+    v.pager = Some(Box::new(reeve_app::pager::Pager::for_approval(
+        v.approval.as_ref().unwrap(),
+    )));
+    check("pager-wrap-80x24", &text(&frame(&v, &t, w, h)), &mut failed);
     finish(failed);
 }
 
