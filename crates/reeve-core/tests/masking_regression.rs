@@ -1475,3 +1475,36 @@ fn placeholders_past_ten_thousand_restore_and_are_refused() {
         panic!("MASKING-REGRESSION: `{last}` in a command was not refused");
     }
 }
+
+/// A `.pgpass` password may start with spaces or a tab: it's masked
+/// there, and later on its own.
+#[test]
+fn a_pgpass_password_with_leading_whitespace_is_masked() {
+    for (line, pw) in [
+        (
+            "db.example.org:5432:app:me: correct horse battery",
+            "correct horse battery",
+        ),
+        (
+            "db.example.org:5432:app:me:\tKq7wZ2mXb9TrLp\r",
+            "Kq7wZ2mXb9TrLp",
+        ),
+        (
+            "db.example.org:5432:app:me:   Ab3dE6gH9jK2mN",
+            "Ab3dE6gH9jK2mN",
+        ),
+    ] {
+        let mut m = masker();
+        let out = m.mask(line);
+        let later = m.mask(&format!("     1\t{pw}\n"));
+        if out.contains(pw)
+            || later.contains(pw)
+            || out.contains("horse")
+            || later.contains("horse")
+        {
+            panic!(
+                "MASKING-REGRESSION: a .pgpass password after leading whitespace reaches the provider in: …{out}… then …{later}…"
+            );
+        }
+    }
+}

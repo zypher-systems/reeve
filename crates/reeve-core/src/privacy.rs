@@ -225,15 +225,15 @@ static NETRC: LazyLock<Regex> = LazyLock::new(|| {
 /// A `.pgpass` line: `host:port:database:user:password`, a `\:` or `\\`
 /// inside any field escaped (the host too: `\:\:1`), the host not a bare number (`10:30:45:…` is a
 /// time). As a line of its own (its number before it or not) the password
-/// is the rest of the line, spaces and tabs included (a passphrase), less
-/// whitespace at either end; a line with another unescaped `:` after it
+/// is the rest of the line, spaces and tabs included (a passphrase, which
+/// may start with one), less whitespace at its end; a line with another unescaped `:` after it
 /// has a field too many and isn't one. As a word among others (a log line
 /// quoting it) it ends at the next space.
 static PGPASS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?m)^(?:[ \t]*[0-9]+(?:  |\t|:))?[+\-]?",
         r"(?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*:(?:[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
-        r"((?:[^:\\\s]|\\[^\n])(?:(?:[^:\\\n]|\\[^\n])*(?:[^:\\\s]|\\[^\n]))?)[ \t]*\r?$",
+        r"([ \t]*(?:[^:\\\s]|\\[^\n])(?:(?:[^:\\\n]|\\[^\n])*(?:[^:\\\s]|\\[^\n]))?)[ \t]*\r?$",
         r"|[ \t](?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*:(?:[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
         r"((?:[^:\s\\]|\\.)+)(?:[ \t]|$)"
     ))
@@ -3075,18 +3075,24 @@ mod tests {
         }
     }
 
-    /// `grep -n` output and log lines shaped `file:N:word:word: text`
-    /// aren't `.pgpass` lines: a password doesn't start with a space.
+    /// A `.pgpass` password may start with a space, so `grep -n` output
+    /// shaped exactly `file:N:word:word: text` reads as a `.pgpass` line
+    /// and is masked: the safe mistake. Compiler messages
+    /// (`main.c:12:5: error: …`) and ordinary `grep -n` lines, whose
+    /// fields hold spaces, stay readable.
     #[test]
     fn a_grep_line_is_not_a_pgpass_line() {
         let mut m = masker(Level::Standard);
         for text in [
-            "notes.txt:3:TODO:fix: handle the timeout case quickly",
-            "src/main.rs:12:warning:unused: variable `x`",
+            "main.c:12:5: error: expected ';' before '}' token",
+            "src/main.rs:12:    let x: Foo = bar();",
+            "notes.txt:3: TODO: fix the timeout",
         ] {
             assert_eq!(m.mask(text), text);
         }
         assert!(m.entries().iter().all(|e| e.kind != Kind::Secret));
+        let out = m.mask("notes.txt:3:TODO:fix: handle the timeout case quickly");
+        assert_eq!(out, "notes.txt:3:TODO:fix:<secret1>");
     }
 
     /// A huge periodic value (`aaaa…`, `PASS=PASS=…`, a run of

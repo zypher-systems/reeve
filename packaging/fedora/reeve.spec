@@ -139,6 +139,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %changelog
 * Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.3-1
 - A secret Reeve has masked that is over 256 bytes stays masked when a read shows only its start, its end, or both with a cut between.
+- A .pgpass password that starts with a space or a tab is masked.
 
 * Fri Dec 18 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.2-1
 - The security fix released as 0.16.1 and 0.16.2 (S-1): secrets Reeve has masked stay masked wherever they turn up again; values are masked whole; .netrc, .pgpass and Wi-Fi credentials are masked.
