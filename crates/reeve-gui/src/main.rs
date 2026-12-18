@@ -6,6 +6,7 @@
 
 mod area;
 mod bridge;
+mod keys;
 mod single;
 mod smoke;
 mod state;
@@ -180,7 +181,8 @@ fn main() -> ExitCode {
             act,
             search,
             pick,
-            edit_save
+            edit_save,
+            keys::keys
         ])
         .setup(move |app| {
             smoke::console(app.handle());

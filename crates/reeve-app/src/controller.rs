@@ -758,7 +758,11 @@ impl App {
             }
             "/yolo" => self.toggle_yolo(view),
             "/receipts" => self.open_tile(view, Tile::Activity),
-            "/help" => view.overlays.push(Overlay::Help),
+            "/help" => {
+                let on = view.screen();
+                view.overlays
+                    .push(Overlay::Help(crate::overlay::HelpPanel::new(Some(on))));
+            }
             "/findings" => self.open_tile(view, Tile::Findings),
             "/spend" => self.open_tile(view, Tile::Spend),
             "/system" => self.open_tile(view, Tile::Health),
@@ -823,6 +827,18 @@ impl App {
                 } else {
                     self.dispatch(view, text.clone(), text);
                 }
+            }
+            // Help from search opens over the area you searched from, at
+            // its keys; only the search itself goes.
+            Action::Command("/help") => {
+                if matches!(view.overlays.last(), Some(Overlay::Everything(_))) {
+                    view.overlays.pop();
+                }
+                // Anything else on top (a form keeps its draft) goes too.
+                if view.overlays.iter().any(|o| o.tile().is_none()) {
+                    self.clear_overlays(view);
+                }
+                self.command(view, "/help");
             }
             Action::Command(name) => {
                 self.clear_overlays(view);
@@ -2639,6 +2655,162 @@ mod tests {
             typed: String::new(),
             reason: None,
             id: 0,
+        }
+    }
+
+    /// Every key that does something on a screen, pressed on its own from
+    /// that screen, is in help under the sections that apply there: the
+    /// board, the chat (with an approval up, too), and each area.
+    #[test]
+    fn every_key_that_does_something_is_in_help() {
+        use crate::help::sweep::{bare, candidates, covered};
+        use std::sync::atomic::Ordering;
+        type Setup = fn(&mut App, &mut View);
+        let mut screens: Vec<(String, Vec<&str>, Setup)> = vec![
+            (
+                "board".into(),
+                vec!["everywhere", "message", "chat"],
+                |_, _| {},
+            ),
+            (
+                "chat".into(),
+                vec!["everywhere", "message", "chat"],
+                |_, v| v.chat = true,
+            ),
+            (
+                "an approval".into(),
+                vec!["everywhere", "message", "chat", "approval"],
+                |a, v| {
+                    v.chat = true;
+                    let mut p = asking(Tier::T2);
+                    p.req.can_allow_turn = true;
+                    p.req.can_allow_session = true;
+                    v.approval = Some(p);
+                    let (tx, _rx) = tokio::sync::oneshot::channel();
+                    a.reply = Some(tx);
+                },
+            ),
+        ];
+        let tiles: [Setup; 8] = [
+            |a, v| a.open_tile(v, Tile::Needs),
+            |a, v| a.open_tile(v, Tile::Health),
+            |a, v| a.open_tile(v, Tile::Findings),
+            |a, v| a.open_tile(v, Tile::Activity),
+            |a, v| a.open_tile(v, Tile::Spend),
+            |a, v| a.open_tile(v, Tile::Changed),
+            |a, v| a.open_tile(v, Tile::Orders),
+            |a, v| a.open_tile(v, Tile::Memory),
+        ];
+        for (t, setup) in Tile::ALL.iter().zip(tiles) {
+            screens.push((t.id().into(), vec!["everywhere", "area", t.id()], setup));
+        }
+        let look = |a: &App, v: &View| {
+            format!(
+                "{:?} {} {} {} {} {} {} {} {:?} {} {}",
+                v.overlays,
+                v.chat,
+                v.composing,
+                v.quit,
+                v.redraw,
+                v.scroll,
+                v.palette_sel,
+                a.yolo.load(Ordering::Relaxed),
+                v.approval.as_ref().map(|p| (&p.reason, &p.typed)),
+                v.entries.len(),
+                a.session,
+            )
+        };
+        let mut missing = Vec::new();
+        for (name, sections, setup) in &screens {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, _work) = app(dir.path());
+            let mut press = |k: KeyEvent| {
+                let mut v = View::new(reeve_observer::HostInfo::default());
+                v.ready = true;
+                setup(&mut app, &mut v);
+                let before = look(&app, &v);
+                app.on_key(&mut v, k);
+                let typed = (v.input.clone(), v.cursor);
+                (look(&app, &v), before, typed)
+            };
+            for k in candidates() {
+                let (after, before, typed) = press(k);
+                // A character typed into the message box is typing, not a
+                // command; anything else that puts text there (ctrl+j) is.
+                let text = matches!(k.code, KeyCode::Char(_))
+                    && !k.modifiers.contains(KeyModifiers::CONTROL);
+                let did = after != before || (!text && typed != (String::new(), 0));
+                if !did || covered(sections, k) {
+                    continue;
+                }
+                // A modifier the screen ignores: the bare key's row covers
+                // it (pressing it changes things on disk, so the two can't
+                // be compared, only both seen to act).
+                if !k.modifiers.is_empty() && covered(sections, bare(k)) {
+                    let (a2, b2, _) = press(bare(k));
+                    if a2 != b2 {
+                        continue;
+                    }
+                }
+                missing.push(format!("{name}: {k:?}"));
+            }
+        }
+        assert!(missing.is_empty(), "not in help:\n{}", missing.join("\n"));
+    }
+
+    /// `/help` opens at the section for the screen it's opened on, and
+    /// stays up through every key but esc and `?`, which take it away and
+    /// leave the screen as it was.
+    #[test]
+    fn help_opens_where_you_are_and_closes_only_on_esc_or_question_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let section = |v: &View| match v.overlays.last() {
+            Some(Overlay::Help(h)) => Some(h.section()),
+            _ => None,
+        };
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        app.command(&mut view, "/help");
+        assert_eq!(section(&view), Some("everywhere"));
+        view.overlays.clear();
+        view.chat = true;
+        app.command(&mut view, "/help");
+        assert_eq!(section(&view), Some("message"));
+        view.overlays.clear();
+        view.chat = false;
+        for t in Tile::ALL {
+            app.open_tile(&mut view, t);
+            app.command(&mut view, "/help");
+            assert_eq!(section(&view), Some(t.id()), "{t:?}");
+            for k in [
+                KeyCode::Char('x'),
+                KeyCode::Char('1'),
+                KeyCode::Enter,
+                KeyCode::Tab,
+                KeyCode::BackTab,
+                KeyCode::F(2),
+                KeyCode::Down,
+                KeyCode::End,
+            ] {
+                app.on_key(&mut view, KeyEvent::from(k));
+                assert!(section(&view).is_some(), "{t:?}: {k:?} closed help");
+            }
+            app.on_key(&mut view, KeyEvent::from(KeyCode::Char('?')));
+            assert_eq!(section(&view), None);
+            assert_eq!(view.screen(), Screen::Tile(t), "back on the area");
+            app.command(&mut view, "/help");
+            app.on_key(&mut view, KeyEvent::from(KeyCode::Esc));
+            assert_eq!(section(&view), None);
+            assert_eq!(view.screen(), Screen::Tile(t));
+            // From search (ctrl+k), too: over the area, not the board.
+            app.on_key(
+                &mut view,
+                KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL),
+            );
+            app.perform(&mut view, Action::Command("/help"));
+            assert_eq!(section(&view), Some(t.id()), "{t:?} from search");
+            assert_eq!(view.overlays.len(), 2, "the area, then help");
+            view.overlays.pop();
         }
     }
 

@@ -1183,3 +1183,104 @@ fn clocks_are_masked_and_nothing_else() {
     assert_eq!(mask_clock("123:45 1:23 12:345"), "123:45 1:23 12:345");
     assert_eq!(mask_clock("at 09:05"), "at hh:mm");
 }
+
+/// `/help` at 80×24: it opens at the section for the screen it was opened
+/// on, scrolls a line at a time to the very end (the last command) and no
+/// further, and only esc or `?` closes it.
+#[test]
+fn help_scrolls_to_the_end_at_80x24() {
+    use crate::overlay::HelpPanel;
+    use crate::view::{Screen, Tile};
+    use reeve_app::key::{KeyCode, KeyEvent};
+    let (w, h) = SMALL;
+    let t = Theme::slate();
+    let mut failed = Vec::new();
+    let key = |o: &mut Overlay, c| o.on_key(KeyEvent::from(c));
+
+    // Opened on the board: the top, the keys that work everywhere.
+    let mut v = ledger();
+    v.overlays
+        .push(Overlay::Help(HelpPanel::new(Some(Screen::Board))));
+    let got = text(&frame(&v, &t, w, h));
+    assert!(got.contains("Everywhere"), "{got}");
+    assert!(got.contains("F1…F8"), "{got}");
+    check("help-80x24", &got, &mut failed);
+
+    // Opened on F3: the findings' own keys first.
+    let mut v = ledger();
+    v.overlays
+        .push(Overlay::Help(HelpPanel::new(Some(Screen::Tile(
+            Tile::Findings,
+        )))));
+    let got = text(&frame(&v, &t, w, h));
+    let first = got
+        .lines()
+        .find(|l| l.contains("F3 findings"))
+        .expect("the findings' heading");
+    let above = got.lines().position(|l| l == first).unwrap();
+    assert!(above <= 3, "at the top of the panel:\n{got}");
+    check("help-findings-80x24", &got, &mut failed);
+
+    // Down, line by line, to the end: every command shows, then it stops.
+    let mut v = ledger();
+    v.overlays.push(Overlay::Help(HelpPanel::new(None)));
+    let mut seen = String::new();
+    let mut last = String::new();
+    for _ in 0..400 {
+        let got = text(&frame(&v, &t, w, h));
+        seen.push_str(&got);
+        if got == last {
+            break;
+        }
+        last = got;
+        let o = v.overlays.last_mut().unwrap();
+        assert_eq!(key(o, KeyCode::Down), crate::overlay::Action::None);
+    }
+    assert!(
+        last.contains("/quit"),
+        "the last command at the end:\n{last}"
+    );
+    assert!(last.contains("end"), "and says it's the end:\n{last}");
+    for c in crate::overlay::COMMANDS {
+        assert!(seen.contains(c.name), "{} scrolled past", c.name);
+    }
+    for s in reeve_app::help::SECTIONS {
+        assert!(
+            s.keys.iter().all(|k| k.tui.is_empty()) || seen.contains(s.title),
+            "{} scrolled past",
+            s.title
+        );
+    }
+    check("help-end-80x24", &last, &mut failed);
+    // Past the end there is nothing more: down leaves it where it is, and
+    // up moves at once (nothing to scroll back through first).
+    let Some(Overlay::Help(p)) = v.overlays.last() else {
+        panic!("help")
+    };
+    let end = p.top;
+    assert_eq!(Some(end), p.last_top.get());
+    let o = v.overlays.last_mut().unwrap();
+    key(o, KeyCode::Down);
+    key(o, KeyCode::End);
+    key(o, KeyCode::Up);
+    let Some(Overlay::Help(p)) = v.overlays.last() else {
+        panic!("help")
+    };
+    assert_eq!(p.top, end - 1);
+
+    // Only esc and ? close it; letters, enter, F-keys scroll or do nothing.
+    let o = v.overlays.last_mut().unwrap();
+    for c in [
+        KeyCode::Char('x'),
+        KeyCode::Enter,
+        KeyCode::Char(' '),
+        KeyCode::Tab,
+        KeyCode::BackTab,
+        KeyCode::F(3),
+    ] {
+        assert_eq!(key(o, c), crate::overlay::Action::None, "{c:?}");
+    }
+    assert_eq!(key(o, KeyCode::Char('?')), crate::overlay::Action::Close);
+    assert_eq!(key(o, KeyCode::Esc), crate::overlay::Action::Close);
+    finish(failed);
+}

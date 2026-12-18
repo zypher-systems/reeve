@@ -210,3 +210,37 @@ test("loading the page asks nothing of the controller", () => {
   const { calls } = page();
   assert.deepEqual(calls, [], "commands wait for the page to load (DOMContentLoaded)");
 });
+
+test("the keys sheet: a section per table section, opened at the area's", () => {
+  const { get } = page();
+  const at = get("keysAt"), sheet = get("keysSheet");
+  const table = [
+    { id: "everywhere", title: "Everywhere", at: ["board"], rows: [{ keys: [["F1–F8"]], about: "open an area" }] },
+    { id: "message", title: "The message box", at: ["chat"], rows: [{ keys: [["Shift", "Enter"], ["Alt", "Enter"]], about: "a new line" }] },
+    { id: "commands", title: "Commands", at: [], rows: [{ keys: [["/help"]], about: "keys and commands" }] },
+  ];
+  assert.equal(at(table, "chat"), 1);
+  assert.equal(at(table, "board"), 0);
+  assert.equal(at(table, "findings"), 0, "an area with no section: the top");
+  assert.equal(at(null, "chat"), 0);
+  const secs = sheet(table, "chat");
+  assert.equal(secs.length, 3);
+  assert.deepEqual(secs.map((s) => s.className), ["keys-section", "keys-section here", "keys-section"]);
+  assert.deepEqual(secs.map((s) => s.getAttribute("data-section")), ["everywhere", "message", "commands"]);
+  const [h3, dl] = secs[1].children;
+  assert.equal(h3.textContent, "The message box");
+  const [dt, dd] = dl.children;
+  assert.equal(dt.textContent, "Shift Enter or Alt Enter", "keycaps, alternatives with 'or' between");
+  assert.deepEqual(dt.children.map((c) => c.className), ["alt", "or", "alt"], "each alternative kept whole");
+  assert.equal(dt.children[0].children.filter((c) => c.tagName === "KBD").length, 2);
+  assert.equal(dd.textContent, "a new line");
+  assert.equal(sheet(null, "chat").length, 0);
+});
+
+test("the keys sheet's table (keys.js) is reeve-app's, with every area's id", () => {
+  const src = fs.readFileSync(path.join(__dirname, "keys.js"), "utf8");
+  const KEYS = vm.runInNewContext(src + "; KEYS");
+  assert.equal(KEYS[0].id, "everywhere");
+  assert.equal(KEYS[KEYS.length - 1].id, "commands");
+  for (const s of KEYS) for (const r of s.rows) assert.ok(r.keys.length && r.keys.every((a) => a.length), `${s.id}: ${r.about}`);
+});

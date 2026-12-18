@@ -8,6 +8,7 @@ pub mod board;
 pub mod controller;
 pub mod editsave;
 pub mod frontlock;
+pub mod help;
 pub mod key;
 pub mod orderform;
 pub mod overlay;

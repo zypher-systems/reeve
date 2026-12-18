@@ -129,17 +129,9 @@
     <div class="modal-card keys-card">
       <h2 id="keys-title">Keyboard shortcuts</h2>
       <p class="modal-sub">Everything is a click away; these are for when your hands are on the keys.</p>
-      <dl class="keys">
-        <dt><kbd>F1</kbd>–<kbd>F8</kbd></dt><dd>Needs you, Health, Findings, Activity, Spend, Changed, Orders, Memory</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>B</kbd></dt><dd>The board</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>L</kbd></dt><dd>The chat, ready to type</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Search everything</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>N</kbd></dt><dd>New session</dd>
-        <dt><kbd>Ctrl</kbd> <kbd>,</kbd></dt><dd>Settings</dd>
-        <dt><kbd>Enter</kbd></dt><dd>Send; <kbd>Shift</kbd> <kbd>Enter</kbd> for a new line</dd>
-        <dt><kbd>Esc</kbd></dt><dd>Close a menu; in the message box, stop Reeve</dd>
-        <dt><kbd>?</kbd></dt><dd>This sheet</dd>
-      </dl>
+      <!-- Built from reeve-app's table of keys (the TUI's /help draws the
+           same one): keysSheet in app.js. -->
+      <div class="keys-scroll" id="keys-list" tabindex="-1"></div>
       <div class="modal-buttons"><button type="button" class="btn btn-primary" id="keys-close">Close</button></div>
     </div>
   </div>

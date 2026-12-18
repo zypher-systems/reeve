@@ -13,6 +13,7 @@ use crate::draw::{pad, panel, truncate};
 use crate::overlay::{AddForm, FIELDS, KINDS, KeyEntry, ModelPicker, Overlay, Providers, palette};
 use crate::theme::Theme;
 use crate::view::View;
+use reeve_app::help::Item;
 
 /// The top panel, centered over everything.
 pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
@@ -53,7 +54,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
             area.width.saturating_sub(6).min(130),
             area.height.saturating_sub(4),
         ),
-        Overlay::Help => (84, 36),
+        Overlay::Help(_) => (area.width.saturating_sub(4).min(100), area.height),
         Overlay::Spend(_)
         | Overlay::System(_)
         | Overlay::Everything(_)
@@ -74,7 +75,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
         Overlay::Observer(_) => "observer",
         Overlay::Privacy(_) => "privacy",
         Overlay::Orders(_) => "standing orders",
-        Overlay::Help => "help",
+        Overlay::Help(_) => "help",
         Overlay::Spend(_) => "spend",
         Overlay::System(_) => "system",
         Overlay::Everything(_) => "everything",
@@ -102,7 +103,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
         Overlay::Observer(o) => observer(f, inner, o, t),
         Overlay::Privacy(p) => privacy(f, inner, p, t),
         Overlay::Orders(_) => {}
-        Overlay::Help => help(f, inner, t),
+        Overlay::Help(h) => help(f, inner, h, t),
         Overlay::Spend(_)
         | Overlay::System(_)
         | Overlay::Everything(_)
@@ -1064,57 +1065,96 @@ fn password(f: &mut Frame, r: Rect, p: &crate::overlay::PasswordEntry, t: &Theme
     ));
 }
 
-fn help(f: &mut Frame, r: Rect, t: &Theme) {
-    let row = |k: &str, d: &str| {
-        Line::from(vec![
-            Span::styled(pad(k, 16), Style::default().fg(t.brass)),
-            Span::styled(d.to_string(), t.muted()),
-        ])
+/// One help line laid out: the key column's lines and the about's.
+fn help_lines(item: &Item, first: bool, kw: usize, aw: usize, t: &Theme) -> Vec<Line<'static>> {
+    match item {
+        Item::Head(title) => {
+            let mut out = Vec::new();
+            if !first {
+                out.push(Line::raw(""));
+            }
+            out.push(Line::from(Span::styled(title.clone(), t.accent())));
+            out
+        }
+        Item::Row(keys, about) => {
+            let ks = crate::draw::plain_wrap(keys, kw);
+            let ab = crate::draw::plain_wrap(about, aw);
+            (0..ks.len().max(ab.len()).max(1))
+                .map(|i| {
+                    let k = ks.get(i).map_or("", String::as_str);
+                    let a = ab.get(i).map_or("", String::as_str);
+                    Line::from(vec![
+                        Span::styled(pad(k, kw + 2), Style::default().fg(t.brass)),
+                        Span::styled(a.to_string(), t.muted()),
+                    ])
+                })
+                .collect()
+        }
+    }
+}
+
+/// `/help`: the shared table ([`reeve_app::help`]), scrolled a line of
+/// it at a time, never past the end.
+fn help(f: &mut Frame, r: Rect, h: &crate::overlay::HelpPanel, t: &Theme) {
+    let (items, _) = reeve_app::help::items(reeve_app::help::Side::Tui);
+    let width = r.width as usize;
+    let widest = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Row(k, _) => Some(k.width()),
+            Item::Head(_) => None,
+        })
+        .max()
+        .unwrap_or(0);
+    // The keys get up to a quarter of the width; a longer list wraps.
+    let kw = widest.min((width / 4).clamp(8, 18));
+    let aw = width.saturating_sub(kw + 2).max(8);
+    // The last line holds the hints.
+    let rows = r.height.saturating_sub(2) as usize;
+    let height = |i: usize, first: bool| help_lines(&items[i], first, kw, aw, t).len();
+    // The furthest top that still shows the end: the last lines that fit
+    // (a heading at the top has no blank line above it).
+    let mut last_top = items.len().saturating_sub(1);
+    let mut below = 0;
+    for i in (0..items.len()).rev() {
+        if height(i, true) + below > rows {
+            break;
+        }
+        last_top = i;
+        below += height(i, false);
+    }
+    h.last_top.set(Some(last_top));
+    let top = h.top.min(last_top);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut shown = top;
+    for (i, item) in items.iter().enumerate().skip(top) {
+        let l = help_lines(item, i == top, kw, aw, t);
+        if lines.len() + l.len() > rows {
+            break;
+        }
+        lines.extend(l);
+        shown = i;
+    }
+    while lines.len() < rows {
+        lines.push(Line::raw(""));
+    }
+    lines.push(Line::raw(""));
+    let at_end = shown + 1 >= items.len();
+    let mut foot = crate::board::hints(
+        &[
+            ("↑↓ pgup pgdn", "scroll"),
+            ("tab", "next section"),
+            ("esc ?", "close"),
+        ],
+        t,
+    );
+    let place = if at_end {
+        "the end".to_string()
+    } else {
+        format!("{}–{} of {}", top + 1, shown + 1, items.len())
     };
-    let mut lines = vec![Line::from(Span::styled("Commands", t.accent()))];
-    for c in crate::overlay::COMMANDS {
-        lines.push(row(c.name, c.about));
-    }
-    lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled("Keys", t.accent())));
-    for (k, d) in [
-        ("⏎ / alt+⏎", "send / newline"),
-        (
-            "F1…F8",
-            "open a tile: needs you, health, findings, activity, spend, changed, orders, memory",
-        ),
-        (
-            "tab / ⇧tab",
-            "the board, then each tile in turn (or click one)",
-        ),
-        ("↑", "the chat, from the board (empty composer)"),
-        ("esc", "stop the turn · back to where you were · the board"),
-        ("?", "on a tile: ask Reeve about what's selected"),
-        (
-            "⏎ a s n",
-            "an approval: yes · yes to the rest of this request · this kind of change all session · no",
-        ),
-        ("tab", "an approval: say why not, then ⏎ denies with it"),
-        (
-            "f  s",
-            "findings and activity: change the filter · search by words",
-        ),
-        (
-            "ctrl+k",
-            "search everything: fixes, findings, orders, memory, receipts",
-        ),
-        ("ctrl+l", "redraw the screen (after the terminal clears it)"),
-        ("$", "the spend statement (empty composer)"),
-        ("^r", "activity: every receipt, undo, verify the chain"),
-        ("^n", "a fresh session: the chat clears, the board stays"),
-        ("^y", "YOLO on/off"),
-        ("pgup pgdn", "scroll the chat"),
-        ("^c", "stop, clear, then quit"),
-    ] {
-        lines.push(row(k, d));
-    }
-    lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled("any key closes", t.ghost())));
+    foot.push(Span::styled(format!("  {place}"), t.ghost()));
+    lines.push(Line::from(foot));
     f.render_widget(Paragraph::new(lines), r);
 }
 

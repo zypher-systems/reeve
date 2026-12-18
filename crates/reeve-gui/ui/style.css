@@ -709,10 +709,20 @@ select.field-input { padding: 6px 8px; }
 .sidebar-foot .nav-item { margin: 4px -8px 0; width: calc(100% + 16px); }
 .sidebar-foot .nav-item[aria-current="page"] { background: var(--sky-soft); color: var(--fg); }
 
-.keys-card { width: 520px; }
-.keys { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 4px 0; }
+.keys-card { width: 560px; max-height: calc(100vh - 80px); grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.keys-scroll { overflow-y: auto; min-height: 0; margin: 0 -22px; padding: 0 22px; outline: 0; }
+.keys-section h3 { margin: 14px 0 6px; font-size: 12px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
+.keys-section:first-child h3 { margin-top: 4px; }
+.keys-section.here h3 { color: var(--sky); }
+/* One key column for every section, so they line up down the sheet. */
+.keys { display: grid; grid-template-columns: 10.5em 1fr; gap: 8px 16px; margin: 4px 0; }
+.keys .or { color: var(--faint); font-size: 12px; }
+.keys-section .keys dt { white-space: normal; line-height: 1.6; }
+.keys .alt { white-space: nowrap; }
 .keys dt { white-space: nowrap; }
 .keys dd { margin: 0; color: var(--muted); }
+/* The table's text is the TUI's, in lower case; the window's sentences start with a capital. */
+.keys dd::first-letter { text-transform: uppercase; }
 kbd { font-family: var(--mono); font-size: 12px; background: var(--raised); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; }
 #confirm-text { white-space: pre-wrap; }
 

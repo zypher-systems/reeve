@@ -776,11 +776,10 @@ impl OrderForm {
             self.confirm_close = false;
         }
         let before = self.saved_schedule();
+        // Only what types into them (a ctrl+key doesn't).
         if matches!(f, Field::PerDay | Field::Between)
-            && matches!(
-                k.code,
-                KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
-            )
+            && (matches!(k.code, KeyCode::Backspace | KeyCode::Delete)
+                || matches!(k.code, KeyCode::Char(_)) && !ctrl)
         {
             self.limits_typed = true;
         }
