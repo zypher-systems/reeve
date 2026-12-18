@@ -199,6 +199,10 @@ impl App {
                     reason: None,
                     id: crate::view::next_approval_id(),
                 });
+                // A step's output being read gives way to the question:
+                // a card waiting unseen under it would stall the turn.
+                // A pager on an earlier card is gone with that card.
+                view.pager = None;
                 // A question being typed on a tile (or waiting there for
                 // the turn to end) moves to the chat's composer, which is
                 // where the keys go now: it takes what it's about with it,
@@ -349,6 +353,13 @@ impl App {
 
     pub fn on_key(&mut self, view: &mut View, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        // The pager takes every key until it closes: nothing typed there
+        // reaches the approval card under it.
+        if let Some(p) = view.pager.as_mut() {
+            let step = p.on_key(k);
+            self.pager_step(view, step);
+            return;
+        }
         if ctrl && k.code == KeyCode::Char('c') && !view.overlays.is_empty() {
             self.clear_overlays(view);
             view.composing = false;
@@ -567,6 +578,10 @@ impl App {
     /// reason, a list's filter, the panel on top, else the composer.
     pub fn on_paste(&mut self, view: &mut View, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
+        if let Some(p) = view.pager.as_mut() {
+            p.on_paste(&s);
+            return;
+        }
         if view.composing_here() {
             view.insert(&s);
             return;
@@ -684,6 +699,10 @@ impl App {
             KeyCode::Char('r') if ctrl => self.command(view, "/receipts"),
             KeyCode::Char('p') if ctrl => self.command(view, "/providers"),
             KeyCode::Char('n') if ctrl => self.command(view, "/new"),
+            // The newest tool result in full; [ and ] there step back and on.
+            KeyCode::Char('o') if ctrl => {
+                let _ = self.open_pager(view, None);
+            }
             KeyCode::Char('w') if ctrl => view.delete_word(),
             KeyCode::Char('u') if ctrl => {
                 view.input.clear();
@@ -1514,6 +1533,9 @@ impl App {
         reply: tokio::sync::oneshot::Sender<Option<Answer>>,
     ) {
         self.pw_reply = Some(reply);
+        // sudo is waiting on a person: the pager mustn't hide the question
+        // or take its keys.
+        view.pager = None;
         let minutes = self.cfg.approvals.password_minutes;
         view.overlays
             .push(Overlay::Password(crate::overlay::PasswordEntry {
@@ -2300,6 +2322,12 @@ impl App {
             return;
         };
         let floor = p.req.tier == Tier::T3;
+        // `v`: the whole diff (or request), read-only. "yes" has no v, so
+        // the floor's typing loses nothing.
+        if k.code == KeyCode::Char('v') && !ctrl && p.reason.is_none() {
+            view.pager = Some(Box::new(crate::pager::Pager::for_approval(p)));
+            return;
+        }
         if k.code == KeyCode::Char('c') && ctrl {
             // Stop the whole turn; the dropped reply reads as a no.
             self.stop_turn();
@@ -2373,6 +2401,85 @@ impl App {
     /// window's button is.
     pub fn hint<'a>(&self, tui: &'a str, gui: &'a str) -> &'a str {
         if self.front == "gui" { gui } else { tui }
+    }
+
+    /// Open the pager: on the approval card numbered `id`, on the chat's
+    /// tool call `id`, or with `None` on the newest tool call that has
+    /// more to show. It never answers the card.
+    pub fn open_pager(
+        &mut self,
+        view: &mut View,
+        on: Option<crate::pager::About>,
+    ) -> Result<(), String> {
+        use crate::pager::{About, Pager};
+        let p = match on {
+            Some(About::Approval(id)) => {
+                let p = view
+                    .approval
+                    .as_ref()
+                    .filter(|p| p.id == id)
+                    .ok_or("that request was already answered")?;
+                Pager::for_approval(p)
+            }
+            Some(About::Tool(id)) => view
+                .entries
+                .iter()
+                .rev()
+                .filter_map(|e| e.tool.as_ref())
+                .find(|t| t.id == id)
+                .and_then(Pager::for_tool)
+                .ok_or("that step has nothing more to show")?,
+            None => view
+                .entries
+                .iter()
+                .rev()
+                .filter_map(|e| e.tool.as_ref())
+                .find(|t| crate::pager::has_more(t))
+                .and_then(Pager::for_tool)
+                .ok_or("no step has output to show yet")?,
+        };
+        view.pager = Some(Box::new(p));
+        Ok(())
+    }
+
+    /// What a key in the pager asked for: close it, or move to the tool
+    /// call before or after the one shown.
+    pub fn pager_step(&mut self, view: &mut View, step: crate::pager::Step) {
+        use crate::pager::{About, Pager, Step};
+        let older = match step {
+            Step::Stay => return,
+            Step::Close => {
+                view.pager = None;
+                return;
+            }
+            Step::Older => true,
+            Step::Newer => false,
+        };
+        let Some(About::Tool(id)) = view.pager.as_ref().map(|p| p.about.clone()) else {
+            return;
+        };
+        let tools: Vec<&crate::view::ToolView> = view
+            .entries
+            .iter()
+            .filter_map(|e| e.tool.as_ref())
+            .filter(|t| crate::pager::has_more(t))
+            .collect();
+        let Some(at) = tools.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let next = if older {
+            at.checked_sub(1)
+        } else {
+            Some(at + 1)
+        };
+        let shown = view.pager.as_ref().map_or(0, |p| p.shown.get());
+        if let Some(p) = next
+            .and_then(|i| tools.get(i))
+            .and_then(|t| Pager::for_tool(t))
+        {
+            p.shown.set(shown);
+            view.pager = Some(Box::new(p));
+        }
     }
 
     /// Send a message to Reeve, as Enter in the composer does. Refused,
@@ -2819,6 +2926,144 @@ mod tests {
         // Nothing in `view.input` to send again: no "send again" hint. The
         // window's composer sets its own (reeve-gui's bridge).
         assert!(view.input.is_empty() && !view.busy_hinted);
+    }
+
+    /// `v` on the card opens the pager on its whole diff; nothing pressed
+    /// there answers the card, and esc comes back to the same card.
+    #[test]
+    fn the_pager_reads_a_two_thousand_row_diff_and_never_answers_the_card() {
+        for tier in [Tier::T1, Tier::T3] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, _work) = app(dir.path());
+            let mut view = View::new(reeve_observer::HostInfo::default());
+            view.chat = true;
+            let mut rx = wait_for(&mut view, &mut app, tier);
+            let new: String = (0..2000).map(|i| format!("row {i}\n")).collect();
+            let d = reeve_core::diff::diff_kept("", &new, 400, Some(&dir.path().join("s")));
+            view.approval.as_mut().unwrap().req.preview = Some(d);
+            view.approval.as_mut().unwrap().id = 9;
+            let press =
+                |app: &mut App, view: &mut View, c: KeyCode| app.on_key(view, KeyEvent::from(c));
+            press(&mut app, &mut view, KeyCode::Char('v'));
+            assert!(view.pager.is_some(), "v opens the pager ({tier:?})");
+            assert_eq!(view.approval.as_ref().unwrap().typed, "", "v isn't typed");
+            // Every answer key, and ctrl+c, only page or close.
+            for c in [
+                KeyCode::Enter,
+                KeyCode::Char('y'),
+                KeyCode::Char('a'),
+                KeyCode::Char('s'),
+                KeyCode::Char('n'),
+                KeyCode::Tab,
+                KeyCode::End,
+            ] {
+                press(&mut app, &mut view, c);
+            }
+            let p = view.pager.as_ref().unwrap();
+            assert_eq!(p.total, 2000);
+            assert_eq!(
+                p.page
+                    .iter()
+                    .take(p.shown.get())
+                    .next_back()
+                    .map(|r| r.text.as_str()),
+                Some("row 1999"),
+                "read to its end"
+            );
+            press(&mut app, &mut view, KeyCode::Esc);
+            assert!(view.pager.is_none());
+            let card = view.approval.as_ref().expect("the card is still there");
+            assert_eq!((card.id, card.reason.is_none()), (9, true));
+            assert!(rx.try_recv().is_err(), "nothing was answered");
+            // ctrl+c in the pager closes it, and doesn't stop the turn.
+            press(&mut app, &mut view, KeyCode::Char('v'));
+            app.on_key(
+                &mut view,
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            );
+            assert!(view.pager.is_none() && view.approval.is_some());
+            assert!(rx.try_recv().is_err());
+            // The window's way in, by the card's number.
+            assert!(
+                app.open_pager(&mut view, Some(crate::pager::About::Approval(8)))
+                    .is_err(),
+                "not a card that's up"
+            );
+            app.open_pager(&mut view, Some(crate::pager::About::Approval(9)))
+                .unwrap();
+            assert!(view.pager.is_some() && view.approval.is_some());
+        }
+    }
+
+    /// ctrl+o opens the newest result with more to show; [ and ] step.
+    #[test]
+    fn ctrl_o_pages_the_newest_result_and_steps_through_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        view.chat = true;
+        let ctrl_o = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        app.on_key(&mut view, ctrl_o);
+        assert!(view.pager.is_none(), "nothing to show yet");
+        for (id, text) in [("a", "first\n"), ("b", ""), ("c", "third\nlast\n")] {
+            view.apply(AgentEvent::ToolStarted {
+                id: id.into(),
+                tool: "shell".into(),
+                tier: Tier::T0,
+                summary: format!("cmd {id}"),
+            });
+            view.apply(AgentEvent::ToolFinished {
+                id: id.into(),
+                status: reeve_core::receipts::Status::Ok,
+                summary: "exit 0".into(),
+                diff: None,
+                output: (!text.is_empty())
+                    .then(|| reeve_core::paged::keep_text(&dir.path().join("s"), text).unwrap()),
+                receipt: None,
+            });
+        }
+        app.on_key(&mut view, ctrl_o);
+        let p = view.pager.as_ref().unwrap();
+        assert_eq!(p.about, crate::pager::About::Tool("c".into()));
+        assert_eq!(p.page.last().unwrap().text, "last");
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('[')));
+        let p = view.pager.as_ref().unwrap();
+        assert_eq!(
+            p.about,
+            crate::pager::About::Tool("a".into()),
+            "b has nothing"
+        );
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('[')));
+        assert_eq!(
+            view.pager.as_ref().unwrap().about,
+            crate::pager::About::Tool("a".into()),
+            "the oldest stays"
+        );
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char(']')));
+        assert_eq!(
+            view.pager.as_ref().unwrap().about,
+            crate::pager::About::Tool("c".into())
+        );
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Esc));
+        assert!(view.pager.is_none());
+        assert!(
+            app.open_pager(&mut view, Some(crate::pager::About::Tool("b".into())))
+                .is_err()
+        );
+        // A question from Reeve, or sudo asking, closes it: neither waits
+        // unseen under it.
+        app.on_key(&mut view, ctrl_o);
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        app.receive(
+            &mut view,
+            crate::worker::UiMsg::Approval(Box::new(asking(Tier::T1).req), tx),
+        );
+        assert!(view.pager.is_none() && view.approval.is_some());
+        app.on_key(&mut view, KeyEvent::from(KeyCode::Char('v')));
+        assert!(view.pager.is_some());
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        app.password_asked(&mut view, "Password:".into(), tx);
+        assert!(view.pager.is_none());
     }
 
     #[test]

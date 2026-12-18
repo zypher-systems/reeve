@@ -44,6 +44,9 @@ pub fn draw(f: &mut Frame, v: &View, t: &Theme) {
         }
     }
     crate::panels::draw_overlay(f, v, t);
+    if let Some(p) = &v.pager {
+        crate::pager::draw(f, p, t);
+    }
 }
 
 /// The tile a click at (`column`, `row`) lands on: a board tile, or a mini

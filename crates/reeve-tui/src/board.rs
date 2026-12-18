@@ -1592,6 +1592,16 @@ pub fn composer(f: &mut Frame, area: Rect, v: &View, t: &Theme) {
             ],
             t,
         ),
+        // A tool said more than its row shows: ⌃O reads it all.
+        Screen::Chat
+            if v.entries
+                .iter()
+                .filter_map(|e| e.tool.as_ref())
+                .any(reeve_app::pager::has_more) =>
+        {
+            // Short enough to fit at 80 columns.
+            hints(&[("ctrl+o", "full output"), ("ctrl+k", "search")], t)
+        }
         Screen::Chat => hints(
             &[
                 ("esc", "the board"),

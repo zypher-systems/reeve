@@ -137,10 +137,36 @@
         <dt><kbd>Ctrl</kbd> <kbd>N</kbd></dt><dd>New session</dd>
         <dt><kbd>Ctrl</kbd> <kbd>,</kbd></dt><dd>Settings</dd>
         <dt><kbd>Enter</kbd></dt><dd>Send; <kbd>Shift</kbd> <kbd>Enter</kbd> for a new line</dd>
-        <dt><kbd>Esc</kbd></dt><dd>Close a menu; in the message box, stop Reeve</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Close a menu or the full view of a diff or output; in the message box, stop Reeve</dd>
         <dt><kbd>?</kbd></dt><dd>This sheet</dd>
       </dl>
       <div class="modal-buttons"><button type="button" class="btn btn-primary" id="keys-close">Close</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="pager-modal" hidden role="dialog" aria-modal="true" aria-labelledby="pager-title">
+    <div class="modal-card pager-card">
+      <div class="pager-head">
+        <h2 id="pager-title"></h2>
+        <span class="pager-pos mono" id="pager-pos"></span>
+      </div>
+      <form class="pager-search" id="pager-search" role="search">
+        <input type="search" id="pager-query" placeholder="Find in it" aria-label="Find in it" spellcheck="false">
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-find-prev" title="The one before (Shift+Enter)">Previous</button>
+        <button type="submit" class="btn btn-secondary btn-sm" id="pager-find-next" title="The next one (Enter)">Next</button>
+      </form>
+      <div class="pager-rows diff" id="pager-rows" tabindex="0" aria-label="The rows"></div>
+      <p class="modal-note warn" id="pager-note" role="status" hidden></p>
+      <div class="modal-buttons pager-buttons">
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-older" title="The step before this one">Older step</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-newer" title="The step after this one">Newer step</button>
+        <span class="fill"></span>
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-start">Start</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="pager-prev">Earlier rows</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="pager-next">Later rows</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="pager-end">End</button>
+        <button type="button" class="btn btn-primary btn-sm" id="pager-close">Close</button>
+      </div>
     </div>
   </div>
 

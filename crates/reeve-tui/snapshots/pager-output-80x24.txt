@@ -1,0 +1,24 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h    grok-4.7   tiered   reeved ●   hh:mm
+ ╭ full output ───────────────────────────────────────────────────────────────╮
+ │ journalctl --user -u mailsync -n 300 · output             rows 1–18 of 300 │
+ │   Dec 17 hh:mm:00 nexus mailsync[0]: sync pass 0                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[1]: sync pass 1                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[2]: sync pass 2                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[3]: sync pass 3                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[4]: sync pass 4                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[5]: sync pass 5                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[6]: sync pass 6                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[7]: sync pass 7                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[8]: sync pass 8                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[9]: sync pass 9                           │
+ │   Dec 17 hh:mm:00 nexus mailsync[10]: sync pass 10                         │
+ │   Dec 17 hh:mm:00 nexus mailsync[11]: sync pass 11                         │
+ │   Dec 17 hh:mm:00 nexus mailsync[12]: sync pass 12                         │
+ │   Dec 17 hh:mm:00 nexus mailsync[13]: sync pass 13                         │
+ │   Dec 17 hh:mm:00 nexus mailsync[14]: sync pass 14                         │
+ │   Dec 17 hh:mm:00 nexus mailsync[15]: sync pass 15                         │
+ │   Dec 17 hh:mm:00 nexus mailsync[16]: sync pass 16                         │
+ │   Dec 17 hh:mm:00 nexus mailsync[17]: sync pass 17                         │
+ │  esc  close   ↑↓ pgdn  scroll   g G  ends   /  search   [ ]  older, newer  │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

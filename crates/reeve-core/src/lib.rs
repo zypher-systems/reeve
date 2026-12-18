@@ -18,6 +18,7 @@ pub mod memory;
 pub mod names;
 pub mod orders;
 pub mod pacman;
+pub mod paged;
 pub mod policy;
 pub mod privacy;
 pub mod receipts;

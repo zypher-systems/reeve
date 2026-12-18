@@ -160,6 +160,10 @@ pub enum AgentEvent {
         summary: String,
         /// What changed.
         diff: Option<FileDiff>,
+        /// Everything the tool said, kept for the pager (see
+        /// [`crate::paged`]): `None` when it didn't run or there's no
+        /// scratch folder.
+        output: Option<std::path::PathBuf>,
         /// Its receipt.
         receipt: Option<Box<Receipt>>,
     },
@@ -763,6 +767,8 @@ impl Agent {
         // snapper covers `/` but took no snapshot before this action.
         let mut snap_note: Option<String> = None;
 
+        // Everything the tool said, for the pager.
+        let mut kept: Option<std::path::PathBuf> = None;
         let (output, diff) = if let Some(why) = a.deny.clone() {
             draft.outcome = outcome(Status::Refused, format!("refused: {why}"));
             (
@@ -848,6 +854,13 @@ impl Agent {
                     }
                     draft.outcome = ex.outcome;
                     draft.undo = ex.undo;
+                    kept = self
+                        .tools
+                        .paths
+                        .scratch
+                        .as_deref()
+                        .filter(|_| !ex.output.trim().is_empty())
+                        .and_then(|s| crate::paged::keep_text(s, &ex.output).ok());
                     (ex.output, ex.diff)
                 }
             }
@@ -881,6 +894,7 @@ impl Agent {
             status: sealed.outcome.status,
             summary: sealed.outcome.summary.clone(),
             diff,
+            output: kept,
             receipt: Some(Box::new(sealed)),
         });
         Ok(format!("{output}{tag}"))
@@ -1040,6 +1054,7 @@ impl Agent {
                     status: Status::Error,
                     summary: msg.clone(),
                     diff: None,
+                    output: None,
                     receipt: None,
                 });
                 return Ok(format!("error: {msg}"));
@@ -1073,6 +1088,7 @@ impl Agent {
             status: Status::Ok,
             summary: sealed.outcome.summary.clone(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(sealed)),
         });
         self.txn = Some(t);
@@ -1106,6 +1122,7 @@ impl Agent {
                 status: Status::Error,
                 summary: msg.clone(),
                 diff: None,
+                output: None,
                 receipt: None,
             });
             return Ok(format!("error: {msg}"));
@@ -1131,6 +1148,7 @@ impl Agent {
                 status: Status::Error,
                 summary: msg.clone(),
                 diff: None,
+                output: None,
                 receipt: None,
             });
             return Err(Error::Io(msg));
@@ -1258,6 +1276,7 @@ impl Agent {
             status: sealed.outcome.status,
             summary: sealed.outcome.summary.clone(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(sealed)),
         });
         Ok(text)
@@ -1342,6 +1361,7 @@ fn call_error(
         status: Status::Error,
         summary: msg.to_string(),
         diff: None,
+        output: None,
         receipt: None,
     });
     format!("error: {msg}")
@@ -2126,6 +2146,63 @@ mod tests {
         let rs = ReceiptBook::new(&a.home).all();
         assert_eq!(rs[0].approved_by, "undoable-rule");
         assert!(rs[0].undo.is_some());
+    }
+
+    /// Everything a step said is kept for the pager, out of the model's
+    /// way in scratch; a step that didn't run keeps nothing.
+    #[tokio::test]
+    async fn a_steps_whole_output_is_kept_for_the_pager() {
+        let cmd = "seq 1 3000";
+        let (_home, mut a) = agent(
+            vec![
+                call("shell", serde_json::json!({"command": cmd})),
+                done("ok"),
+            ],
+            fixed(Decision::Approve, false),
+        );
+        let events = run(&mut a).await;
+        let kept = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::ToolFinished { output, .. } => output.clone(),
+                _ => None,
+            })
+            .expect("the output was kept");
+        let scratch = a.tools.paths.scratch.clone().unwrap();
+        assert!(
+            kept.starts_with(crate::paged::dir(&scratch).unwrap()) && !kept.starts_with(&scratch),
+            "beside scratch, out of the model's: {kept:?}"
+        );
+        let n = crate::paged::count(&kept).unwrap();
+        assert!(n >= 3000, "every line: {n}");
+        for want in ["1", "3000"] {
+            assert!(
+                crate::paged::find(&kept, 0, false, |l| l == want)
+                    .unwrap()
+                    .is_some(),
+                "{want} is there"
+            );
+        }
+        // Declined: nothing ran, nothing kept.
+        let (_home, mut d) = agent(
+            vec![
+                call(
+                    "shell",
+                    serde_json::json!({"command": "touch ~/x", "reason": "test"}),
+                ),
+                done("ok"),
+            ],
+            fixed(Decision::Deny(None), false),
+        );
+        let events = run(&mut d).await;
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolFinished {
+                status: Status::Denied,
+                output: None,
+                ..
+            }
+        )));
     }
 
     #[tokio::test]

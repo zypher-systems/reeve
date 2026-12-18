@@ -206,6 +206,8 @@ pub struct ToolView {
     pub result: String,
     /// What changed.
     pub diff: Option<FileDiff>,
+    /// Everything the tool said, kept on disk for the pager.
+    pub output: Option<std::path::PathBuf>,
     /// Receipt number.
     pub seq: Option<u64>,
     /// The receipt carries an undo.
@@ -364,6 +366,9 @@ pub struct View {
     pub composing: bool,
     /// What the board shows.
     pub board: Board,
+    /// The pager, over everything (TUI `v` / ⌃O, the window's "See all").
+    /// It only reads: an approval under it waits, unanswered.
+    pub pager: Option<Box<crate::pager::Pager>>,
 }
 
 /// Spending caps, USD; 0 is off.
@@ -427,6 +432,7 @@ impl View {
             busy_hinted: false,
             composing: false,
             board: Board::default(),
+            pager: None,
         }
     }
 
@@ -659,6 +665,7 @@ impl View {
                             status: Some(r.outcome.status),
                             result: r.outcome.summary.clone(),
                             diff: None,
+                            output: None,
                             seq: Some(r.seq),
                             undoable: false,
                             approved_by: Some(r.approved_by.clone()),
@@ -686,6 +693,7 @@ impl View {
                         status: None,
                         result: String::new(),
                         diff: None,
+                        output: None,
                         seq: None,
                         undoable: false,
                         approved_by: None,
@@ -698,6 +706,7 @@ impl View {
                 status,
                 summary,
                 diff,
+                output,
                 receipt,
             } => {
                 self.approval = None;
@@ -711,6 +720,7 @@ impl View {
                     t.status = Some(status);
                     t.result = summary;
                     t.diff = diff;
+                    t.output = output;
                     if let Some(r) = &receipt {
                         t.seq = Some(r.seq);
                         t.undoable = r.undo.is_some() && status == Status::Ok;

@@ -1,0 +1,24 @@
+ ◆ reeve  nexus                ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+  F1  needs you   F2  health   F3  findings   F4  activity   F5  spend
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+          ┃ checks  app-com.getmailspring.service (user) is active · app-com…
+          ┃ ✓  T1  stop app-com.getmailspring… (user)          stopped  #85 ↶
+          ┃ ⠋  T1  move ~/.config/Mailspring/cache → cache.bak
+          ┃     waiting for you…
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ◐ approve?   T1   user change
+   fs_write
+      rewrite ~/notes/big.txt
+   why  a corrupt cache is the likeliest cause of the loop
+   risk changes your files
+   change  +2000 −0  · 10 of 2,000 rows · v to see all
+        1 + line 0 of the new file
+        2 + line 1 of the new file
+        3 + line 2 of the new file
+        4 + line 3 of the new file
+        5 + line 4 of the new file
+        6 + line 5 of the new file
+        7 + line 6 of the new file
+    ⏎  approve    a  yes to the rest of this request    n  deny    tab  say w
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

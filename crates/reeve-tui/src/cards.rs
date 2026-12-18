@@ -99,13 +99,27 @@ pub fn tool_lines(tv: &ToolView, width: usize, frame: u64, t: &Theme) -> Vec<Lin
         ]));
     }
     if let Some(d) = &tv.diff {
-        out.extend(diff_lines(d, width, CHAT_DIFF_ROWS, t));
+        out.extend(diff_lines(
+            d,
+            width,
+            CHAT_DIFF_ROWS,
+            Some("ctrl+o to see all"),
+            t,
+        ));
     }
     out
 }
 
 /// Numbered, tinted diff rows.
-pub fn diff_lines(d: &FileDiff, width: usize, max: usize, t: &Theme) -> Vec<Line<'static>> {
+/// More rows than `max`: a line says how many are shown and `see` how to
+/// see the rest (`None`: the caller says so itself).
+pub fn diff_lines(
+    d: &FileDiff,
+    width: usize,
+    max: usize,
+    see: Option<&str>,
+    t: &Theme,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let text_w = width.saturating_sub(10);
     for l in d.lines.iter().take(max) {
@@ -138,12 +152,16 @@ pub fn diff_lines(d: &FileDiff, width: usize, max: usize, t: &Theme) -> Vec<Line
             ),
         ]));
     }
-    let hidden = d.lines.len().saturating_sub(max) + usize::from(d.truncated);
-    if hidden > 0 {
-        out.push(Line::from(Span::styled(
-            format!("       … more changes (+{} −{} in all)", d.added, d.removed),
-            t.ghost(),
-        )));
+    let total = reeve_app::pager::diff_total(d);
+    let shown = d.lines.len().min(max);
+    if let (true, Some(see)) = (total > shown, see) {
+        out.push(Line::from(vec![
+            Span::styled(
+                format!("       … {} · ", reeve_app::pager::rows_shown(shown, total)),
+                t.ghost(),
+            ),
+            Span::styled(see.to_string(), t.muted()),
+        ]));
     }
     out
 }
@@ -189,6 +207,16 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
             ]));
         }
     }
+    // An order's card shows it in words; its diff is one key away.
+    if let (Some(d), false) = (&r.preview, r.details.is_empty()) {
+        out.push(Line::from(vec![
+            Span::styled(
+                format!("  · change +{} −{}  ", d.added, d.removed),
+                t.ghost(),
+            ),
+            Span::styled("v to see the diff", t.muted()),
+        ]));
+    }
     if let Some(why) = &r.why {
         out.push(Line::from(vec![
             Span::styled("why  ", t.ghost()),
@@ -212,11 +240,22 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
         out.push(Line::from(spans));
     }
     if let (Some(d), true) = (&r.preview, r.details.is_empty()) {
-        out.push(Line::from(Span::styled(
+        // How much shows, on the line that stays when the card is cut.
+        let total = reeve_app::pager::diff_total(d);
+        let shown = d.lines.len().min(CARD_DIFF_ROWS);
+        let mut head = vec![Span::styled(
             format!("change  +{} −{}", d.added, d.removed),
             t.ghost(),
-        )));
-        out.extend(diff_lines(d, width, CARD_DIFF_ROWS, t));
+        )];
+        if total > shown {
+            head.push(Span::styled(
+                format!("  · {} · ", reeve_app::pager::rows_shown(shown, total)),
+                t.ghost(),
+            ));
+            head.push(Span::styled("v to see all", t.muted()));
+        }
+        out.push(Line::from(head));
+        out.extend(diff_lines(d, width, CARD_DIFF_ROWS, None, t));
     }
     if let Some(txn) = &r.txn {
         out.push(Line::from(vec![
@@ -491,7 +530,7 @@ fn wrap_hard(s: &str, width: usize) -> Vec<String> {
         }
         if out.len() >= 6 {
             out.truncate(6);
-            out.push("…".into());
+            out.push("… v to see all".into());
             break;
         }
     }
@@ -739,6 +778,7 @@ mod tests {
             status: Status::Ok,
             summary: "exit 0 · 5 units failed".into(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(receipt)),
         });
         let s = render(&v);

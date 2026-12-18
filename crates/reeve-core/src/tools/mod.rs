@@ -256,8 +256,8 @@ pub fn prepare(ctx: &ToolCtx, tool: &str, raw_args: &str) -> Result<Plan, String
             false,
             Vec::new(),
         ),
-        Call::Order(p) => order::plan(p),
-        Call::Skill(p) => skill::plan(p),
+        Call::Order(p) => order::plan(ctx, p),
+        Call::Skill(p) => skill::plan(ctx, p),
     };
     let details = match &call {
         Call::Order(p) => order::details(p),

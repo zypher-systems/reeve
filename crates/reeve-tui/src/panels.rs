@@ -53,7 +53,7 @@ pub fn draw_overlay(f: &mut Frame, v: &View, t: &Theme) {
             area.width.saturating_sub(6).min(130),
             area.height.saturating_sub(4),
         ),
-        Overlay::Help => (84, 36),
+        Overlay::Help => (84, 38),
         Overlay::Spend(_)
         | Overlay::System(_)
         | Overlay::Everything(_)
@@ -1095,6 +1095,14 @@ fn help(f: &mut Frame, r: Rect, t: &Theme) {
             "an approval: yes · yes to the rest of this request · this kind of change all session · no",
         ),
         ("tab", "an approval: say why not, then ⏎ denies with it"),
+        (
+            "v",
+            "an approval: read its whole diff (esc comes back; nothing is answered)",
+        ),
+        (
+            "^o",
+            "the chat: a step's full output or diff · [ ] older, newer · / search",
+        ),
         (
             "f  s",
             "findings and activity: change the filter · search by words",

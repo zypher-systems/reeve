@@ -1,0 +1,24 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h    grok-4.7   tiered   reeved ●   hh:mm
+  F1  needs you   F2  health   F3  findings   F4  activity   F5  spend
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+          ├ ✓  T0  proc_list · by memory                top 20 by memory  #82
+          └ ✓  T0  memory_search "mailsync crash"              1 runbook  #83
+          │
+   hh:mm  ◆ reeve  9.2k in · 129 out  $0.0060
+          │ It dumps core every 15 minutes, like a timer — 102 times since
+          │ yesterday. Swap is 99% full while memory sits at 30%, so whatever
+          │ leaked was pushed out. The drafter's fix restarts it with its
+          │ cache moved aside; I'll check it held.
+          │
+   hh:mm  ⚑ reeved  mailsync dumped core again (103×)
+          │
+   hh:mm  ┏ verified change  stop mailsync crashing
+          ┃ checks  app-com.getmailspring.service (user) is active · app-com…
+          ┃ ✓  T1  stop app-com.getmailspring… (user)          stopped  #85 ↶
+          ┃ ⠋  T1  move ~/.config/Mailspring/cache → cache.bak
+          ┃     waiting for you…
+          ┃ ✓  T0  journalctl --user -u mailsync -n 300         exit 0 · 0.2s
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   › ask Reeve anything · / commands     ctrl+o  full output   ctrl+k  search
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

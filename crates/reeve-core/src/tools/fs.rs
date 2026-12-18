@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::shell::{RunSpec, run_command};
 use super::{Executed, ToolCtx, cap};
-use crate::diff::{FileDiff, diff};
+use crate::diff::{FileDiff, diff_kept};
 use crate::distro::quote;
 use crate::policy::{self, Assessment, PathClass, Tier};
 use crate::receipts::{Outcome, Status};
@@ -234,7 +234,12 @@ pub(super) fn plan_write(ctx: &ToolCtx, a: &WriteArgs) -> Planned {
     let mut asm = policy::write(&ctx.paths, &a.path);
     as_root(&mut asm, &p);
     let old = fs::read_to_string(&p).ok();
-    let preview = diff(old.as_deref().unwrap_or(""), &a.content, DIFF_ROWS);
+    let preview = diff_kept(
+        old.as_deref().unwrap_or(""),
+        &a.content,
+        DIFF_ROWS,
+        ctx.paths.scratch.as_deref(),
+    );
     let verb = if old.is_some() || p.exists() {
         "rewrite"
     } else {
@@ -282,7 +287,12 @@ pub(super) fn plan_edit(ctx: &ToolCtx, a: &EditArgs) -> Result<Planned, String> 
     Ok((
         asm,
         format!("edit {}", show(ctx, &p)),
-        Some(diff(&old, &new, DIFF_ROWS)),
+        Some(diff_kept(
+            &old,
+            &new,
+            DIFF_ROWS,
+            ctx.paths.scratch.as_deref(),
+        )),
         true,
         rule,
     ))
@@ -335,7 +345,9 @@ pub(super) fn plan_delete(ctx: &ToolCtx, a: &DeleteArgs) -> Planned {
     let preview = if is_dir {
         None
     } else {
-        fs::read_to_string(&p).ok().map(|old| diff(&old, "", 60))
+        fs::read_to_string(&p)
+            .ok()
+            .map(|old| diff_kept(&old, "", 60, ctx.paths.scratch.as_deref()))
     };
     // Allowing deletes in a folder is not allowing writes there.
     asm.rekey("write:", "delete:");
@@ -681,7 +693,12 @@ fn changed(
         Ok(b) => b,
         Err(e) => return fail(format!("written, but the undo copy failed: {e}")),
     };
-    let d = diff(old.as_deref().unwrap_or(""), new, DIFF_ROWS);
+    let d = diff_kept(
+        old.as_deref().unwrap_or(""),
+        new,
+        DIFF_ROWS,
+        ctx.paths.scratch.as_deref(),
+    );
     let summary = if created {
         format!("created {} ({} lines)", show(ctx, p), d.added)
     } else {
@@ -738,7 +755,12 @@ async fn root_exec(ctx: &ToolCtx, op: RootOp) -> Executed {
         return fail(reply.error.unwrap_or_else(|| "root step failed".into()));
     }
     let d = match (&reply.old_text, &reply.new_text) {
-        (o, Some(n)) => Some(diff(o.as_deref().unwrap_or(""), n, DIFF_ROWS)),
+        (o, Some(n)) => Some(diff_kept(
+            o.as_deref().unwrap_or(""),
+            n,
+            DIFF_ROWS,
+            ctx.paths.scratch.as_deref(),
+        )),
         _ => None,
     };
     let summary = match &d {
@@ -1031,6 +1053,33 @@ mod tests {
         assert_eq!(fs::read_to_string(&f).unwrap(), "a=1\nb=3\n");
         c.undo.revert(e.undo.as_ref().unwrap()).unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "a=1\nb=2\n");
+    }
+
+    /// A write too long for the card keeps its whole diff for the pager,
+    /// before it's asked about and after it ran.
+    #[tokio::test]
+    async fn a_long_write_keeps_its_whole_diff_in_scratch() {
+        let (_d, mut c) = ctx();
+        let scratch = c.paths.home.join(".reeve/scratch/s1");
+        fs::create_dir_all(&scratch).unwrap();
+        c.paths.scratch = Some(scratch.clone());
+        let content: String = (0..2000).map(|i| format!("line {i}\n")).collect();
+        let plan = prepare(
+            &c,
+            "fs_write",
+            &serde_json::json!({"path": "~/big.txt", "content": content}).to_string(),
+        )
+        .unwrap();
+        let d = plan.preview.as_ref().unwrap();
+        assert_eq!((d.lines.len(), d.total), (DIFF_ROWS, 2000));
+        let full = d.full.as_ref().expect("kept for the pager");
+        assert!(full.starts_with(scratch.with_extension("pager")) && !full.starts_with(&scratch));
+        assert_eq!(crate::paged::count(full).unwrap(), 2000);
+        let e = execute(&c, &plan).await;
+        assert_eq!(e.outcome.status, Status::Ok, "{}", e.output);
+        let after = e.diff.as_ref().unwrap();
+        assert_eq!(after.total, 2000);
+        assert!(after.full.is_some(), "the chat's diff too");
     }
 
     #[tokio::test]

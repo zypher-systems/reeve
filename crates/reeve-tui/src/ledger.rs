@@ -561,7 +561,9 @@ fn tool_rows(
         rows.push(Row::filler(spine.clone(), vec![Span::raw("    "), s]));
     }
     if let Some(d) = &tv.diff {
-        for l in crate::cards::diff_lines(d, width.saturating_sub(2), 8, t) {
+        for l in
+            crate::cards::diff_lines(d, width.saturating_sub(2), 8, Some("ctrl+o to see all"), t)
+        {
             let mut spans = vec![Span::raw("  ")];
             spans.extend(l.spans);
             rows.push(Row::filler(spine.clone(), spans));
@@ -660,6 +662,7 @@ mod tests {
             status,
             summary: result.into(),
             diff: None,
+            output: None,
             receipt: Some(Box::new(r)),
         });
     }

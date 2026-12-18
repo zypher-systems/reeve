@@ -8,6 +8,7 @@ pub mod draw;
 pub mod edit;
 pub mod ledger;
 pub mod orderform;
+pub mod pager;
 pub mod panels;
 pub mod run;
 pub mod screens;

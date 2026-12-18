@@ -353,25 +353,35 @@ function autosize() {
 
 const WHO = { user: "You", reeve: "Reeve", system: "Reeve", error: "Error", reeved: "reeved", drafter: "Drafter" };
 
-function diffView(d) {
+// One row of a diff, or of a tool's output (kind "text", no sign).
+// `hit`: the pager's search found it.
+function diffRow(l, hit) {
+  const kind = String(l.kind).toLowerCase();
+  const sign = kind === "add" ? "+" : kind === "remove" ? "−" : kind === "gap" ? "⋯" : kind === "text" ? "" : " ";
+  return el(
+    "div",
+    { class: "diff-row diff-" + (kind === "text" ? "out" : kind) + (hit ? " pager-hit" : "") },
+    el("span", { class: "diff-num" }, l.line === null || l.line === undefined || kind === "gap" ? "" : String(l.line)),
+    el("span", { class: "diff-sign" }, sign),
+    el("span", { class: "diff-text" }, kind === "gap" ? "" : l.text),
+  );
+}
+
+// `cut`: "400 of 2,000 rows", when the card holds only part of it.
+function diffView(d, cut) {
   if (!d || !d.lines || !d.lines.length) return null;
-  const rows = d.lines.map((l) => {
-    const kind = String(l.kind).toLowerCase();
-    const sign = kind === "add" ? "+" : kind === "remove" ? "−" : kind === "gap" ? "⋯" : " ";
-    return el(
-      "div",
-      { class: "diff-row diff-" + kind },
-      el("span", { class: "diff-num" }, l.line === null || kind === "gap" ? "" : String(l.line)),
-      el("span", { class: "diff-sign" }, sign),
-      el("span", { class: "diff-text" }, kind === "gap" ? "" : l.text),
-    );
-  });
   return el(
     "div",
     { class: "diff" },
-    el("div", { class: "diff-head" }, el("span", { class: "add" }, `+${d.added}`), " ", el("span", { class: "del" }, `−${d.removed}`), d.truncated ? "  (more not shown)" : ""),
-    rows,
+    el("div", { class: "diff-head" }, el("span", { class: "add" }, `+${d.added}`), " ", el("span", { class: "del" }, `−${d.removed}`), cut ? "  · " + cut : d.truncated ? "  (more not shown)" : ""),
+    d.lines.map((l) => diffRow(l)),
   );
+}
+
+// The pager's way in: "See all 2,000 rows", "Show full output". It only
+// reads; the card it's on stays as it was.
+function pagerButton(label, on) {
+  return el("button", { type: "button", class: "btn btn-secondary btn-sm pager-open", onclick: (ev) => { ev.stopPropagation(); call("act", { action: Object.assign({ do: "pager_open" }, on) }); } }, label);
 }
 
 function tierPill(tier, title) {
@@ -398,9 +408,10 @@ function toolCard(t, waiting) {
   );
   const body = el("div", { class: "tool-body" });
   if (t.approved_by) body.append(el("div", { class: "tool-meta" }, `approved by ${t.approved_by}`));
-  const d = diffView(t.diff);
+  const d = diffView(t.diff, t.rows_note);
   if (d) body.append(d);
   if (t.result) body.append(el("pre", { class: "tool-result" }, t.result));
+  if (t.more) body.append(el("div", { class: "row" }, pagerButton(t.more, { tool: t.id })));
   details.append(body);
   if (t.diff && t.diff.lines && t.diff.lines.length && t.diff.lines.length <= 40) details.open = true;
   return details;
@@ -447,8 +458,9 @@ function approvalCard(a) {
     a.reasons.length ? el("div", { class: "approval-reasons", title: a.tier_means || null }, `${a.tier}: ${a.reasons.join("; ")}`) : null);
   card.append(step);
   if (a.paths.length) card.append(el("div", { class: "approval-paths mono" }, a.paths.join("\n")));
-  const d = diffView(a.preview);
+  const d = diffView(a.preview, a.rows_note);
   if (d) card.append(d);
+  if (a.see_all) card.append(el("div", { class: "row" }, pagerButton(a.see_all, { approval: a.id })));
   if (a.details.length) card.append(el("ul", { class: "approval-details" }, a.details.map((x) => el("li", {}, x))));
 
   const reason = el("input", { type: "text", class: "reason", placeholder: "Optional: tell Reeve why, and it reads it", "aria-label": "Why not (optional)" });
@@ -711,6 +723,72 @@ function drawPassword(s) {
   setTimeout(() => $("pw-input").focus(), 0);
 }
 
+// ── the pager ─────────────────────────────────────────────────────────────
+
+// The whole diff or a tool's whole output, a page of rows at a time (the
+// TUI's `v` and ctrl+o). Esc or its button closes it; the approval under
+// it is never answered from here.
+let pagerShown = null;
+const pagerAct = (action) => call("act", { action });
+function drawPager(s) {
+  const m = $("pager-modal");
+  const p = s.pager;
+  const key = p ? JSON.stringify(p) : null;
+  if (key === pagerShown) return;
+  const was = pagerShown ? JSON.parse(pagerShown) : null;
+  pagerShown = key;
+  if (!p) {
+    m.hidden = true;
+    $("pager-query").value = "";
+    return;
+  }
+  $("pager-title").textContent = p.title;
+  $("pager-pos").textContent = p.position;
+  $("pager-close").textContent = p.back;
+  $("pager-note").textContent = p.note || "";
+  $("pager-note").hidden = !p.note;
+  if (document.activeElement !== $("pager-query")) $("pager-query").value = p.query;
+  const end = p.top + p.rows.length;
+  $("pager-start").disabled = $("pager-prev").disabled = p.top === 0;
+  $("pager-next").disabled = $("pager-end").disabled = end >= p.total;
+  $("pager-older").hidden = $("pager-newer").hidden = p.about !== "tool";
+  const list = $("pager-rows");
+  list.replaceChildren(...p.rows.map((r) => diffRow(r, p.hit === r.at)));
+  const opened = m.hidden;
+  m.hidden = false;
+  // The hit in view; a new page from its top; a redraw stays where it was.
+  const hit = list.querySelector(".pager-hit");
+  if (hit && (!was || was.hit !== p.hit)) hit.scrollIntoView({ block: "center" });
+  else if (opened || !was || was.top !== p.top) list.scrollTop = 0;
+  if (opened) setTimeout(() => $("pager-close").focus(), 0);
+}
+
+function wirePager() {
+  const find = (back) => pagerAct({ do: "pager_find", query: $("pager-query").value, back: !!back });
+  $("pager-search").addEventListener("submit", (ev) => { ev.preventDefault(); find(false); });
+  $("pager-query").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); find(ev.shiftKey); }
+  });
+  $("pager-find-prev").addEventListener("click", () => find(true));
+  $("pager-find-next").addEventListener("click", () => find(false));
+  $("pager-close").addEventListener("click", () => pagerAct({ do: "pager_close" }));
+  $("pager-start").addEventListener("click", () => pagerAct({ do: "pager_go", top: 0 }));
+  $("pager-end").addEventListener("click", () => pagerAct({ do: "pager_end" }));
+  const at = () => (state && state.pager ? state.pager : { top: 0, rows: [] });
+  $("pager-prev").addEventListener("click", () => pagerAct({ do: "pager_go", top: Math.max(0, at().top - at().rows.length) }));
+  $("pager-next").addEventListener("click", () => pagerAct({ do: "pager_go", top: at().top + at().rows.length }));
+  $("pager-older").addEventListener("click", () => pagerAct({ do: "pager_step", to: "older" }));
+  $("pager-newer").addEventListener("click", () => pagerAct({ do: "pager_step", to: "newer" }));
+  // Esc closes it, before anything else hears the key (it never stops a
+  // turn or answers a card from here).
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || $("pager-modal").hidden) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    pagerAct({ do: "pager_close" });
+  }, true);
+}
+
 // ── drawing it all ────────────────────────────────────────────────────────
 
 let state = null;
@@ -735,6 +813,7 @@ function draw(s, force) {
   drawFrame(s);
   drawComposer(s);
   drawPassword(s);
+  drawPager(s);
   const content = $("content");
   content.classList.toggle("content-chat", s.open === "chat");
   if (s.open === "chat") {
@@ -850,6 +929,7 @@ function wire() {
   $("help-btn").addEventListener("click", () => { $("keys-modal").hidden = false; });
   $("keys-close").addEventListener("click", () => { $("keys-modal").hidden = true; });
   wireSearch();
+  wirePager();
 
   // Shortcuts, for those who like them: the TUI's F-keys and a few more.
   const AREAS = ["needs", "health", "findings", "activity", "spend", "changed", "orders", "memory"];

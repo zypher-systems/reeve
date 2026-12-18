@@ -116,7 +116,10 @@ pub(super) fn prepare_delete(ctx: &ToolCtx, a: &DeleteArgs) -> Result<Planned, S
 
 /// Reading is free. Every write asks the owner: Reeve follows a skill
 /// later, so what it says is theirs to decide.
-pub(super) fn plan(p: &Planned) -> (Assessment, String, Option<FileDiff>, bool, Vec<String>) {
+pub(super) fn plan(
+    ctx: &ToolCtx,
+    p: &Planned,
+) -> (Assessment, String, Option<FileDiff>, bool, Vec<String>) {
     match p {
         Planned::Read(s) => (
             Assessment::new(Tier::T0),
@@ -148,7 +151,12 @@ pub(super) fn plan(p: &Planned) -> (Assessment, String, Option<FileDiff>, bool, 
                     format!("change skill “{name}”")
                 }
             };
-            let preview = crate::diff::diff(before, text.as_deref().unwrap_or(""), 400);
+            let preview = crate::diff::diff_kept(
+                before,
+                text.as_deref().unwrap_or(""),
+                400,
+                ctx.paths.scratch.as_deref(),
+            );
             (a, summary, Some(preview), true, Vec::new())
         }
     }
@@ -197,7 +205,12 @@ pub(super) fn run(ctx: &ToolCtx, p: &Planned) -> Executed {
                 Ok(c) => c,
                 Err(e) => return fail(e.to_string()),
             };
-            let diff = crate::diff::diff(before, text.as_deref().unwrap_or(""), 400);
+            let diff = crate::diff::diff_kept(
+                before,
+                text.as_deref().unwrap_or(""),
+                400,
+                ctx.paths.scratch.as_deref(),
+            );
             let (summary, output) = match (text, before.is_empty()) {
                 (None, _) => (
                     format!("deleted skill “{name}”"),

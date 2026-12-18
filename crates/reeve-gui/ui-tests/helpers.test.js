@@ -210,3 +210,25 @@ test("loading the page asks nothing of the controller", () => {
   const { calls } = page();
   assert.deepEqual(calls, [], "commands wait for the page to load (DOMContentLoaded)");
 });
+
+test("the pager's rows and buttons: diff rows signed, output rows bare, the hit marked", () => {
+  const { get, calls } = page();
+  const row = get("diffRow"), view = get("diffView"), button = get("pagerButton");
+  const add = row({ at: 4, kind: "add", line: 5, text: "new" }, false);
+  assert.equal(add.className, "diff-row diff-add");
+  assert.equal(add.textContent, "5+new");
+  const out = row({ at: 0, kind: "text", line: null, text: "exit 0" }, true);
+  assert.equal(out.className, "diff-row diff-out pager-hit", "output rows aren't the text column's class");
+  assert.equal(out.textContent, "exit 0");
+  const gap = row({ at: 9, kind: "gap", line: null, text: "" });
+  assert.equal(gap.textContent, "⋯");
+  // A cut diff says how much it shows.
+  const d = { added: 2000, removed: 0, truncated: true, total: 2000, lines: [{ kind: "Add", line: 1, text: "a" }] };
+  assert.equal(view(d, "1 of 2,000 rows").children[0].textContent, "+2000 −0  · 1 of 2,000 rows");
+  assert.equal(view(d).children[0].textContent, "+2000 −0  (more not shown)");
+  // The button opens the pager on what it names, and answers nothing.
+  const b = button("See all 2,000 rows", { approval: 7 });
+  assert.equal(b.textContent, "See all 2,000 rows");
+  b._on.click({ stopPropagation() {} });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ cmd: "act", args: { action: { do: "pager_open", approval: 7 } } }]);
+});
