@@ -70,7 +70,7 @@ pub const HELP_EVENT: &str = "help";
 /// privacy, each the panel the TUI shows for it. `focus` is the section
 /// to bring into view.
 pub fn open_settings(app: &mut App, view: &mut View, focus: &str) {
-    view.overlays.clear();
+    app.clear_overlays(view);
     // The panel pushed last is the one in focus (see `area::section`).
     let order: [&str; 3] = match focus {
         "observer" => ["privacy", "connections", "observer"],
@@ -622,6 +622,16 @@ fn known(app: &App, v: &serde_json::Value) -> Result<(), String> {
     }
 }
 
+/// The order form a page names: `null` for a new order, else the id of
+/// the order it changes.
+fn form_named(v: &serde_json::Value) -> Result<Option<String>, String> {
+    match v.get("editing") {
+        Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(id)) => Ok(Some(id.clone())),
+        _ => Err("missing editing".into()),
+    }
+}
+
 /// A button in an area. Most map straight to the controller's actions;
 /// a few need the window's own handling first.
 fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<String>, String> {
@@ -671,9 +681,29 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<S
             app.poll_observer(view);
             return Ok(Some(said));
         }
-        // The order form: its values from the window's controls, an example
-        // to start from, and save, all on the shared form.
-        "order_values" | "order_example" | "order_save" => {
+        // The order form's values from the window's controls: what changed
+        // since the page was drawn (`base`), for the form it was drawn from
+        // (`editing`). Typing sent after the form was put aside (another
+        // area, a question from Reeve) goes to its draft.
+        "order_values" => {
+            let editing = form_named(v)?;
+            let values: crate::area::FormValues =
+                serde_json::from_value(v.get("values").cloned().ok_or("missing values")?)
+                    .map_err(|e| format!("bad form values: {e}"))?;
+            let base: crate::area::FormValues =
+                serde_json::from_value(v.get("base").cloned().ok_or("missing base")?)
+                    .map_err(|e| format!("bad form values: {e}"))?;
+            let open = view.overlays.iter_mut().rev().find_map(|o| match o {
+                reeve_app::overlay::Overlay::OrderForm(f) if f.editing == editing => Some(f),
+                _ => None,
+            });
+            let Some(f) = open.or_else(|| app.order_drafts.get_mut(&editing)) else {
+                return Err("the order form isn't open".into());
+            };
+            f.merge(&base.into(), values.into());
+        }
+        // An example to start from, and save, on the open form.
+        "order_example" | "order_save" => {
             let Some(reeve_app::overlay::Overlay::OrderForm(f)) = view
                 .overlays
                 .iter_mut()
@@ -683,12 +713,6 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<S
                 return Err("the order form isn't open".into());
             };
             match what.as_str() {
-                "order_values" => {
-                    let values: crate::area::FormValues =
-                        serde_json::from_value(v.get("values").cloned().ok_or("missing values")?)
-                            .map_err(|e| format!("bad form values: {e}"))?;
-                    f.set(values.into());
-                }
                 "order_example" => {
                     let i = v
                         .get("index")
@@ -697,6 +721,18 @@ fn act(app: &mut App, view: &mut View, v: &serde_json::Value) -> Result<Option<S
                     let i = usize::try_from(i).map_err(|_| "no such example")?;
                     if i > reeve_core::orders::EXAMPLES.len() {
                         return Err("no such example".into());
+                    }
+                    if f.editing.is_some() {
+                        return Err("an order being changed doesn't start from an example".into());
+                    }
+                    // Over what was written by hand only when the page asked
+                    // first, as the TUI's second press does.
+                    let replace = v.get("replace").and_then(|x| x.as_bool()) == Some(true);
+                    if f.typed && !replace {
+                        return Err(
+                            "that replaces what you've written here: choose it again to switch"
+                                .into(),
+                        );
                     }
                     f.start_from(i);
                 }
@@ -935,5 +971,267 @@ mod tests {
             "a blank reason is none"
         );
         assert_eq!(decision("yolo", None), None);
+    }
+
+    /// A controller with no worker behind it, as the TUI's tests have.
+    fn test_app(home: &std::path::Path) -> (App, View) {
+        let (work, _) = tokio::sync::mpsc::unbounded_channel();
+        let app = App {
+            cfg: Config::default(),
+            home: home.to_path_buf(),
+            work,
+            cancel: std::sync::Arc::new(tokio::sync::Notify::new()),
+            catalog: Default::default(),
+            yolo: Default::default(),
+            reply: None,
+            session: "test".into(),
+            pw_reply: None,
+            last_action: String::new(),
+            memory: reeve_core::memory::Memory::new(home),
+            started: chrono::Utc::now(),
+            announced: Default::default(),
+            board_at: None,
+            report_at: None,
+            order_drafts: Default::default(),
+            front_lock: reeve_app::frontlock::take(home, "gui").unwrap(),
+            front: "gui".into(),
+        };
+        (app, View::new(reeve_observer::HostInfo::default()))
+    }
+
+    /// The form's values, as the page would draw them.
+    fn drawn(view: &View) -> serde_json::Value {
+        let Some(crate::area::Area::Orders(o)) = crate::area::of(view) else {
+            panic!("orders isn't showing");
+        };
+        let form = o.form.expect("the form is open");
+        serde_json::to_value(&form.values).unwrap()
+    }
+
+    fn form(view: &mut View) -> &mut reeve_app::orderform::OrderForm {
+        reeve_app::controller::top_form(view).expect("the form is open")
+    }
+
+    #[test]
+    fn a_page_drawn_before_an_example_cant_write_back_over_it() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        app.open_tile(&mut view, reeve_app::view::Tile::Orders);
+        act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
+        let blank = drawn(&view);
+        // Blank → an example → another: each fills the form, no asking.
+        for i in [1, 2] {
+            act(
+                &mut app,
+                &mut view,
+                &json!({"do": "order_example", "index": i}),
+            )
+            .unwrap();
+            assert_eq!(form(&mut view).start, i);
+        }
+        let example = form(&mut view).values();
+        assert!(!example.name.is_empty());
+        // The blank page's controls, sent late (a timer, a save), change
+        // nothing they didn't change.
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": blank, "base": blank}),
+        )
+        .unwrap();
+        assert_eq!(form(&mut view).values(), example);
+        // A change on that stale page takes only that change.
+        let mut typed = blank.clone();
+        typed["notify"] = json!(1);
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": typed, "base": blank}),
+        )
+        .unwrap();
+        let now = form(&mut view).values();
+        assert_eq!(now.notify, 1);
+        assert_eq!(
+            (now.name, now.per_day),
+            (example.name.clone(), example.per_day.clone())
+        );
+        // What's saved is what's shown.
+        let shown = drawn(&view);
+        assert_eq!(shown["name"], json!(example.name));
+        let o = form(&mut view).order().unwrap();
+        assert_eq!(o.name, example.name);
+        assert_eq!(o.budget.runs_per_day.to_string(), example.per_day);
+    }
+
+    #[test]
+    fn a_new_schedule_brings_its_limits_to_the_page() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        app.open_tile(&mut view, reeve_app::view::Tile::Orders);
+        act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
+        let base = drawn(&view);
+        assert_ne!(base["per_day"], json!("24"));
+        let mut v = base.clone();
+        v["repeat"] = json!(3);
+        v["every"] = json!("60");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": v, "base": base}),
+        )
+        .unwrap();
+        let (per_day, _) = reeve_core::orders::limits_for(Some("every 60m"));
+        assert_eq!(drawn(&view)["per_day"], json!(per_day.to_string()));
+        assert_eq!(per_day, 24);
+        // The page drawn before that, sending its name, keeps the new limit.
+        let mut late = base.clone();
+        late["name"] = json!("Hourly");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": late, "base": base}),
+        )
+        .unwrap();
+        let now = drawn(&view);
+        assert_eq!(
+            (
+                now["name"].clone(),
+                now["per_day"].clone(),
+                now["repeat"].clone()
+            ),
+            (json!("Hourly"), json!("24"), json!(3))
+        );
+        // A limit typed on the page (or pasted: the page can't tell) is kept
+        // over the next schedule, as in the TUI.
+        let base = now;
+        let mut v = base.clone();
+        v["per_day"] = json!("5");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": v, "base": base}),
+        )
+        .unwrap();
+        let base = drawn(&view);
+        let mut v = base.clone();
+        v["repeat"] = json!(0);
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": v, "base": base}),
+        )
+        .unwrap();
+        assert_eq!(drawn(&view)["per_day"], json!("5"));
+    }
+
+    #[test]
+    fn an_example_over_your_own_writing_asks_first() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        app.open_tile(&mut view, reeve_app::view::Tile::Orders);
+        act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
+        let base = drawn(&view);
+        let mut v = base.clone();
+        v["name"] = json!("Mine");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": v, "base": base}),
+        )
+        .unwrap();
+        assert!(
+            act(
+                &mut app,
+                &mut view,
+                &json!({"do": "order_example", "index": 1})
+            )
+            .is_err()
+        );
+        assert!(
+            act(
+                &mut app,
+                &mut view,
+                &json!({"do": "order_example", "index": 1, "replace": false})
+            )
+            .is_err()
+        );
+        assert_eq!(form(&mut view).name.s, "Mine", "kept");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_example", "index": 1, "replace": true}),
+        )
+        .unwrap();
+        assert_eq!(form(&mut view).start, 1);
+        assert_ne!(form(&mut view).name.s, "Mine");
+    }
+
+    #[test]
+    fn typing_sent_after_the_form_was_put_aside_reaches_its_draft() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut view) = test_app(dir.path());
+        app.open_tile(&mut view, reeve_app::view::Tile::Orders);
+        act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
+        let base = drawn(&view);
+        let mut v = base.clone();
+        v["name"] = json!("Half");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": v, "base": base}),
+        )
+        .unwrap();
+        // Another area, as the nav does; the rest of the typing lands late.
+        handle_cmd(&mut app, &mut view, Cmd::Open("spend".into())).unwrap();
+        let mut more = base.clone();
+        more["name"] = json!("Half done");
+        more["per_day"] = json!("7");
+        act(
+            &mut app,
+            &mut view,
+            &json!({"do": "order_values", "editing": null, "values": more, "base": base}),
+        )
+        .unwrap();
+        // Values for a form that's neither open nor put aside go nowhere.
+        assert!(
+            act(
+                &mut app,
+                &mut view,
+                &json!({"do": "order_values", "editing": "other", "values": more, "base": base})
+            )
+            .is_err()
+        );
+        assert!(
+            act(
+                &mut app,
+                &mut view,
+                &json!({"do": "order_values", "values": more, "base": base})
+            )
+            .is_err()
+        );
+        handle_cmd(&mut app, &mut view, Cmd::Open("orders".into())).unwrap();
+        act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
+        let f = form(&mut view);
+        assert_eq!(
+            (f.name.s.as_str(), f.per_day.s.as_str()),
+            ("Half done", "7")
+        );
+        assert!(f.restored && f.limits_typed && !f.closed);
+        let Some(crate::area::Area::Orders(o)) = crate::area::of(&view) else {
+            panic!()
+        };
+        let shown = o.form.unwrap();
+        assert!(shown.restored && !shown.closed, "Cancel keeps it once more");
+        // Closed once: the page knows the next close throws it away.
+        act(&mut app, &mut view, &json!({"do": "close"})).unwrap();
+        act(&mut app, &mut view, &json!({"do": "order_form"})).unwrap();
+        let Some(crate::area::Area::Orders(o)) = crate::area::of(&view) else {
+            panic!()
+        };
+        assert!(o.form.unwrap().closed);
     }
 }

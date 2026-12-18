@@ -199,7 +199,18 @@ impl App {
                     None if !view.chat => {}
                     // Anything else gives way to the chat, where it's asked.
                     _ => {
-                        view.overlays.clear();
+                        if self.clear_overlays(view) {
+                            let back = self.hint(
+                                "n in Orders (or e on the order) brings it back",
+                                "New order (or Change it) in Orders brings it back",
+                            );
+                            view.push(
+                                Speaker::System,
+                                format!(
+                                    "The order you were writing is kept, unsaved, while you answer: {back}."
+                                ),
+                            );
+                        }
                         view.chat = true;
                     }
                 }
@@ -299,7 +310,7 @@ impl App {
     pub fn on_key(&mut self, view: &mut View, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && k.code == KeyCode::Char('c') && !view.overlays.is_empty() {
-            view.overlays.clear();
+            self.clear_overlays(view);
             view.composing = false;
             if let Some(r) = self.pw_reply.take() {
                 let _ = r.send(None);
@@ -382,7 +393,7 @@ impl App {
                             return;
                         }
                         if c == '/' {
-                            view.overlays.clear();
+                            self.clear_overlays(view);
                             view.input = "/".into();
                             view.cursor = 1;
                             return;
@@ -507,16 +518,34 @@ impl App {
         self.composer_key(view, k);
     }
 
+    /// Take every panel off the screen. An order form with changes is
+    /// put aside as its draft, as closing it would, so going elsewhere (or
+    /// a question from Reeve) loses nothing: `n` (or `e`) brings it back.
+    /// Unlike closing, it doesn't count towards throwing the draft away.
+    /// Says whether a form was put aside.
+    pub fn clear_overlays(&mut self, view: &mut View) -> bool {
+        let mut kept = false;
+        for o in view.overlays.drain(..) {
+            if let Overlay::OrderForm(f) = o {
+                if f.dirty {
+                    self.order_drafts.insert(f.editing.clone(), f);
+                    kept = true;
+                }
+            }
+        }
+        kept
+    }
+
     /// Go to a screen: the board, the chat, or a tile.
     pub fn go(&mut self, view: &mut View, to: Screen) {
         view.composing = false;
         match to {
             Screen::Board => {
-                view.overlays.clear();
+                self.clear_overlays(view);
                 view.chat = false;
             }
             Screen::Chat => {
-                view.overlays.clear();
+                self.clear_overlays(view);
                 view.chat = true;
             }
             Screen::Tile(tile) => self.open_tile(view, tile),
@@ -695,7 +724,7 @@ impl App {
                 }
             }
             Action::Ask(text) => {
-                view.overlays.clear();
+                self.clear_overlays(view);
                 view.chat = true;
                 if view.busy {
                     view.push(
@@ -711,7 +740,7 @@ impl App {
                 }
             }
             Action::Command(name) => {
-                view.overlays.clear();
+                self.clear_overlays(view);
                 self.command(view, name);
             }
             Action::ShowReceipt(seq) => {
@@ -752,7 +781,8 @@ impl App {
                 }
                 // Closed with changes: kept, in case that was a slip. A
                 // draft closed again is thrown away.
-                Some(Overlay::OrderForm(f)) if f.dirty && !f.restored => {
+                Some(Overlay::OrderForm(mut f)) if f.dirty && !f.closed => {
+                    f.closed = true;
                     self.order_drafts.insert(f.editing.clone(), f);
                 }
                 _ => {}
@@ -1192,7 +1222,7 @@ impl App {
             Action::OpenModels(connection) => self.open_models(view, connection),
             Action::ChooseModel { connection, model } => {
                 // Picking a model is the end of setup: back to the chat.
-                view.overlays.clear();
+                self.clear_overlays(view);
                 self.edit_settings(view, |s| {
                     s.models.insert(connection.clone(), model.clone());
                     s.default_connection = Some(connection.clone());
@@ -1258,7 +1288,7 @@ impl App {
             // No model yet: choose one first; choosing it connects.
             self.open_models(view, name);
         } else {
-            view.overlays.clear();
+            self.clear_overlays(view);
             self.connect(view);
         }
     }
@@ -1688,7 +1718,7 @@ impl App {
             Some(Overlay::System(p)) => Some(p.days),
             _ => None,
         };
-        view.overlays.clear();
+        self.clear_overlays(view);
         view.composing = false;
         match tile {
             Tile::Needs => {
@@ -1725,6 +1755,25 @@ impl App {
                     p.note = Some(Ok(format!(
                         "wrote {seeded} example orders to start from; all are off until you turn them on"
                     )));
+                } else if !self.order_drafts.is_empty() {
+                    // Put aside unsaved (closed, or left for elsewhere).
+                    let new = self.order_drafts.contains_key(&None);
+                    let edits = self.order_drafts.len() - usize::from(new);
+                    let what = match (new, edits) {
+                        (true, 0) => self.hint(
+                            "a new order you didn't save is kept: n brings it back",
+                            "a new order you didn't save is kept: New order brings it back",
+                        ),
+                        (false, _) => self.hint(
+                            "unsaved changes to an order are kept: e on it brings them back",
+                            "unsaved changes to an order are kept: Change it brings them back",
+                        ),
+                        (true, _) => self.hint(
+                            "unsaved orders are kept: n (or e on the order) brings them back",
+                            "unsaved orders are kept: New order (or Change it) brings them back",
+                        ),
+                    };
+                    p.note = Some(Ok(format!("{what}, until Reeve quits")));
                 }
                 view.overlays.push(Overlay::Orders(p));
             }
@@ -1985,7 +2034,7 @@ impl App {
             return;
         }
         let _ = FindingStore::new(&self.home).set_status(id, FindingStatus::Acknowledged);
-        view.overlays.clear();
+        self.clear_overlays(view);
         view.chat = true;
         view.push(Speaker::User, text.clone());
         view.busy = true;
@@ -2585,5 +2634,121 @@ mod tests {
         app.on_key(&mut view, key(KeyCode::Char(' ')));
         app.on_key(&mut view, key(KeyCode::Enter));
         assert_eq!(rx.try_recv().unwrap(), Decision::Deny(None));
+    }
+
+    /// The order form, opened from Orders, with a name typed and a limit
+    /// set by hand.
+    fn form_with_changes(app: &mut App, view: &mut View) {
+        app.open_tile(view, Tile::Orders);
+        app.perform(view, Action::OrderForm(None));
+        let f = top_form(view).expect("the form is open");
+        f.focus_on(crate::orderform::Field::Name);
+        f.paste("Tidy the journal");
+        f.focus_on(crate::orderform::Field::PerDay);
+        f.on_key(KeyEvent::from(KeyCode::Backspace));
+        f.paste("5");
+        assert!(f.dirty && f.limits_typed);
+    }
+
+    /// The draft `n` would bring back, as it stands.
+    fn reopened(app: &mut App, view: &mut View) -> crate::orderform::OrderForm {
+        app.open_tile(view, Tile::Orders);
+        app.perform(view, Action::OrderForm(None));
+        top_form(view).expect("the form is open").clone()
+    }
+
+    #[test]
+    fn going_elsewhere_keeps_the_order_being_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        type Leave = fn(&mut App, &mut View);
+        let leave: [(&str, Leave); 5] = [
+            ("another area", |a, v| a.open_tile(v, Tile::Spend)),
+            ("the board", |a, v| a.go(v, Screen::Board)),
+            ("the chat", |a, v| a.go(v, Screen::Chat)),
+            ("a command", |a, v| a.perform(v, Action::Command("/help"))),
+            ("ctrl+c", |a, v| {
+                a.on_key(v, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+            }),
+        ];
+        for (how, go) in leave {
+            view.overlays.clear();
+            app.order_drafts.clear();
+            form_with_changes(&mut app, &mut view);
+            go(&mut app, &mut view);
+            assert!(top_form(&mut view).is_none(), "{how}: the form is gone");
+            let f = reopened(&mut app, &mut view);
+            assert_eq!(f.name.s, "Tidy the journal", "{how}");
+            assert_eq!(f.per_day.s, "5", "{how}: the limit set by hand");
+            assert!(f.limits_typed, "{how}");
+            assert!(f.restored, "{how}");
+            // Not closed by you: Esc keeps it once more.
+            assert!(!f.closed, "{how}");
+        }
+    }
+
+    #[test]
+    fn a_question_from_reeve_keeps_the_order_being_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        form_with_changes(&mut app, &mut view);
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        app.receive(
+            &mut view,
+            UiMsg::Approval(Box::new(asking(Tier::T1).req), reply),
+        );
+        assert!(
+            view.chat && view.overlays.is_empty(),
+            "the question is asked in the chat"
+        );
+        assert!(
+            view.entries
+                .iter()
+                .any(|e| e.text.contains("kept") && e.text.contains("order")),
+            "the chat says the form was put aside"
+        );
+        let f = reopened(&mut app, &mut view);
+        assert_eq!(f.name.s, "Tidy the journal");
+        assert_eq!(f.per_day.s, "5");
+    }
+
+    #[test]
+    fn a_draft_is_dropped_only_by_closing_it_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        form_with_changes(&mut app, &mut view);
+        app.go(&mut view, Screen::Board);
+        // Brought back, then closed: kept.
+        reopened(&mut app, &mut view);
+        app.perform(&mut view, Action::Close);
+        let f = reopened(&mut app, &mut view);
+        assert_eq!(f.name.s, "Tidy the journal");
+        assert!(f.closed, "closing it again throws it away");
+        // Navigating away from it still keeps it; it's still a closed draft.
+        app.go(&mut view, Screen::Chat);
+        let f = reopened(&mut app, &mut view);
+        assert!(f.closed && f.name.s == "Tidy the journal");
+        // Closed a second time: gone.
+        app.perform(&mut view, Action::Close);
+        assert!(app.order_drafts.is_empty());
+        let f = reopened(&mut app, &mut view);
+        assert!(f.name.s.is_empty() && !f.restored);
+    }
+
+    #[test]
+    fn orders_says_when_a_draft_is_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        form_with_changes(&mut app, &mut view);
+        app.open_tile(&mut view, Tile::Orders);
+        let Some(Overlay::Orders(p)) = view.overlays.last() else {
+            panic!("orders isn't open");
+        };
+        let note = p.note.clone().unwrap().unwrap();
+        assert!(note.contains("kept") && note.contains("n "), "{note}");
     }
 }

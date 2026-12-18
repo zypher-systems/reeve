@@ -1923,6 +1923,26 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_pasted_into_the_order_form_stays_over_a_new_schedule() {
+        use crate::orderform::{Field, OrderForm};
+        let mut f = OrderForm::new();
+        f.per_day = crate::orderform::Text::default();
+        f.focus_on(Field::PerDay);
+        let mut o = Overlay::OrderForm(Box::new(f));
+        // The terminal's paste event, as the TUI hands it in.
+        o.on_paste("5");
+        let Overlay::OrderForm(f) = &mut o else {
+            unreachable!()
+        };
+        f.focus_on(Field::Repeat);
+        o.on_key(key(KeyCode::Right));
+        let Overlay::OrderForm(f) = &o else {
+            unreachable!()
+        };
+        assert_eq!((f.repeat, f.per_day.s.as_str()), (1, "5"));
+    }
+
+    #[test]
     fn model_search_needs_every_word() {
         let mut p = ModelPicker::loading("openrouter", Some("b/two".into()), None);
         p.set_models(vec![
