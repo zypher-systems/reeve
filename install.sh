@@ -43,6 +43,14 @@ say() { printf '%s\n' "$*"; }
 warn() { printf 'reeve install: %s\n' "$*" >&2; }
 die() { printf 'reeve install: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "needs $1"; }
+# A line of file $1 starts with the text $2. Text, not a pattern: a bindir
+# can hold . [ * and the like, which grep would read as wildcards.
+line_starts() {
+    while IFS= read -r l || [ -n "$l" ]; do
+        case "$l" in "$2"*) return 0 ;; esac
+    done < "$1"
+    return 1
+}
 
 mode=system
 prefix=""
@@ -114,14 +122,14 @@ user_systemd() {
 if [ "$uninstall" -eq 1 ]; then
     # Stop reeved only when it runs the copy being removed: another install's
     # observer (a system one, say, during a --user uninstall) keeps running.
-    if user_systemd && systemctl --user show reeved.service -p ExecStart 2>/dev/null | grep -q "path=$bindir/reeve "; then
+    if user_systemd && systemctl --user show reeved.service -p ExecStart 2>/dev/null | grep -qF "path=$bindir/reeve "; then
         systemctl --user disable --now reeved.service >/dev/null 2>&1 || true
     fi
     for d in "$unitdir" /usr/local/lib/systemd/user /etc/systemd/user "${XDG_DATA_HOME:-$HOME/.local/share}/systemd/user" "$HOME/.config/systemd/user"; do
         f="$d/reeved.service"
         # Only the unit for the copy being removed: another install's (a
         # system one during a --user uninstall, or the reverse) stays.
-        if [ -f "$f" ] && grep -q "$MARK" "$f" && grep -q "^ExecStart=$bindir/reeve " "$f"; then
+        if [ -f "$f" ] && grep -qF "$MARK" "$f" && line_starts "$f" "ExecStart=$bindir/reeve "; then
             case "$f" in
                 "$HOME"/*) rm -f "$f" ;;
                 *) as_root rm -f "$f" ;;
@@ -143,7 +151,7 @@ if [ "$uninstall" -eq 1 ]; then
         fi
     done
     # The window, where this script put it: its entry runs this bindir's copy.
-    if [ -f "$appfile" ] && grep -q "^Exec=$bindir/reeve-gui\$" "$appfile"; then
+    if [ -f "$appfile" ] && grep -qxF "Exec=$bindir/reeve-gui" "$appfile"; then
         for f in "$appfile" "$iconfile"; do
             [ -f "$f" ] || continue
             case "$f" in "$HOME"/*) rm -f "$f" ;; *) as_root rm -f "$f" ;; esac

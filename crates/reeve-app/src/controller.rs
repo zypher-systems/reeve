@@ -544,7 +544,8 @@ impl App {
             .split_once(char::is_whitespace)
             .unwrap_or((&text[1..], ""));
         reeve_core::skills::valid_id(id)
-            .then(|| reeve_core::skills::Skills::new(&self.home).path(id))
+            .then(|| reeve_core::skills::Skills::new(&self.home).path(id).ok())
+            .flatten()
             .filter(|p| p.is_file())
             .map(|_| crate::overlay::skill_request(id, rest))
     }
@@ -855,10 +856,15 @@ impl App {
                     .map_err(|e| e.to_string());
                 self.memory_note(view, msg);
             }
-            Action::MemoryEdit(layer, id) => view.edit_request = Some((layer, id)),
-            Action::SkillEdit(id) => {
-                view.edit_file = Some(reeve_core::skills::Skills::new(&self.home).path(&id));
-            }
+            // An id that isn't one file name opens nothing (and is said so).
+            Action::MemoryEdit(layer, id) => match self.memory.path(layer, &id) {
+                Ok(_) => view.edit_request = Some((layer, id)),
+                Err(e) => self.memory_note(view, Err(e.to_string())),
+            },
+            Action::SkillEdit(id) => match reeve_core::skills::Skills::new(&self.home).path(&id) {
+                Ok(p) => view.edit_file = Some(p),
+                Err(e) => self.memory_note(view, Err(e.to_string())),
+            },
             Action::SkillDelete(id) => {
                 let msg = self.delete_skill(view, &id);
                 self.memory_note(view, msg);
@@ -966,9 +972,10 @@ impl App {
                 };
                 self.orders_note(view, note);
             }
-            Action::OrderEdit(id) => {
-                view.edit_file = Some(reeve_core::orders::Orders::new(&self.home).path(&id));
-            }
+            Action::OrderEdit(id) => match reeve_core::orders::Orders::new(&self.home).path(&id) {
+                Ok(p) => view.edit_file = Some(p),
+                Err(e) => self.orders_note(view, Err(e.to_string())),
+            },
             Action::OrderForm(id) if self.order_drafts.contains_key(&id) => {
                 if let Some(mut f) = self.order_drafts.remove(&id) {
                     f.restored = true;
@@ -1367,7 +1374,7 @@ impl App {
         id: &str,
         f: impl FnOnce(NoteStatus) -> NoteStatus,
     ) -> Result<String, String> {
-        let path = self.memory.path(layer, id);
+        let path = self.memory.path(layer, id).map_err(|e| e.to_string())?;
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let mut n = reeve_core::memory::Note::parse(layer, id, &text);
         n.status = f(n.status);
@@ -1411,7 +1418,8 @@ impl App {
     pub fn delete_skill(&self, view: &View, id: &str) -> Result<String, String> {
         use reeve_core::receipts::{Receipt, ReceiptBook};
         let skills = reeve_core::skills::Skills::new(&self.home);
-        let before = std::fs::read(skills.path(id)).map_err(|_| format!("{id} is gone"))?;
+        let path = skills.path(id).map_err(|e| e.to_string())?;
+        let before = std::fs::read(path).map_err(|_| format!("{id} is gone"))?;
         let expect = reeve_core::orders::Expect::Sha(reeve_core::undo::sha256_hex(&before));
         let change = skills
             .write_file(id, None, &expect)
@@ -1502,7 +1510,10 @@ impl App {
 
     /// After `$EDITOR`: an edited note becomes the owner's.
     pub fn edited(&self, view: &mut View, layer: Layer, id: &str, before: Option<String>) {
-        let path = self.memory.path(layer, id);
+        let path = match self.memory.path(layer, id) {
+            Ok(p) => p,
+            Err(e) => return self.memory_note(view, Err(e.to_string())),
+        };
         let after = std::fs::read_to_string(&path).ok();
         let msg = match (before, after) {
             (Some(b), Some(a)) if a != b => {
@@ -2370,6 +2381,97 @@ mod tests {
         app.reply = Some(tx);
         view.approval = Some(asking(tier));
         rx
+    }
+
+    /// An id that isn't one file name (`a\\b`, `a/b`) once reached `a_b`'s
+    /// file: opening its form read `a_b.toml` and saving wrote it, and
+    /// editing note `a/b` opened `a_b.md`. Both front ends act through
+    /// here, so each is refused here, with the reason shown where they look.
+    #[test]
+    fn an_id_that_isnt_one_file_name_is_refused_in_the_forms() {
+        use reeve_core::memory::{Layer, Note};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _work) = app(dir.path());
+        let mut view = View::new(reeve_observer::HostInfo::default());
+        let orders = reeve_core::orders::Orders::new(dir.path());
+        std::fs::create_dir_all(orders.dir()).unwrap();
+        let file = orders.dir().join("a_b.toml");
+        let text = reeve_core::orders::EXAMPLES[1].1;
+        std::fs::write(&file, text).unwrap();
+        view.overlays
+            .push(Overlay::Orders(crate::overlay::OrdersPanel::load(&orders)));
+        let orders_note = |view: &View| match view.overlays.last() {
+            Some(Overlay::Orders(p)) => p.note.clone(),
+            _ => None,
+        };
+        for id in ["a\\b", "a/b"] {
+            app.perform(&mut view, Action::OrderForm(Some(id.into())));
+            assert!(
+                !matches!(view.overlays.last(), Some(Overlay::OrderForm(_))),
+                "{id:?} opened a form"
+            );
+            let note = orders_note(&view);
+            assert!(
+                matches!(&note, Some(Err(e)) if e.contains("can't be an id")),
+                "{id:?}: {note:?}"
+            );
+            app.perform(&mut view, Action::OrderEdit(id.into()));
+            assert!(view.edit_file.is_none(), "{id:?} opened a file");
+        }
+        // A form that somehow names one saves nothing, and says why.
+        let base = orders.get("a_b").unwrap();
+        let mut form = crate::orderform::OrderForm::edit(&base);
+        form.editing = Some("a\\b".into());
+        view.overlays.push(Overlay::OrderForm(Box::new(form)));
+        let order = reeve_core::orders::Order {
+            enabled: !base.enabled,
+            ..base.clone()
+        };
+        app.perform(
+            &mut view,
+            Action::SaveOrder {
+                editing: Some("a\\b".into()),
+                order: Box::new(order),
+            },
+        );
+        match view.overlays.last() {
+            Some(Overlay::OrderForm(f)) => assert!(
+                f.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("can't be an id")),
+                "{:?}",
+                f.error
+            ),
+            _ => panic!("the form closed as if saved"),
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // Notes: nothing opens for `a/b`, and `a_b` is left alone.
+        view.overlays.clear();
+        let mut n = Note::new(Layer::Facts, "a b", "the real one", "agent:s");
+        n.id = "a_b".into();
+        app.memory.put(&mut n, true).unwrap();
+        view.overlays
+            .push(Overlay::Memory(crate::overlay::MemoryPanel::load(
+                &app.memory,
+                &reeve_core::skills::Skills::new(dir.path()),
+            )));
+        for id in ["a/b", "a\\b"] {
+            app.perform(&mut view, Action::MemoryEdit(Layer::Facts, id.into()));
+            assert!(view.edit_request.is_none(), "{id:?} opened a_b.md");
+            match view.overlays.last() {
+                Some(Overlay::Memory(p)) => assert!(
+                    matches!(&p.note, Some(Err(e)) if e.contains("can't be an id")),
+                    "{id:?}: {:?}",
+                    p.note
+                ),
+                _ => panic!("no memory panel"),
+            }
+            assert!(
+                app.set_note_status(Layer::Facts, id, |_| NoteStatus::Retired)
+                    .is_err()
+            );
+        }
+        assert_eq!(app.memory.get("a_b").unwrap().status, n.status);
     }
 
     #[test]

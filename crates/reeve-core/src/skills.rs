@@ -64,9 +64,9 @@ impl Skills {
         &self.dir
     }
 
-    /// A skill's file.
-    pub fn path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{}.md", crate::names::component(id)))
+    /// A skill's file. An id that isn't one file name is refused.
+    pub fn path(&self, id: &str) -> Result<PathBuf> {
+        crate::names::file(&self.dir, id, "md")
     }
 
     /// Every skill, by id, with any that don't parse reported separately.
@@ -120,7 +120,12 @@ impl Skills {
         bytes: Option<&[u8]>,
         expect: &Expect,
     ) -> Result<FileChange> {
-        let path = self.path(id);
+        let path = self.path(id)?;
+        if !valid_id(id) {
+            return Err(Error::BadId(format!(
+                "{id:?} can't be a skill id: only a-z, 0-9 and -, up to 48"
+            )));
+        }
         let now = UndoStore::current(&path)?;
         match (expect, &now) {
             (Expect::Absent, Some(_)) => {
@@ -162,7 +167,7 @@ impl Skills {
             }),
             None => None,
         };
-        let path = self.path(id);
+        let path = self.path(id)?;
         Ok(FileChange {
             path: path.display().to_string(),
             pre,
@@ -180,8 +185,9 @@ impl Skills {
         fs::create_dir_all(&self.dir)?;
         let mut n = 0;
         for (id, text) in EXAMPLES {
-            if !self.path(id).exists() {
-                write_atomic(&self.path(id), text.as_bytes(), Some(0o600))?;
+            let path = self.path(id)?;
+            if !path.exists() {
+                write_atomic(&path, text.as_bytes(), Some(0o600))?;
                 n += 1;
             }
         }
@@ -341,6 +347,27 @@ Look only; change nothing.\n\n\
 mod tests {
     use super::*;
 
+    /// A skill id is refused, not rewritten, when it isn't one: no file is
+    /// written for `a/b`, and `a_b` (not a skill id either) isn't touched.
+    #[test]
+    fn an_id_that_isnt_a_skill_id_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let skills = Skills::new(d.path());
+        let text = render("A B", "d", "1. x\n");
+        for id in ["a/b", "a\\b", ".a-b", "A_B", ""] {
+            let e = skills
+                .write_file(id, Some(text.as_bytes()), &Expect::Absent)
+                .unwrap_err();
+            assert!(matches!(e, Error::BadId(_)), "{id:?}: {e}");
+        }
+        assert!(fs::read_dir(skills.dir()).map_or(true, |mut r| r.next().is_none()));
+        assert!(
+            skills
+                .write_file("a-b", Some(text.as_bytes()), &Expect::Absent)
+                .is_ok()
+        );
+    }
+
     #[test]
     fn a_skill_file_reads_back() {
         let text = render("Tidy  Downloads", "Sort it\nout", "1. List\n2. Move\n");
@@ -403,7 +430,7 @@ mod tests {
         let (all, bad) = skills.load();
         assert_eq!((all.len(), bad.len()), (EXAMPLES.len(), 0));
         // Deleted ones stay deleted.
-        fs::remove_file(skills.path("why-slow")).unwrap();
+        fs::remove_file(skills.path("why-slow").unwrap()).unwrap();
         assert_eq!(skills.seed_examples_once().unwrap(), 0);
         assert_eq!(skills.load().0.len(), EXAMPLES.len() - 1);
     }
@@ -429,7 +456,7 @@ mod tests {
         );
         assert_eq!(prompt(&[]), "");
         // A file that doesn't parse is reported, not listed.
-        fs::write(skills.path("broken"), "---\nname: x\n").unwrap();
+        fs::write(skills.path("broken").unwrap(), "---\nname: x\n").unwrap();
         fs::write(d.path().join("skills/Not An Id.md"), "x").unwrap();
         let (_, bad) = skills.load();
         assert_eq!(bad.len(), 2, "{bad:?}");
@@ -441,16 +468,19 @@ mod tests {
         let skills = Skills::new(d.path());
         let before = render("A", "does a", "1. a");
         fs::create_dir_all(skills.dir()).unwrap();
-        fs::write(skills.path("a"), "---\nname: A\n---\nbroken").unwrap();
+        fs::write(skills.path("a").unwrap(), "---\nname: A\n---\nbroken").unwrap();
         let change = skills.edited("a", Some(before.as_bytes())).unwrap();
         UndoStore::new(d.path())
             .revert(&crate::undo::Undo::Files {
                 changes: vec![change],
             })
             .unwrap();
-        assert_eq!(fs::read_to_string(skills.path("a")).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(skills.path("a").unwrap()).unwrap(),
+            before
+        );
         // Deleted in the editor: undo brings the file back.
-        fs::remove_file(skills.path("a")).unwrap();
+        fs::remove_file(skills.path("a").unwrap()).unwrap();
         let change = skills.edited("a", Some(before.as_bytes())).unwrap();
         assert!(change.post.is_none());
         UndoStore::new(d.path())
@@ -458,7 +488,7 @@ mod tests {
                 changes: vec![change],
             })
             .unwrap();
-        assert!(skills.path("a").exists());
+        assert!(skills.path("a").unwrap().exists());
     }
 
     #[test]
@@ -469,7 +499,7 @@ mod tests {
         skills
             .write_file("a", Some(text.as_bytes()), &Expect::Absent)
             .unwrap();
-        assert!(skills.path("a").exists());
+        assert!(skills.path("a").unwrap().exists());
         assert!(skills.write_file("a", Some(b"x"), &Expect::Absent).is_err());
         let sha = crate::undo::sha256_hex(text.as_bytes());
         assert!(
@@ -478,6 +508,6 @@ mod tests {
                 .is_err()
         );
         skills.write_file("a", None, &Expect::Sha(sha)).unwrap();
-        assert!(!skills.path("a").exists());
+        assert!(!skills.path("a").unwrap().exists());
     }
 }

@@ -155,7 +155,13 @@ fn edit_request(app: &App, view: &mut View) -> Option<(Editing, EditOpen)> {
         return Some((Editing::File(path, before), open));
     }
     if let Some((layer, id)) = view.edit_request.take() {
-        let path = app.memory.path(layer, &id);
+        let path = match app.memory.path(layer, &id) {
+            Ok(p) => p,
+            Err(e) => {
+                app.memory_note(view, Err(e.to_string()));
+                return None;
+            }
+        };
         let before = std::fs::read_to_string(&path).ok();
         let open = EditOpen {
             title: id.clone(),
@@ -180,7 +186,7 @@ fn edit_save(app: &mut App, view: &mut View, editing: Editing, text: &str) -> Re
             }
         }
         Editing::Note(layer, id, before) => {
-            let path = app.memory.path(layer, &id);
+            let path = app.memory.path(layer, &id).map_err(|e| e.to_string())?;
             std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
             app.edited(view, layer, &id, before);
         }
@@ -421,11 +427,8 @@ pub fn action(v: &serde_json::Value) -> Result<Action, String> {
     // of its folder (`known` then checks the thing exists).
     let id = || {
         let id = text(v, "id")?;
-        if reeve_core::names::is_component(&id) {
-            Ok(id)
-        } else {
-            Err(format!("{id:?} isn't an id"))
-        }
+        reeve_core::names::check(&id)?;
+        Ok::<_, String>(id)
     };
     // Finding ids aren't file names (`disk-full:/home`): the store names
     // its files itself, and `known` checks the finding exists.
@@ -593,22 +596,22 @@ fn known(app: &App, v: &serde_json::Value) -> Result<(), String> {
         return Ok(());
     };
     let finding = matches!(what.as_str(), "finding" | "diagnose" | "use_fix");
-    if !finding && !reeve_core::names::is_component(&id) {
-        return Err(format!("{id:?} isn't an id"));
+    if !finding {
+        reeve_core::names::check(&id)?;
     }
     let exists = match what.as_str() {
         "order_toggle" | "order_run" | "order_delete" | "order_edit" | "order_sudoers"
         | "order_form" => reeve_core::orders::Orders::new(&app.home)
             .path(&id)
-            .is_file(),
+            .is_ok_and(|p| p.is_file()),
         "skill_delete" | "skill_edit" => reeve_core::skills::Skills::new(&app.home)
             .path(&id)
-            .is_file(),
+            .is_ok_and(|p| p.is_file()),
         "memory_accept" | "memory_retire" | "memory_delete" | "memory_edit" => {
             let layer = text(v, "layer")?;
             let layer = crate::area::layer_named(&layer)
                 .ok_or_else(|| format!("no such memory layer: {layer}"))?;
-            app.memory.path(layer, &id).is_file()
+            app.memory.path(layer, &id).is_ok_and(|p| p.is_file())
         }
         "finding" | "diagnose" | "use_fix" => reeve_core::findings::FindingStore::new(&app.home)
             .get(&id)
@@ -842,11 +845,18 @@ mod tests {
         assert!(action(&json!({"do": "memory_edit", "layer": "nowhere", "id": "x"})).is_err());
         assert!(action(&json!({})).is_err());
         // Ids are one plain file name, whatever the page sends.
-        for bad in ["/home/me/.bashrc", "../../x", "..", ".hidden", "a/b", ""] {
-            assert!(
-                action(&json!({"do": "order_run", "id": bad})).is_err(),
-                "{bad:?}"
-            );
+        for bad in [
+            "/home/me/.bashrc",
+            "../../x",
+            "..",
+            ".hidden",
+            "a/b",
+            "a\\b",
+            "",
+        ] {
+            // Refused, saying why: never mapped onto another id's file.
+            let e = action(&json!({"do": "order_run", "id": bad})).unwrap_err();
+            assert!(e.contains("can't be an id"), "{bad:?}: {e}");
             assert!(
                 action(&json!({"do": "skill_edit", "id": bad})).is_err(),
                 "{bad:?}"

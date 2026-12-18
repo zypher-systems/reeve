@@ -333,11 +333,9 @@ impl Memory {
         &self.dir
     }
 
-    /// A note's file.
-    pub fn path(&self, layer: Layer, id: &str) -> PathBuf {
-        self.dir
-            .join(layer.dir())
-            .join(format!("{}.md", crate::names::component(id)))
+    /// A note's file. An id that isn't one file name is refused.
+    pub fn path(&self, layer: Layer, id: &str) -> Result<PathBuf> {
+        crate::names::file(&self.dir.join(layer.dir()), id, "md")
     }
 
     /// Every note in a layer, newest first.
@@ -349,8 +347,10 @@ impl Memory {
             .flatten()
             .filter_map(|e| {
                 let p = e.path();
-                let id = p.file_stem()?.to_string_lossy().into_owned();
-                (p.extension()? == "md").then_some(())?;
+                // Only files an id names: one that isn't one file name
+                // (hidden, not UTF-8) couldn't be read back by its id.
+                let id = p.file_stem()?.to_str()?.to_string();
+                (p.extension()? == "md" && crate::names::is_component(&id)).then_some(())?;
                 Some(Note::parse(layer, &id, &fs::read_to_string(&p).ok()?))
             })
             .collect();
@@ -366,7 +366,7 @@ impl Memory {
     /// One note, by id, in any layer.
     pub fn get(&self, id: &str) -> Option<Note> {
         Layer::ALL.iter().find_map(|l| {
-            let p = self.path(*l, id);
+            let p = self.path(*l, id).ok()?;
             fs::read_to_string(p).ok().map(|t| Note::parse(*l, id, &t))
         })
     }
@@ -379,26 +379,30 @@ impl Memory {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         {
-            return Err(Error::Io(format!("bad note id {:?}", note.id)));
+            crate::names::check(&note.id).map_err(Error::BadId)?;
+            return Err(Error::BadId(format!(
+                "{:?} can't be a note id: only letters, digits, - and _",
+                note.id
+            )));
         }
         let dir = self.dir.join(note.layer.dir());
         fs::create_dir_all(&dir)?;
         if !replace {
             let base = note.id.clone();
             let mut n = 2;
-            while self.path(note.layer, &note.id).exists() {
+            while self.path(note.layer, &note.id)?.exists() {
                 note.id = format!("{base}-{n}");
                 n += 1;
             }
         }
-        let path = self.path(note.layer, &note.id);
+        let path = self.path(note.layer, &note.id)?;
         crate::undo::write_atomic(&path, note.render().as_bytes(), Some(0o600))?;
         Ok(path)
     }
 
     /// Remove a note's file.
     pub fn delete(&self, layer: Layer, id: &str) -> Result<()> {
-        Ok(fs::remove_file(self.path(layer, id))?)
+        Ok(fs::remove_file(self.path(layer, id)?)?)
     }
 
     /// Notes matching `query`, best first. Retired and pending notes are left
@@ -611,6 +615,35 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let m = Memory::new(d.path());
         (d, m)
+    }
+
+    /// `a/b`, `a\b` and `.a_b` once all reached `a_b.md` (or `_.a_b.md`):
+    /// a note named with a separator could replace the underscore one.
+    /// Now such an id is refused, and files it would name aren't listed.
+    #[test]
+    fn an_id_that_isnt_one_file_name_is_refused_not_mapped_onto_another() {
+        let (_d, m) = mem();
+        let mut n = Note::new(Layer::Facts, "a b", "the real one", "agent:s");
+        n.id = "a_b".into();
+        m.put(&mut n, true).unwrap();
+        let dir = m.dir().join(Layer::Facts.dir());
+        fs::write(dir.join("a\\b.md"), "---\ntitle: odd\n---\nodd").unwrap();
+        fs::write(dir.join(".a_b.md"), "---\ntitle: hidden\n---\nhidden").unwrap();
+        let listed: Vec<String> = m.list(Layer::Facts).into_iter().map(|n| n.id).collect();
+        assert_eq!(listed, ["a_b"]);
+        for id in ["a/b", "a\\b", ".a_b", "", &"x".repeat(201)] {
+            assert!(m.get(id).is_none(), "{id:?}");
+            assert!(matches!(m.path(Layer::Facts, id), Err(Error::BadId(_))));
+            assert!(matches!(m.delete(Layer::Facts, id), Err(Error::BadId(_))));
+            let mut bad = Note::new(Layer::Facts, "x", "replaced", "agent:s");
+            bad.id = id.into();
+            assert!(
+                matches!(m.put(&mut bad, true), Err(Error::BadId(_))),
+                "{id:?}"
+            );
+        }
+        assert_eq!(m.get("a_b").unwrap().body, "the real one");
+        assert!(dir.join("a\\b.md").exists() && dir.join(".a_b.md").exists());
     }
 
     #[test]

@@ -78,11 +78,12 @@ pub(super) fn prepare_save(ctx: &ToolCtx, a: &SaveArgs) -> Result<Planned, Strin
     };
     let text = render(&a.name, &a.description, &a.steps);
     parse(&id, &text).map_err(|e| format!("that skill isn't valid: {e}"))?;
-    let before = std::fs::read_to_string(skills.path(&id)).unwrap_or_default();
+    let path = skills.path(&id).map_err(|e| e.to_string())?;
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
     if before == text {
         return Err(format!("{id} already says that; nothing to change"));
     }
-    let expect = if before.is_empty() && !skills.path(&id).exists() {
+    let expect = if before.is_empty() && !path.exists() {
         Expect::Absent
     } else {
         Expect::Sha(sha256_hex(before.as_bytes()))
@@ -102,7 +103,8 @@ pub(super) fn prepare_delete(ctx: &ToolCtx, a: &DeleteArgs) -> Result<Planned, S
     let s = skills
         .find(&a.name)
         .ok_or_else(|| format!("there's no skill {}", a.name))?;
-    let before = std::fs::read_to_string(skills.path(&s.id)).map_err(|e| e.to_string())?;
+    let path = skills.path(&s.id).map_err(|e| e.to_string())?;
+    let before = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     Ok(Planned::Write {
         id: s.id,
         name: s.name,
