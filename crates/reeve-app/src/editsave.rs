@@ -1,13 +1,16 @@
-//! Saving a file from a front end's own editor (the window's), where the
-//! TUI hands the file to `$EDITOR`.
+//! Saving a file edited in a front end: the window's own editor, or the
+//! TUI's `$EDITOR` working on a copy.
 //!
-//! `$EDITOR` owns its own write: vim, nano and the rest warn when the file
-//! changed on disk since they read it. An editor drawn by Reeve has to do
-//! that itself, so a save here writes only over what was opened: a file
+//! A save here writes only over what was opened: a file
 //! changed, created or deleted meanwhile is refused, the draft is kept, and
 //! the next save writes over the version the refusal saw (and no other).
-//! The write is atomic, and the receipt's "before" is the bytes actually
-//! replaced, not the ones first opened.
+//! The write is atomic (through a link, to the file it points at), and the
+//! receipt's "before" is the bytes actually replaced, not the ones first
+//! opened.
+//!
+//! The TUI uses the same save: `$EDITOR` edits a private copy, and the
+//! copy is saved here, so a change made while the editor was open is
+//! caught and the receipt holds what was really replaced.
 
 use std::path::{Path, PathBuf};
 
@@ -67,45 +70,66 @@ fn current(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Where a save to `path` lands: the file itself, or, when `path` is a
+/// link, the file it points at. `$EDITOR` writes through links (a skill
+/// kept as a link into a dotfiles repo stays one), and so does this; the
+/// atomic rename would otherwise put a plain file over the link. A link
+/// that leads nowhere is refused, not replaced.
+fn target(path: &Path) -> Result<PathBuf, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).map_err(|e| {
+            format!(
+                "{} is a link to a file that can't be reached ({e})",
+                path.display()
+            )
+        }),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
 /// Write `text` to `path` atomically, only if it still holds `opened`
 /// (`None`: there was no file). Returns what it held, for the receipt.
+/// A link is written through, to the file it points at.
 pub fn write_unchanged(
     path: &Path,
     opened: Option<&[u8]>,
     text: &[u8],
 ) -> Result<Option<Vec<u8>>, Refused> {
-    let now = current(path).map_err(Refused::Failed)?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
+    let target = target(path).map_err(Refused::Failed)?;
+    let now = current(&target).map_err(Refused::Failed)?;
     if now.as_deref() != opened {
         let what = match (opened, &now) {
             (Some(_), None) => "was deleted",
             (None, Some(_)) => "was created",
             _ => "changed",
         };
-        let again = if now.is_none() {
-            "Saving again writes it back with your text"
-        } else {
-            "Saving again writes over that change"
-        };
         return Err(Refused::Changed {
-            why: format!(
-                "{name} {what} since you opened it, so nothing was saved. Your text is still \
-                 here. {again}; Cancel and open it again to see what's there now."
-            ),
+            why: format!("{name} {what} since you opened it, so nothing was saved."),
             now,
         });
     }
     // Keep the file's own mode; a new one is private, as Reeve writes them.
     let mode = {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).map_or(0o600, |m| m.permissions().mode() & 0o7777)
+        std::fs::metadata(&target).map_or(0o600, |m| m.permissions().mode() & 0o7777)
     };
-    reeve_core::undo::write_atomic(path, text, Some(mode))
-        .map_err(|e| Refused::Failed(format!("{}: {e}", path.display())))?;
+    reeve_core::undo::write_atomic(&target, text, Some(mode))
+        .map_err(|e| Refused::Failed(format!("{}: {e}", target.display())))?;
     Ok(now)
+}
+
+impl Editing {
+    /// What the file held when opened, or when a refused save last looked
+    /// (`None`: no file). A save writes only over this.
+    pub fn baseline(&self) -> Option<&[u8]> {
+        match self {
+            Self::File(_, b) | Self::Note(_, _, b) => b.as_deref(),
+        }
+    }
 }
 
 impl App {
@@ -177,6 +201,25 @@ impl App {
         }
         EditSaved::Saved
     }
+
+    /// The editor closed without a change to the text: nothing to write,
+    /// and nothing to receipt. Said where a save would have said it.
+    pub fn edit_untouched(&self, view: &mut View, editing: &Editing) {
+        match editing {
+            Editing::File(path, _) => {
+                if path.starts_with(reeve_core::skills::Skills::new(&self.home).dir()) {
+                    self.memory_note(view, Ok("no changes".into()));
+                } else {
+                    let id = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.orders_note(view, Ok(format!("{id}: no changes")));
+                }
+            }
+            Editing::Note(..) => self.memory_note(view, Ok("no changes".into())),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -240,6 +283,49 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("n.md")]);
+    }
+
+    #[test]
+    fn a_save_writes_through_a_link_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles.md");
+        let link = dir.path().join("skill.md");
+        std::fs::write(&real, "a").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            write_unchanged(&link, Some(b"a"), b"b"),
+            Ok(Some(b"a".to_vec()))
+        );
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"b");
+        // The check reads the target too: a change there is a conflict.
+        std::fs::write(&real, "theirs").unwrap();
+        assert!(matches!(
+            write_unchanged(&link, Some(b"b"), b"mine"),
+            Err(Refused::Changed { .. })
+        ));
+        assert_eq!(std::fs::read(&real).unwrap(), b"theirs");
+        // A relative link, through a linked directory, lands in the same file.
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let rel = sub.join("rel.md");
+        std::os::unix::fs::symlink("../dotfiles.md", &rel).unwrap();
+        write_unchanged(&rel, Some(b"theirs"), b"rel").unwrap();
+        assert!(std::fs::symlink_metadata(&rel).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"rel");
+    }
+
+    #[test]
+    fn a_link_to_nothing_is_refused_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("skill.md");
+        std::os::unix::fs::symlink(dir.path().join("gone.md"), &link).unwrap();
+        assert!(matches!(
+            write_unchanged(&link, None, b"mine"),
+            Err(Refused::Failed(_))
+        ));
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(!dir.path().join("gone.md").exists());
     }
 
     #[test]

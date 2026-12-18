@@ -188,11 +188,22 @@ fn edit_save(
                 message: None,
             }
         }
-        EditSaved::Conflict(why) => EditResult {
-            ok: false,
-            conflict: true,
-            message: Some(why),
-        },
+        EditSaved::Conflict(why) => {
+            // The conflict's version is now the baseline: none means it's gone.
+            let again = if e.baseline().is_none() {
+                "Saving again writes it back with your text"
+            } else {
+                "Saving again writes over that change"
+            };
+            EditResult {
+                ok: false,
+                conflict: true,
+                message: Some(format!(
+                    "{why} Your text is still here. {again}; Cancel and open it again to see \
+                     what's there now."
+                )),
+            }
+        }
         EditSaved::Failed(why) => EditResult {
             ok: false,
             conflict: false,
@@ -835,7 +846,9 @@ mod tests {
         std::fs::write(&path, "theirs").unwrap();
         let r = edit_save(&app, &mut view, &mut editing, Some("mine".into())).unwrap();
         assert!(!r.ok && r.conflict, "{r:?}");
-        assert!(r.message.unwrap().contains("changed since you opened it"));
+        let m = r.message.unwrap();
+        assert!(m.contains("changed since you opened it"), "{m}");
+        assert!(m.contains("Saving again writes over that change"), "{m}");
         assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
         assert!(editing.is_some(), "the draft can still be saved");
 
