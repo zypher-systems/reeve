@@ -2984,6 +2984,14 @@ mod tests {
         };
         assert_eq!(p.fallback.as_deref(), Some(note.as_str()));
         assert_eq!(p.choices[p.saved].id, "auto");
+
+        // Picking Auto, the row it shows as, saves it: the bad name goes,
+        // and so does the note (both front ends send it; see areas.js).
+        app.perform(&mut view, Action::SetTheme("auto".into()));
+        assert_eq!(app.cfg.ui.theme, "auto");
+        assert_eq!(view.appearance.note, None);
+        let saved = Settings::load(dir.path()).unwrap().ui.unwrap();
+        assert_eq!(saved.theme.as_deref(), Some("auto"));
     }
 
     #[test]

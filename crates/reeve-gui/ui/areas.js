@@ -945,7 +945,10 @@ function appearanceSection(p) {
       type: "button", role: "radio", class: "theme-choice", "data-theme-id": c.id,
       "aria-checked": c.id === p.theme ? "true" : "false",
       title: c.about,
-      onclick: () => { if (c.id !== p.theme) act({ do: "theme", name: c.id }); },
+      // The row in use sends nothing, unless it's only shown because the
+      // saved name fell back (an unknown name, a theme file gone): then
+      // picking it saves it, as the TUI's Enter does, and the note goes.
+      onclick: () => { if (c.id !== p.theme || p.fallback) act({ do: "theme", name: c.id }); },
     }, themeSwatch(c.look), el("span", { class: "theme-text" }, el("strong", {}, c.label), el("span", { class: "muted small" }, c.about)))));
   return el("div", { class: "stack" },
     el("div", { class: "card" },

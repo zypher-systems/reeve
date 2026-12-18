@@ -38,6 +38,10 @@ pub struct Settings {
     /// Each value left out keeps config.toml's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui: Option<UiSettings>,
+    /// Keys this version doesn't know (a newer Reeve's), kept as read so a
+    /// save here never drops them.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other: BTreeMap<String, toml::Value>,
 }
 
 /// `[ui]` choices made in a front end. Every field is optional: one set
@@ -54,6 +58,10 @@ pub struct UiSettings {
     /// Pulses, shimmer and transitions, in both front ends.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animate: Option<bool>,
+    /// `[ui]` keys this version doesn't know (a newer Reeve's, such as a
+    /// later `[ui.window]`), kept as read so a save here never drops them.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other: BTreeMap<String, toml::Value>,
 }
 
 impl Settings {
@@ -272,6 +280,7 @@ mod tests {
                 theme: Some("light".into()),
                 mouse: Some(true),
                 animate: Some(false),
+                ..UiSettings::default()
             }
         );
         s.save(home.path()).unwrap();
@@ -288,6 +297,41 @@ mod tests {
             config,
             "config.toml is never rewritten"
         );
+    }
+
+    #[test]
+    fn keys_a_newer_version_wrote_survive_a_save() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            Settings::path(home.path()),
+            "tray = false\nfuture_top = \"x\"\n\n[ui]\ntheme = \"ink\"\nfuture_key = 1\n\n\
+             [ui.window]\nwidth = 900\n\n[later]\nthing = true\n",
+        )
+        .unwrap();
+        Settings::modify(home.path(), |s| {
+            s.ui.get_or_insert_with(UiSettings::default).animate = Some(false);
+        })
+        .unwrap();
+        let s = Settings::load(home.path()).unwrap();
+        let ui = s.ui.clone().unwrap();
+        assert_eq!(
+            (ui.theme.as_deref(), ui.animate),
+            (Some("ink"), Some(false))
+        );
+        assert_eq!(ui.other["future_key"], toml::Value::Integer(1));
+        assert_eq!(
+            ui.other["window"].get("width"),
+            Some(&toml::Value::Integer(900))
+        );
+        assert_eq!(s.tray, Some(false));
+        assert_eq!(s.other["future_top"], toml::Value::String("x".into()));
+        assert_eq!(
+            s.other["later"].get("thing"),
+            Some(&toml::Value::Boolean(true))
+        );
+        // And what this version knows isn't read twice into `other`.
+        assert!(!s.other.contains_key("ui") && !s.other.contains_key("tray"));
+        assert!(!ui.other.contains_key("theme"));
     }
 
     #[test]

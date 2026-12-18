@@ -854,7 +854,7 @@ Object.assign(tests, {
   // terminal's mouse setting.
   async appearance_picks_a_theme_and_flips_the_toggles() {
     __calls.length = 0;
-    draw(settingsState({ fallback: 'theme "neon" isn\'t one Reeve knows, so it shows as auto' }));
+    draw(settingsState());
     const c = $("content");
     ok(c.querySelector("#sec-appearance"), "the section");
     const choices = [...c.querySelectorAll(".theme-choice")];
@@ -862,7 +862,7 @@ Object.assign(tests, {
     eq(choices.filter((b) => b.getAttribute("aria-checked") === "true").map((b) => b.dataset.themeId), ["slate"], "the one in use");
     // Each swatch shows its own theme.
     eq(getComputedStyle(choices[4].querySelector(".theme-swatch")).backgroundColor, "rgb(248, 250, 252)", "light's swatch");
-    ok(c.textContent.includes('"neon"'), "the fallback is said");
+    ok(!c.querySelector(".area-note.err"), "no fallback note");
     choices[2].click();
     eq(__calls.filter((x) => x.cmd === "act").map((x) => x.args.action), [{ do: "theme", name: "ink" }], "theme sent");
     choices[1].click();
@@ -872,6 +872,21 @@ Object.assign(tests, {
     mouse.click();
     eq(__calls.filter((x) => x.cmd === "act").slice(1).map((x) => x.args.action), [{ do: "animate", on: false }, { do: "mouse", on: false }], "toggles sent");
     ok(c.textContent.includes("applies to the terminal app"), "mouse says whose it is");
+  },
+
+  // #34 review: a saved name that fell back shows Auto checked, and
+  // clicking Auto saves it, so the bad name and the note go (the TUI's
+  // Enter on Auto does the same).
+  async a_fallen_back_theme_is_fixed_by_picking_auto() {
+    __calls.length = 0;
+    draw(settingsState({ theme: "auto", fallback: 'theme "neon" isn\'t one Reeve knows, so it shows as auto' }));
+    const c = $("content");
+    ok(c.textContent.includes('"neon"'), "the fallback is said");
+    const auto = c.querySelector('.theme-choice[data-theme-id="auto"]');
+    eq(auto.getAttribute("aria-checked"), "true", "Auto is checked");
+    auto.click();
+    eq(__calls.filter((x) => x.cmd === "act").map((x) => x.args.action), [{ do: "theme", name: "auto" }], "auto sent");
+    draw(settingsState());
   },
 });
 

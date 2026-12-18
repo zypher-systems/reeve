@@ -1637,6 +1637,40 @@ fn appearance_fits_80x24() {
     finish(failed);
 }
 
+/// A dozen themes of one's own and a fallback note: the list scrolls, and
+/// the toggles and the hints stay on the panel.
+#[test]
+fn appearance_with_many_themes_fits_80x24() {
+    let (w, h) = SMALL;
+    let mut v = board_asking();
+    for c in 'a'..='l' {
+        v.appearance.choices.push(reeve_app::ui::Choice {
+            id: format!("custom:{c}"),
+            label: format!("theme-{c}"),
+            about: format!("~/.reeve/themes/{c}.toml"),
+            look: reeve_app::ui::Look::Auto,
+        });
+    }
+    v.appearance.note = Some("theme \"neon\" isn't one Reeve knows, so it shows as auto".into());
+    let mut p = reeve_app::appearance::AppearancePanel::new(&v.appearance);
+    p.sel = 12;
+    v.overlays.push(Overlay::Appearance(p));
+    let mut failed = Vec::new();
+    let got = text(&frame(&v, &Theme::slate(), w, h));
+    for want in [
+        "neon",
+        "theme-f",
+        "more",
+        "mouse  on",
+        "animate  on",
+        " esc ",
+    ] {
+        assert!(got.contains(want), "{want}:\n{got}");
+    }
+    check("appearance-many-80x24", &got, &mut failed);
+    finish(failed);
+}
+
 #[test]
 fn high_contrast_uses_the_16_colors_with_weight_and_reads_in_mono() {
     use crate::theme::ColorMode;

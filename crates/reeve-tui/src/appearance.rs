@@ -61,12 +61,36 @@ pub fn draw(f: &mut Frame, r: Rect, p: &AppearancePanel, t: &Theme) {
             ),
         ])
     };
+    // Lines that are always drawn: the words above, the blank lines, the
+    // two toggles, the note and the key hints. The themes get the rest, as
+    // a window that keeps the pick in view, so a long ~/.reeve/themes never
+    // pushes the toggles or the hints off the panel.
+    let fixed = lines.len() + 1 + 2 + 1 + 1 + 1;
+    let n = p.choices.len();
+    let (top, shown) = window(n, p.sel, (r.height as usize).saturating_sub(fixed));
+    if top > 0 {
+        // The blank line above the themes says what's above.
+        lines.pop();
+        lines.push(Line::from(Span::styled(
+            truncate(&format!("   ↑ {top} more"), w),
+            t.ghost(),
+        )));
+    }
     let first = lines.len();
-    for (i, c) in p.choices.iter().enumerate() {
+    for i in top..top + shown {
+        let c = &p.choices[i];
         let mark = if i == p.saved { "●" } else { "○" };
         lines.push(row(i, mark, &c.label, &c.about));
     }
-    lines.push(Line::raw(""));
+    let below = n - top - shown;
+    if below > 0 {
+        lines.push(Line::from(Span::styled(
+            truncate(&format!("   ↓ {below} more"), w),
+            t.ghost(),
+        )));
+    } else {
+        lines.push(Line::raw(""));
+    }
     let toggle = |on: bool| if on { "●" } else { "○" };
     let mouse_row = lines.len();
     lines.push(row(
@@ -86,11 +110,11 @@ pub fn draw(f: &mut Frame, r: Rect, p: &AppearancePanel, t: &Theme) {
         "a · the approval pulse, the YOLO badge",
     ));
     // Each row picks itself; the toggles sit after a blank line.
-    for i in 0..p.rows() {
-        let line = if i < p.choices.len() {
-            first + i
+    for i in (top..top + shown).chain(n..p.rows()) {
+        let line = if i < n {
+            first + (i - top)
         } else {
-            mouse_row + (i - p.choices.len())
+            mouse_row + (i - n)
         } as u16;
         if line < r.height {
             mouse::add(Rect::new(r.x, r.y + line, r.width, 1), Hit::Row(i));
@@ -127,6 +151,21 @@ pub fn draw(f: &mut Frame, r: Rect, p: &AppearancePanel, t: &Theme) {
         Span::styled(" close", t.muted()),
     ]));
     f.render_widget(Paragraph::new(lines), r);
+}
+
+/// Which themes fit in `room` lines: the first one shown and how many.
+/// The pick stays in view; on a toggle, the last themes show, next to it.
+fn window(n: usize, sel: usize, room: usize) -> (usize, usize) {
+    if n <= room {
+        return (0, n);
+    }
+    let shown = room.max(1);
+    let top = if sel < n {
+        sel.saturating_sub(shown / 2).min(n - shown)
+    } else {
+        n - shown
+    };
+    (top, shown)
 }
 
 #[cfg(test)]
@@ -196,5 +235,112 @@ mod tests {
             .push(Overlay::Appearance(AppearancePanel::new(&v.appearance)));
         let s = text(&v, &Theme::slate());
         assert!(s.contains("purple") && s.contains("shows as auto"), "{s}");
+    }
+
+    /// Twelve themes of one's own, at 80x24: the toggles and the hints stay
+    /// on the panel, and the pick, wherever it goes, is drawn and can be
+    /// clicked.
+    fn many_customs() -> View {
+        let mut v = View::new(reeve_observer::HostInfo::default());
+        for c in 'a'..='l' {
+            v.appearance.choices.push(reeve_app::ui::Choice {
+                id: format!("custom:{c}"),
+                label: format!("theme-{c}"),
+                about: format!("~/.reeve/themes/{c}.toml"),
+                look: Look::Auto,
+            });
+        }
+        v.overlays
+            .push(Overlay::Appearance(AppearancePanel::new(&v.appearance)));
+        v
+    }
+
+    fn small(v: &View) -> Vec<String> {
+        crate::mouse::clear();
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| crate::draw::draw(f, v, &Theme::slate()))
+            .unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn panel(v: &mut View) -> &mut AppearancePanel {
+        match v.overlays.last_mut() {
+            Some(Overlay::Appearance(p)) => p,
+            _ => panic!("no panel"),
+        }
+    }
+
+    /// The row the pick is drawn on, and what a click there picks.
+    fn picked(lines: &[String]) -> (usize, Option<Hit>) {
+        let y = lines
+            .iter()
+            .position(|l| l.contains(" ▸ "))
+            .expect("the pick is drawn");
+        let x = lines[y].chars().position(|c| c == '▸').unwrap() as u16;
+        (y, crate::mouse::at(x, y as u16))
+    }
+
+    #[test]
+    fn a_long_theme_list_scrolls_and_keeps_the_toggles() {
+        let mut v = many_customs();
+        assert_eq!(panel(&mut v).rows(), 21);
+        let all = small(&v).join("\n");
+        for want in [
+            "mouse  on",
+            "animate  on",
+            "↓ 8 more",
+            " esc ",
+            "settings.toml",
+        ] {
+            assert!(all.contains(want), "{want}:\n{all}");
+        }
+        assert!(!all.contains("↑ "), "the top is shown:\n{all}");
+
+        // Down through every row: the pick is always drawn, and a click on
+        // it picks it.
+        for i in 0..21 {
+            panel(&mut v).sel = i;
+            let lines = small(&v);
+            let (_, hit) = picked(&lines);
+            assert_eq!(hit, Some(Hit::Row(i)), "row {i}:\n{}", lines.join("\n"));
+            let all = lines.join("\n");
+            assert!(all.contains("animate  ") && all.contains(" esc "), "{all}");
+        }
+
+        // End: on animate, the last theme just above, and more above it.
+        v.overlays
+            .last_mut()
+            .unwrap()
+            .on_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let lines = small(&v);
+        let all = lines.join("\n");
+        let (y, _) = picked(&lines);
+        assert!(lines[y].contains("animate  on"), "{all}");
+        assert!(all.contains("theme-l") && all.contains("↑ 8 more"), "{all}");
+        assert!(
+            !lines.iter().any(|l| l.contains('↓') && l.contains("more")),
+            "nothing below: {all}"
+        );
+    }
+
+    #[test]
+    fn the_window_keeps_the_pick_in_view() {
+        assert_eq!(window(7, 3, 10), (0, 7), "all fit");
+        assert_eq!(window(19, 0, 10), (0, 10));
+        assert_eq!(window(19, 9, 10), (4, 10), "the pick in the middle");
+        assert_eq!(window(19, 18, 10), (9, 10), "the last");
+        assert_eq!(window(19, 20, 10), (9, 10), "a toggle: the last themes");
+        assert_eq!(window(19, 5, 0), (5, 1), "no room: the pick alone");
+        for sel in 0..19 {
+            let (top, shown) = window(19, sel, 6);
+            assert!(top <= sel && sel < top + shown, "{sel}");
+        }
     }
 }
