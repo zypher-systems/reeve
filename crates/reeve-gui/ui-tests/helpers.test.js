@@ -283,6 +283,30 @@ test("a receipt shows its change, snapper range, and folded hashes and args", ()
   assert.ok(detail(Object.assign({}, r, { snapshot: null })).textContent.includes("Snapshotnone"));
 });
 
+test("a receipt's hashes fold stays as left across rebuilds, for that receipt only", () => {
+  const { get } = page();
+  const detail = get("receiptDetail"), ui = get("ui");
+  const r = receipt(7, { at: "10:00", approved_by: "user", why: null, undone: false, session: "s1", snapshot: null, snapshot_failed: null, txn: null, risk: null, prev: "a", hash: "b", args: "{}" });
+  const fold = (x) => byClass(detail(x), "receipt-chain")[0];
+  const first = fold(r);
+  assert.equal(first.getAttribute("open"), null, "starts folded");
+  // Opening it is remembered: the rebuilt page draws it open.
+  first._on.toggle({ target: { open: true } });
+  assert.equal(ui.activity.chain, 7);
+  const again = fold(r);
+  assert.notEqual(again.getAttribute("open"), null, "open after a rebuild");
+  // Another receipt starts folded, and closing a fold that isn't the
+  // remembered one leaves the memory alone.
+  const other = fold(receipt(8, Object.assign({}, r, { seq: 8 })));
+  assert.equal(other.getAttribute("open"), null, "another receipt starts folded");
+  other._on.toggle({ target: { open: false } });
+  assert.equal(ui.activity.chain, 7);
+  // Closing it is remembered too.
+  again._on.toggle({ target: { open: false } });
+  assert.equal(ui.activity.chain, null);
+  assert.equal(fold(r).getAttribute("open"), null, "folded again after a rebuild");
+});
+
 test("a finding with no draft says why; one with a draft shows the draft", () => {
   const detail = page().get("findingDetail");
   const f = { id: "f1", severity: "warning", title: "t", detail: "", evidence: [], first_seen: "", last_seen: "", count: 1, status: "open", live: true, plan: null, draft_note: "no draft: today's drafting budget is spent" };

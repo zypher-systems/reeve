@@ -5,7 +5,9 @@
 "use strict";
 
 const ui = {
-  activity: { sel: null, filter: "all", q: "" },
+  // `chain` is the receipt whose "Hashes and arguments" fold is open, so a
+  // rebuild (typing in the filter, a new receipt) leaves it open.
+  activity: { sel: null, filter: "all", q: "", chain: null },
   findings: { sel: null, filter: "live", q: "" },
   // `sel` is "<layer>/<id>": note ids are unique only within a layer.
   // Memory's and orders' `sel` mark a search hit; nothing on those pages
@@ -208,9 +210,16 @@ function receiptDetail(r) {
 }
 
 // A receipt's hash chain and arguments, folded: what `Check the chain`
-// re-hashes, in full.
+// re-hashes, in full. Open or shut, it stays as the person left it across
+// rebuilds: the page is rebuilt from scratch, so the fold's state lives in
+// `ui.activity.chain`.
 function receiptChain(r) {
-  return el("details", { class: "plan receipt-chain" }, el("summary", {}, "Hashes and arguments"),
+  const st = ui.activity;
+  const ontoggle = (ev) => {
+    if (ev.target.open) st.chain = r.seq;
+    else if (st.chain === r.seq) st.chain = null;
+  };
+  return el("details", { class: "plan receipt-chain", open: st.chain === r.seq, ontoggle }, el("summary", {}, "Hashes and arguments"),
     el("div", { class: "kv kv-wide" },
       el("span", {}, "Chain"), el("span", { class: "mono small hash" }, `prev ${r.prev || "—"}`),
       el("span", {}, ""), el("span", { class: "mono small hash" }, `this ${r.hash || "—"}`)),

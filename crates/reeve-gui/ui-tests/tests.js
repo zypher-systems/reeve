@@ -114,6 +114,27 @@ const tests = {
     fold.querySelector("summary").click();
     ok(shown(fold.querySelector(".receipt-args")), "args show once opened");
     ok(fold.textContent.includes("prev 0123456789abcdef0123") && fold.textContent.includes("this fedcba9876543210fedc"), "full hashes");
+    // The area rebuilds (typing in the filter, a new receipt arriving): the
+    // fold stays open, and shut once shut.
+    await sleep(20);
+    const filter = $("content").querySelector("input.filter");
+    filter.value = "htop";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await sleep(20);
+    const r2 = Object.assign({}, r, { seq: 8, target: "htop-extra", prev: r.hash, hash: "99" });
+    const s2 = clone(s);
+    s2.area.receipts = [r2, r];
+    draw(s2);
+    let now = $("content").querySelector(".detail details.receipt-chain");
+    ok(now && now !== fold, "the area was rebuilt");
+    ok(now.open && shown(now.querySelector(".receipt-args")), "still open after rebuilds");
+    now.querySelector("summary").click();
+    await sleep(20);
+    draw(s2);
+    now = $("content").querySelector(".detail details.receipt-chain");
+    ok(!now.open, "shut stays shut after a rebuild");
+    ui.activity.q = "";
+    ui.activity.chain = null;
   },
 
   async a_finding_without_a_draft_says_why() {
