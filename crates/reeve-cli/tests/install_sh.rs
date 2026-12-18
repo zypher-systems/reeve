@@ -470,3 +470,89 @@ fn the_desktop_entry_names_the_window_as_one_word() {
         .expect("install.sh refuses a bindir no entry can run");
     assert!(check < SCRIPT.find("as_root install -m 755").unwrap());
 }
+
+/// install.sh's choice of the window, from `if [ "$gui" = 1 ]` through the
+/// refusal of a bindir no menu entry can start, run in `sh` with the
+/// release and the session stubbed: `(exit code, stdout, stderr)`.
+fn gui_choice(gui: &str, bindir: &str) -> (i32, String, String) {
+    let start = SCRIPT
+        .find("\nif [ \"$gui\" = 1 ]; then\n")
+        .expect("install.sh chooses the window")
+        + 1;
+    let refusal = start
+        + SCRIPT[start..]
+            .find("if [ \"$gui\" -eq 1 ] && [ -z \"$entry_q\" ]; then")
+            .expect("install.sh refuses a bindir no entry can run");
+    let end = refusal + SCRIPT[refusal..].find("\nfi\n").unwrap() + 4;
+    let script = format!(
+        "set -eu\n{say}\n{die}\n{dq}\
+         release_has_window() {{ return 0; }}\n\
+         desktop_session() {{ return 0; }}\n\
+         release_name() {{ printf 'Reeve 9.9.9'; }}\n\
+         gui=$1\nbindir=$2\ncpu=x86_64\ngui_cmd=GUI_CMD\n\
+         entry_q=$(desktop_quote \"$bindir/reeve-gui\") || entry_q=\"\"\n\
+         {block}echo \"gui=$gui\"\n",
+        say = sh_line("say() {"),
+        die = sh_line("die() {"),
+        dq = sh_fn("desktop_quote"),
+        block = &SCRIPT[start..end],
+    );
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .arg(gui)
+        .arg(bindir)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// A bindir no menu entry can start stops the install only when the window
+/// was asked for; chosen automatically, it falls back to the terminal only
+/// and says why, as every other reason the window can't be added does.
+#[test]
+fn a_bindir_no_entry_can_start_falls_back_to_the_terminal_unless_asked() {
+    let d = tempfile::tempdir().unwrap();
+    let bindir = d.path().join("100%/bin");
+    std::fs::create_dir_all(&bindir).unwrap();
+    let bindir = bindir.to_str().unwrap();
+
+    let (code, out, err) = gui_choice("", bindir);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.ends_with("gui=0\n"), "{out}");
+    assert!(
+        out.contains("installing the terminal only: the applications menu can't start"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("GUI_CMD"),
+        "no --gui hint that would fail: {out}"
+    );
+
+    // An update of an install that has the window keeps it as it is.
+    let gui_bin = Path::new(bindir).join("reeve-gui");
+    std::fs::write(&gui_bin, "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&gui_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, out, err) = gui_choice("", bindir);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.ends_with("gui=0\n"), "{out}");
+    assert!(out.contains("the window installed stays as it is"), "{out}");
+
+    // --gui still stops before anything is installed.
+    let (code, out, err) = gui_choice("1", bindir);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("the applications menu can't start"), "{err}");
+
+    // A bindir an entry can start still gets the window, automatically.
+    let ok = d.path().join("plain/bin");
+    std::fs::create_dir_all(&ok).unwrap();
+    let (code, out, err) = gui_choice("", ok.to_str().unwrap());
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.ends_with("gui=1\n"), "{out}");
+}

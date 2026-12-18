@@ -272,19 +272,19 @@ pub fn unit_exec(unit: &Path) -> Option<PathBuf> {
 /// Enable and start the service: the packaged unit when there is one,
 /// otherwise a unit written to `~/.config/systemd/user` for this binary.
 pub fn install(exe: &Path, reeve_home: Option<&Path>) -> Result<String, String> {
-    // A home no unit can name is refused before anything is written.
-    let unit = unit_text(exe, reeve_home)?;
+    let packaged = packaged_unit();
+    // A program or home no unit can name is refused before anything is
+    // written, but only when a unit is to be written.
+    let unit = unit_to_write(exe, reeve_home, packaged.is_some())?;
     sync_tray_home(reeve_home)?;
-    if let Some(unit) = packaged_unit() {
-        if reeve_home.is_none() {
-            systemctl(&["daemon-reload"])?;
-            systemctl(&["enable", "--now", "reeved.service"])?;
-            return Ok(format!(
-                "reeved started from the packaged unit ({})",
-                unit.display()
-            ));
-        }
-    }
+    let Some(unit) = unit else {
+        systemctl(&["daemon-reload"])?;
+        systemctl(&["enable", "--now", "reeved.service"])?;
+        return Ok(format!(
+            "reeved started from the packaged unit ({})",
+            packaged.unwrap_or_default().display()
+        ));
+    };
     let p = unit_path();
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -293,6 +293,22 @@ pub fn install(exe: &Path, reeve_home: Option<&Path>) -> Result<String, String> 
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", "reeved.service"])?;
     Ok(format!("reeved installed ({}) and started", p.display()))
+}
+
+/// The unit `install` writes, or `None` when it only enables the packaged
+/// one (there is one and no `REEVE_HOME` to hand it). The packaged unit
+/// names its own program, so `exe` is checked only when it goes in a unit:
+/// a build under a path systemd won't run (`[`, a relative `reeve` from
+/// PATH) can still enable the packaged unit.
+fn unit_to_write(
+    exe: &Path,
+    reeve_home: Option<&Path>,
+    packaged: bool,
+) -> Result<Option<String>, String> {
+    if packaged && reeve_home.is_none() {
+        return Ok(None);
+    }
+    unit_text(exe, reeve_home).map(Some)
 }
 
 /// Stop and disable the service, and remove the unit if `reeve daemon
@@ -584,6 +600,35 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let bad = Path::new(std::ffi::OsStr::from_bytes(b"/opt/\xff/reeve"));
         assert!(unit_text(bad, None).unwrap_err().contains("UTF-8"));
+    }
+
+    /// With a packaged unit and no `REEVE_HOME`, install only enables the
+    /// packaged unit, so a program path no unit could name doesn't stop it:
+    /// the check is for the unit it writes, and that one still refuses.
+    #[test]
+    fn the_packaged_unit_is_enabled_whatever_the_program_path() {
+        let home = Path::new("/home/u/reeve home");
+        for exe in ["/home/u/src/reeve[1]/target/release/reeve", "reeve"] {
+            let exe = Path::new(exe);
+            assert_eq!(unit_to_write(exe, None, true), Ok(None), "{exe:?}");
+            assert!(unit_to_write(exe, None, false).is_err(), "{exe:?}");
+            assert!(unit_to_write(exe, Some(home), true).is_err(), "{exe:?}");
+        }
+        use std::os::unix::ffi::OsStrExt;
+        let bad = Path::new(std::ffi::OsStr::from_bytes(b"/opt/\xff/reeve"));
+        assert_eq!(unit_to_write(bad, None, true), Ok(None));
+        // A unit to write is the unit unit_text writes; a home is still
+        // checked even with a packaged unit, since that one is written.
+        let ok = Path::new("/usr/local/bin/reeve");
+        assert_eq!(
+            unit_to_write(ok, Some(home), true),
+            unit_text(ok, Some(home)).map(Some)
+        );
+        assert_eq!(
+            unit_to_write(ok, None, false),
+            unit_text(ok, None).map(Some)
+        );
+        assert!(unit_to_write(ok, Some(Path::new("/a\nb")), true).is_err());
     }
 
     /// Units written before #151, packaged ones, and hand-edited ones: what

@@ -335,12 +335,18 @@ elif [ -z "$gui" ]; then
     elif ! release_has_window; then
         why="$(release_name) has no window (it came in 0.14.0)"
     fi
+    # Like every other reason here, a bindir no menu entry can start falls
+    # back to the terminal only; only an explicit --gui stops the install.
+    if [ -z "$why" ] && [ -z "$entry_q" ]; then
+        why="the applications menu can't start a program from $bindir (it can't hold a % or a control character)"
+        if [ -x "$bindir/reeve-gui" ]; then why="$why; the window installed stays as it is"; fi
+    fi
     if [ -z "$why" ]; then
         gui=1
     else
         gui=0
         say "installing the terminal only: $why"
-        if [ "$cpu" = x86_64 ]; then say "  to add the window later: $gui_cmd"; fi
+        if [ "$cpu" = x86_64 ] && [ -n "$entry_q" ]; then say "  to add the window later: $gui_cmd"; fi
     fi
 fi
 if [ "$gui" -eq 1 ] && [ -z "$entry_q" ]; then
