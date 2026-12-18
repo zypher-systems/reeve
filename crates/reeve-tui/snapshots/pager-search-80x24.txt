@@ -19,6 +19,6 @@
  │   1244 + line 1243 of the new file                                         │
  │   1245 + line 1244 of the new file                                         │
  │   1246 + line 1245 of the new file                                         │
- │  esc  back to the card   ↑↓ pgdn  scroll   g G  ends   /  search   n N  ne │
+ │  esc  back to the card   ↑↓ pgdn  scroll   /  search   n N  next, back     │
  ╰────────────────────────────────────────────────────────────────────────────╯
  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

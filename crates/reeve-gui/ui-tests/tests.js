@@ -502,6 +502,43 @@ const tests = {
     draw(chatState());
   },
 
+  // The controller sends the rows only with a new page; a state without
+  // them (the vitals ticked) keeps the rows shown, where they were.
+  async the_pager_keeps_its_rows_until_a_new_page_comes() {
+    __calls.length = 0;
+    draw(chatState({ pager: pagerState(0, { page: 7 }) }));
+    const list = $("pager-rows");
+    eq(list.querySelectorAll(".diff-row").length, 500, "the page");
+    list.scrollTop = 4000;
+    const first = list.firstElementChild;
+    draw(chatState({ pager: pagerState(0, { page: 7, rows: null }), busy: true }));
+    eq(list.querySelectorAll(".diff-row").length, 500, "still the page");
+    ok(list.firstElementChild === first, "not drawn again");
+    ok(list.scrollTop > 0, "where it was");
+    $("pager-next").click();
+    eq(pagerCalls().pop(), { do: "pager_go", top: 500 }, "next counts the rows kept");
+    draw(chatState({ pager: pagerState(500, { page: 8 }) }));
+    eq(list.firstElementChild.textContent, "501+row 500", "the new page's rows");
+    $("pager-prev").click();
+    eq(pagerCalls().pop(), { do: "pager_go", top: 0 });
+    draw(chatState());
+  },
+
+  // ? over the pager does nothing (the TUI's pager takes every key): no
+  // sheet hidden under it, and Esc still closes the pager alone.
+  async question_mark_over_the_pager_opens_no_sheet() {
+    __calls.length = 0;
+    keysTable = KEYS;
+    draw(chatState({ pager: pagerState(0) }));
+    $("pager-close").focus();
+    press(document.activeElement, "?");
+    eq($("keys-modal").hidden, true, "no sheet under the pager");
+    press(document.activeElement, "Escape");
+    eq(pagerCalls().pop(), { do: "pager_close" }, "esc closes the pager");
+    draw(chatState());
+    eq({ pager: $("pager-modal").hidden, sheet: $("keys-modal").hidden }, { pager: true, sheet: true }, "nothing left open");
+  },
+
   async fifty_approval_cards_add_no_document_click_listeners() {
     draw(chatState());
     const before = window.__docClicks;

@@ -189,7 +189,12 @@ pub const SECTIONS: &[Section] = &[
             k("pgup pgdn b space", "", "scroll a page"),
             k("home end g G", "", "the start, the end"),
             k("/", "", "search (⏎ finds, esc stops typing)"),
-            k("n N", "enter shift+enter", "the next, the last match"),
+            k("n N", "", "the next, the last match"),
+            k(
+                "",
+                "enter shift+enter",
+                "in the find box: the next, the last match",
+            ),
             k("[ ]", "", "a step's output: the older, the newer step"),
         ],
     },
@@ -438,6 +443,22 @@ pub const SECTIONS: &[Section] = &[
     },
 ];
 
+/// Headings the window words its own way, by section: the keys a
+/// terminal heading names that the window doesn't bind (the window opens
+/// the pager from buttons).
+const GUI_TITLES: &[(&str, &str)] = &[("pager", "The pager (See all rows, Show full output)")];
+
+/// A section's heading on `side`.
+fn title(s: &Section, side: Side) -> &'static str {
+    match side {
+        Side::Tui => s.title,
+        Side::Gui => GUI_TITLES
+            .iter()
+            .find(|(id, _)| *id == s.id)
+            .map_or(s.title, |(_, t)| t),
+    }
+}
+
 /// Which front end a list is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -472,7 +493,7 @@ pub fn blocks(side: Side) -> Vec<Block> {
         .iter()
         .map(|s| Block {
             id: s.id,
-            title: s.title.to_string(),
+            title: title(s, side).to_string(),
             at: s.at,
             rows: s
                 .keys
@@ -801,6 +822,30 @@ pub(crate) mod sweep {
 
 #[cfg(test)]
 mod tests {
+    /// The window's sheet names no key the window doesn't bind: the
+    /// pager's heading names its buttons, and Enter finds only in the
+    /// find box.
+    #[test]
+    fn the_windows_pager_help_names_its_own_ways_in() {
+        for (id, _) in GUI_TITLES {
+            assert!(SECTIONS.iter().any(|s| s.id == *id), "{id}");
+        }
+        let gui = blocks(Side::Gui);
+        let p = gui.iter().find(|b| b.id == "pager").unwrap();
+        assert_eq!(p.title, "The pager (See all rows, Show full output)");
+        assert!(
+            p.rows
+                .iter()
+                .any(|r| r.label == "Enter Shift+Enter" && r.about.starts_with("in the find box")),
+            "{:?}",
+            p.rows
+        );
+        let tui = blocks(Side::Tui);
+        let p = tui.iter().find(|b| b.id == "pager").unwrap();
+        assert_eq!(p.title, "The pager (v on an approval, ctrl+o)");
+        assert!(p.rows.iter().any(|r| r.about == "the next, the last match"));
+    }
+
     use super::*;
     use crate::view::Tile;
 

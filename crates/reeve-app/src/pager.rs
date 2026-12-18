@@ -4,7 +4,9 @@
 //! nothing in here answers an approval, and closing it leaves the card
 //! where it was.
 
-use std::cell::Cell;
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use reeve_core::diff::{DiffKind, DiffLine, FileDiff};
@@ -63,7 +65,7 @@ impl Row {
                 DiffKind::Gap => RowKind::Gap,
             },
             line: l.line,
-            text: l.text,
+            text: visible(l.text),
         }
     }
 
@@ -72,9 +74,30 @@ impl Row {
             at,
             kind: RowKind::Text,
             line: None,
-            text,
+            text: visible(text),
         }
     }
+}
+
+/// `s` with nothing in it a terminal would act on: each control
+/// character but tab (which [`Pager::pieces`] expands) as its visible
+/// picture (ESC as ␛, DEL as ␡; the C1 set as �). A tool's output or a
+/// file's diff can hold escape sequences, and the TUI writes rows into
+/// the terminal's cells as they are: unshown, they could clear the screen,
+/// set the title or the clipboard. The window shows the same pictures.
+pub fn visible(s: String) -> String {
+    if !s.chars().any(|c| c != '\t' && c.is_control()) {
+        return s;
+    }
+    s.chars()
+        .map(|c| match c {
+            '\t' => c,
+            '\u{0}'..='\u{1f}' => char::from_u32(0x2400 + c as u32).unwrap_or('\u{fffd}'),
+            '\u{7f}' => '\u{2421}',
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
 }
 
 /// What the pager was opened on.
@@ -132,6 +155,27 @@ pub struct Pager {
     pub hit: Option<usize>,
     /// What to say: no match, a file that couldn't be read, rows not kept.
     pub note: Option<String>,
+    /// Where the kept file's rows start, so a page far down it isn't read
+    /// from the top.
+    index: Option<reeve_core::paged::Index>,
+    /// Screen lines each row takes, by row, at the width in front:
+    /// a long row is wrapped once, not on every line scrolled.
+    heights: RefCell<(usize, HashMap<usize, usize>)>,
+    /// [`Pager::last_pos`] for (wrap, room).
+    last: Cell<Option<(usize, usize, usize, usize)>>,
+    /// The (wrap, room) the position was last fitted to: see
+    /// [`Pager::refit`].
+    fit: (usize, usize),
+    /// Counts up with every page read, across pagers: the window resends
+    /// the rows only when it moves.
+    pub serial: u64,
+}
+
+/// The next page's [`Pager::serial`].
+fn next_serial() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// What a key did.
@@ -206,7 +250,7 @@ pub fn steps_back(entries: &[crate::view::Entry]) -> Vec<Option<usize>> {
 impl Pager {
     fn new(title: String, about: About, source: Source) -> Pager {
         let mut p = Pager {
-            title,
+            title: visible(title),
             about,
             total: 0,
             source,
@@ -220,18 +264,35 @@ impl Pager {
             typing: false,
             hit: None,
             note: None,
+            index: None,
+            heights: RefCell::new((0, HashMap::new())),
+            last: Cell::new(None),
+            fit: (0, PAGE),
+            serial: 0,
         };
         p.total = match &p.source {
             Source::Diff { rows, file: None } => rows.len(),
             Source::Diff {
                 file: Some(f),
                 rows,
-            } => reeve_core::paged::count(f).unwrap_or_else(|_| {
-                p.note = Some("the full diff is gone from scratch; these are the rows kept".into());
-                rows.len()
-            }),
-            Source::File(f) => match reeve_core::paged::count(f) {
-                Ok(n) => n,
+            } => match reeve_core::paged::index(f) {
+                Ok(ix) => {
+                    let n = ix.rows;
+                    p.index = Some(ix);
+                    n
+                }
+                Err(_) => {
+                    p.note =
+                        Some("the full diff is gone from scratch; these are the rows kept".into());
+                    rows.len()
+                }
+            },
+            Source::File(f) => match reeve_core::paged::index(f) {
+                Ok(ix) => {
+                    let n = ix.rows;
+                    p.index = Some(ix);
+                    n
+                }
                 Err(e) => {
                     p.note = Some(format!("couldn't read the output: {e}"));
                     0
@@ -313,11 +374,25 @@ impl Pager {
         ))
     }
 
+    /// `n` rows of a kept file from row `from`, by its index.
+    fn file_rows(
+        &self,
+        f: &std::path::Path,
+        from: usize,
+        n: usize,
+    ) -> std::io::Result<Vec<String>> {
+        match &self.index {
+            Some(ix) => reeve_core::paged::rows_at(f, ix, from, n),
+            None => reeve_core::paged::rows(f, from, n),
+        }
+    }
+
     /// Read the page at `top`.
     fn load(&mut self) {
         let from = self.top;
+        self.serial = next_serial();
         self.page = match &self.source {
-            Source::Diff { file: Some(f), .. } => match reeve_core::paged::rows(f, from, CHUNK) {
+            Source::Diff { file: Some(f), .. } => match self.file_rows(f, from, CHUNK) {
                 Ok(rows) => rows
                     .iter()
                     .enumerate()
@@ -335,7 +410,7 @@ impl Pager {
                 .take(CHUNK)
                 .map(|(i, l)| Row::diff(i, l.clone()))
                 .collect(),
-            Source::File(f) => match reeve_core::paged::rows(f, from, CHUNK) {
+            Source::File(f) => match self.file_rows(f, from, CHUNK) {
                 Ok(rows) => rows
                     .into_iter()
                     .enumerate()
@@ -356,18 +431,38 @@ impl Pager {
         };
     }
 
-    /// Row `i`, from the page when it's there.
-    fn row_at(&self, i: usize) -> Option<Row> {
+    /// Row `i`: borrowed from the page when it's there.
+    fn row_at(&self, i: usize) -> Option<Cow<'_, Row>> {
         if let Some(r) = i.checked_sub(self.top).and_then(|k| self.page.get(k)) {
-            return Some(r.clone());
+            return Some(Cow::Borrowed(r));
         }
-        self.read(i, 1).into_iter().next()
+        self.read(i, 1).into_iter().next().map(Cow::Owned)
+    }
+
+    /// Screen lines row `i` takes (1 past the end).
+    fn height_at(&self, i: usize) -> usize {
+        if self.wrap.get() == 0 {
+            return 1;
+        }
+        if let Some(h) = self.cached(i) {
+            return h;
+        }
+        self.row_at(i).map_or(1, |r| self.height(&r))
+    }
+
+    /// Row `i`'s height, when known at this width.
+    fn cached(&self, i: usize) -> Option<usize> {
+        let c = self.heights.borrow();
+        (c.0 == self.wrap.get())
+            .then(|| c.1.get(&i).copied())
+            .flatten()
     }
 
     /// `n` rows from row `from`, without moving the page.
     fn read(&self, from: usize, n: usize) -> Vec<Row> {
         match &self.source {
-            Source::Diff { file: Some(f), .. } => reeve_core::paged::rows(f, from, n)
+            Source::Diff { file: Some(f), .. } => self
+                .file_rows(f, from, n)
                 .unwrap_or_default()
                 .iter()
                 .enumerate()
@@ -380,7 +475,8 @@ impl Pager {
                 .take(n)
                 .map(|(i, l)| Row::diff(i, l.clone()))
                 .collect(),
-            Source::File(f) => reeve_core::paged::rows(f, from, n)
+            Source::File(f) => self
+                .file_rows(f, from, n)
                 .unwrap_or_default()
                 .into_iter()
                 .enumerate()
@@ -407,21 +503,60 @@ impl Pager {
         if w == 0 {
             return vec![text];
         }
-        let gutter = if r.kind == RowKind::Text {
-            GUTTER_TEXT
-        } else {
-            GUTTER_DIFF
-        };
-        wrap_cols(&text, w.saturating_sub(gutter).max(1))
+        wrap_cols(&text, cols(r, w))
+    }
+
+    /// [`Pager::pieces`] from piece `from`, at most `n` of them: what a
+    /// screen shows of a long row, without cutting up the rest of it.
+    pub fn pieces_from(&self, r: &Row, from: usize, n: usize) -> Vec<String> {
+        let w = self.wrap.get();
+        if r.kind == RowKind::Gap || w == 0 {
+            return self.pieces(r).into_iter().skip(from).take(n).collect();
+        }
+        let mut out = Vec::new();
+        walk(&r.text, cols(r, w), |k, c| {
+            if k >= from + n {
+                return false;
+            }
+            if k >= from {
+                if out.len() <= k - from {
+                    out.push(String::new());
+                }
+                out[k - from].push(c);
+            }
+            true
+        });
+        if out.is_empty() && from == 0 && n > 0 {
+            out.push(String::new());
+        }
+        out
     }
 
     /// Screen lines a row takes.
-    fn height(&self, r: &Row) -> usize {
-        if self.wrap.get() == 0 {
+    pub fn height(&self, r: &Row) -> usize {
+        let w = self.wrap.get();
+        if w == 0 {
+            return 1;
+        }
+        if let Some(h) = self.cached(r.at) {
+            return h;
+        }
+        let h = if r.kind == RowKind::Gap {
             1
         } else {
-            self.pieces(r).len()
+            let mut last = 0;
+            walk(&r.text, cols(r, w), |k, _| {
+                last = k;
+                true
+            });
+            last + 1
+        };
+        let mut c = self.heights.borrow_mut();
+        if c.0 != w {
+            *c = (w, HashMap::new());
         }
+        c.1.insert(r.at, h);
+        h
     }
 
     /// Screen lines a page holds.
@@ -437,30 +572,92 @@ impl Pager {
     /// last screenful ends on the last row's last line.
     fn last_pos(&self) -> (usize, usize) {
         let room = self.room();
-        if self.wrap.get() == 0 {
+        let wrap = self.wrap.get();
+        if wrap == 0 {
             return (self.total.saturating_sub(room), 0);
+        }
+        if let Some((w, r, top, skip)) = self.last.get() {
+            if (w, r) == (wrap, room) {
+                return (top, skip);
+            }
         }
         // Every row is a line at least: the last `room` rows are enough.
         let from = self.total.saturating_sub(room);
         let mut need = room;
+        let mut pos = (0, 0);
         for r in self.read(from, self.total - from).iter().rev() {
             let h = self.height(r);
             if h >= need {
-                return (r.at, h - need);
+                pos = (r.at, h - need);
+                break;
             }
             need -= h;
         }
-        (0, 0)
+        self.last.set(Some((wrap, room, pos.0, pos.1)));
+        pos
     }
 
     /// Show from line `skip` of row `top`, no further than the last page.
     fn set(&mut self, top: usize, skip: usize) {
         let (top, skip) = (top, skip).min(self.last_pos());
         self.skip = skip;
-        if top != self.top || self.page.is_empty() {
-            self.top = top;
-            self.load();
+        self.fit = (self.wrap.get(), self.room());
+        if top == self.top && !self.page.is_empty() {
+            return;
         }
+        // The TUI moving down within the page drops the rows scrolled past
+        // and reads no more until the page runs short (the window always
+        // gets a whole page from `top`).
+        let ahead = top
+            .checked_sub(self.top)
+            .filter(|&d| d > 0 && d < self.page.len());
+        if let Some(d) = ahead.filter(|_| self.wrap.get() > 0) {
+            let left = self.page.len() - d;
+            if left >= CHUNK / 2 || self.top + self.page.len() >= self.total {
+                self.page.drain(..d);
+                self.top = top;
+                self.serial = next_serial();
+                return;
+            }
+        }
+        self.top = top;
+        self.load();
+    }
+
+    /// The TUI's size changed since the position was set (the terminal
+    /// was resized): keep the same text at the top, and no further than
+    /// the last page, at the new size. True when it moved.
+    pub fn refit(&mut self) -> bool {
+        let now = (self.wrap.get(), self.room());
+        if now == self.fit {
+            return false;
+        }
+        let before = (self.top, self.skip);
+        let (old, new) = (self.fit.0, now.0);
+        let mut skip = self.skip;
+        if skip > 0 && old > 0 && new > 0 {
+            if let Some(r) = self.row_at(self.top) {
+                let text = r.text.replace('\t', "    ");
+                // The character the top line starts with, then its line now.
+                let at: usize = wrap_cols(&text, cols(&r, old))
+                    .iter()
+                    .take(skip)
+                    .map(|p| p.chars().count())
+                    .sum();
+                let mut seen = 0;
+                skip = 0;
+                for (k, p) in wrap_cols(&text, cols(&r, new)).iter().enumerate() {
+                    seen += p.chars().count();
+                    if seen > at {
+                        skip = k;
+                        break;
+                    }
+                    skip = k;
+                }
+            }
+        }
+        self.set(self.top, skip);
+        (self.top, self.skip) != before
     }
 
     /// Show from row `top` (kept on the last page).
@@ -484,7 +681,7 @@ impl Pager {
                 if (top, skip) >= last {
                     break;
                 }
-                let h = self.row_at(top).map_or(1, |r| self.height(&r));
+                let h = self.height_at(top);
                 if skip + 1 < h {
                     skip += 1;
                 } else {
@@ -498,10 +695,7 @@ impl Pager {
                     skip -= 1;
                 } else if top > 0 {
                     top -= 1;
-                    skip = self
-                        .row_at(top)
-                        .map_or(1, |r| self.height(&r))
-                        .saturating_sub(1);
+                    skip = self.height_at(top).saturating_sub(1);
                 } else {
                     break;
                 }
@@ -594,7 +788,7 @@ impl Pager {
         // Screen lines from the top of the screen to the match.
         let mut down = 0usize;
         for k in self.top..i {
-            down += self.row_at(k).map_or(1, |r| self.height(&r));
+            down += self.height_at(k);
         }
         let at = (down + piece).checked_sub(self.skip);
         let room = self.room();
@@ -666,15 +860,57 @@ impl Pager {
     }
 }
 
+/// Columns beside a row's gutter, at `wrap`.
+fn cols(r: &Row, wrap: usize) -> usize {
+    let gutter = if r.kind == RowKind::Text {
+        GUTTER_TEXT
+    } else {
+        GUTTER_DIFF
+    };
+    wrap.saturating_sub(gutter).max(1)
+}
+
+/// [`wrap_cols`] of `text` with its tabs as four spaces, a character at
+/// a time: `on(piece, c)` for each, until it says stop.
+fn walk(text: &str, cols: usize, mut on: impl FnMut(usize, char) -> bool) {
+    let (mut k, mut w, mut any) = (0, 0, false);
+    let chars = text.chars().flat_map(|c| match c {
+        '\t' => std::iter::repeat_n(' ', 4),
+        c => std::iter::repeat_n(c, 1),
+    });
+    for c in chars {
+        let cw = width(c);
+        if w + cw > cols && any {
+            k += 1;
+            w = 0;
+        }
+        if !on(k, c) {
+            return;
+        }
+        any = true;
+        w += cw;
+    }
+}
+
+/// The columns a character takes: a control character (none should
+/// reach here, see [`visible`]) is drawn as one.
+fn width(c: char) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    if c.is_control() {
+        1
+    } else {
+        c.width().unwrap_or(0)
+    }
+}
+
 /// `text` cut into pieces of at most `cols` display columns (a wide
 /// character never split). Empty text is one empty piece.
 pub fn wrap_cols(text: &str, cols: usize) -> Vec<String> {
-    use unicode_width::UnicodeWidthChar;
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut w = 0;
     for c in text.chars() {
-        let cw = c.width().unwrap_or(0);
+        let cw = width(c);
         if w + cw > cols && !cur.is_empty() {
             out.push(std::mem::take(&mut cur));
             w = 0;
@@ -964,6 +1200,150 @@ mod tests {
         assert_eq!(wrap_cols("日本語です", 4), vec!["日本", "語で", "す"]);
         assert_eq!(match_piece(&["ab".into(), "CD".into()], "cd"), Some(1));
         assert_eq!(match_piece(&["ab".into()], "x"), None);
+    }
+
+    /// A tool's output with escape sequences in it: nothing a terminal
+    /// would act on reaches a row (the TUI writes rows into its cells as
+    /// they are), and each takes the one column it's drawn in.
+    #[test]
+    fn control_characters_are_shown_not_sent() {
+        let home = tempfile::tempdir().unwrap();
+        let out = "before\nlog: \x1b]52;c;aGFja2Vk\x07 \x1b]0;pwned\x07 \x1b[2J\x1b[31mRED\x08\x00\x7f\u{9b}x\tend\nafter\n";
+        let f = reeve_core::paged::keep_text(&home.path().join("s"), out).unwrap();
+        let t = ToolView {
+            id: "c1".into(),
+            tool: "shell".into(),
+            tier: Tier::T0,
+            summary: "printf \x1b]0;t\x07".into(),
+            status: None,
+            result: String::new(),
+            diff: None,
+            output: Some(f),
+            seq: None,
+            undoable: false,
+            approved_by: None,
+        };
+        let p = Pager::for_tool(&t).unwrap();
+        assert_eq!(
+            p.page[1].text,
+            "log: ␛]52;c;aGFja2Vk␇ ␛]0;pwned␇ ␛[2J␛[31mRED␈␀␡\u{fffd}x\tend"
+        );
+        assert!(!p.title.chars().any(char::is_control), "{:?}", p.title);
+        for r in &p.page {
+            assert!(!r.text.chars().any(|c| c != '\t' && c.is_control()));
+        }
+        // A file's diff, too.
+        let d = reeve_core::diff::diff_kept("", "a\x1b[2Jb\n", 400, None);
+        let p = Pager::for_approval(&pending(Some(d)));
+        assert_eq!(p.page[0].text, "a␛[2Jb");
+        // Clean text is left as it is.
+        assert_eq!(visible("plain\ttext".into()), "plain\ttext");
+        // Counted as drawn, should one slip through.
+        assert_eq!(
+            wrap_cols("\x1b\x1b\x1b\x1b", 2),
+            vec!["\x1b\x1b", "\x1b\x1b"]
+        );
+    }
+
+    /// The height and the screenful of a row are worked out without
+    /// cutting up all of it, and agree with the whole cut.
+    #[test]
+    fn a_rows_lines_agree_however_theyre_counted() {
+        let mut pend = pending(None);
+        pend.req.command = Some(String::new());
+        let p = Pager::for_approval(&pend);
+        for (wrap, text) in [
+            (10, ""),
+            (10, "abcdefgh"),
+            (10, "abcdefghi"),
+            (7, "日本語です日本語です"),
+            (8, "a\tb\tc\td"),
+            (5, "x"),
+            (3, "abcdef"),
+        ] {
+            p.wrap.set(wrap);
+            let r = Row::text(1000 + wrap + text.len(), text.into());
+            let all = p.pieces(&r);
+            assert_eq!(p.height(&r), all.len(), "{text:?} at {wrap}");
+            for from in 0..all.len() {
+                for n in 1..=all.len() {
+                    let want: Vec<String> = all.iter().skip(from).take(n).cloned().collect();
+                    assert_eq!(p.pieces_from(&r, from, n), want, "{text:?} {from} {n}");
+                }
+            }
+        }
+    }
+
+    /// One very long line (minified JSON, say): its height is worked out
+    /// once, and paging down it reads to its end.
+    #[test]
+    fn a_huge_single_line_scrolls_to_its_end() {
+        let home = tempfile::tempdir().unwrap();
+        let body: String = (0..20_000).map(|i| format!("{i:07},")).collect();
+        let out = format!("head\n{body}\ntail\n");
+        let f = reeve_core::paged::keep_text(&home.path().join("s"), &out).unwrap();
+        let t = ToolView {
+            id: "c1".into(),
+            tool: "shell".into(),
+            tier: Tier::T0,
+            summary: "cat app.min.js".into(),
+            status: None,
+            result: String::new(),
+            diff: None,
+            output: Some(f),
+            seq: None,
+            undoable: false,
+            approved_by: None,
+        };
+        let mut p = Pager::for_tool(&t).unwrap();
+        p.wrap.set(82);
+        p.lines.set(20);
+        // 160,000 characters, 80 a line.
+        p.on_key(key(KeyCode::Down));
+        assert_eq!((p.top, p.skip), (1, 0));
+        assert_eq!(p.cached(1), Some(2000), "the long row's height is kept");
+        let mut last = (usize::MAX, 0);
+        while (p.top, p.skip) != last {
+            last = (p.top, p.skip);
+            p.on_key(key(KeyCode::PageDown));
+        }
+        assert_eq!((p.top, p.skip), (1, 1981), "the last page ends on tail");
+        let shown = p.pieces_from(&p.page[0], p.skip, 20);
+        assert_eq!(shown.last().unwrap(), &body[159_920..]);
+        assert_eq!(p.page[1].text, "tail");
+    }
+
+    /// The TUI's terminal resized: the same text stays at the top, and a
+    /// wider screen that now holds it all shows it all.
+    #[test]
+    fn a_resize_keeps_the_place_and_fills_the_screen() {
+        let mut pend = pending(None);
+        let long: String = (0..2000)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        pend.req.command = Some(format!("first\n{long}\nlast"));
+        let mut p = Pager::for_approval(&pend);
+        p.wrap.set(40 + GUTTER_TEXT);
+        p.lines.set(5);
+        assert!(!p.refit() || (p.top, p.skip) == (0, 0));
+        for _ in 0..40 {
+            p.scroll(1);
+        }
+        assert_eq!((p.top, p.skip), (1, 39));
+        // Narrower: line 39 at 40 columns starts at character 1,560: line 78 at 20.
+        p.wrap.set(20 + GUTTER_TEXT);
+        assert!(p.refit());
+        assert_eq!((p.top, p.skip), (1, 78));
+        assert!(!p.refit(), "nothing more to do at the same size");
+        // Back to 40 columns: line 39 again.
+        p.wrap.set(40 + GUTTER_TEXT);
+        assert!(p.refit());
+        assert_eq!((p.top, p.skip), (1, 39));
+        // Wide and tall enough that all 12 lines fit: the screen fills.
+        p.wrap.set(200 + GUTTER_TEXT);
+        p.lines.set(20);
+        assert!(p.refit());
+        assert_eq!((p.top, p.skip), (0, 0));
     }
 
     #[test]

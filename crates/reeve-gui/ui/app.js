@@ -995,11 +995,18 @@ function drawPassword(s) {
 // TUI's `v` and ctrl+o). Esc or its button closes it; the approval under
 // it is never answered from here.
 let pagerShown = null;
+// The rows of the page shown: the controller sends them only with a new
+// page (`rows` is null while the page stays), so a large page isn't
+// resent and compared every time the vitals tick.
+let pagerRows = [];
+let pagerRowsSent = 0;
 const pagerAct = (action) => call("act", { action });
 function drawPager(s) {
   const m = $("pager-modal");
   const p = s.pager;
-  const key = p ? JSON.stringify(p) : null;
+  if (p && Array.isArray(p.rows)) { pagerRows = p.rows; pagerRowsSent++; }
+  // Rows sent again redraw; the same page without them doesn't.
+  const key = p ? JSON.stringify(Object.assign({}, p, { rows: pagerRowsSent })) : null;
   if (key === pagerShown) return;
   const was = pagerShown ? JSON.parse(pagerShown) : null;
   pagerShown = key;
@@ -1014,12 +1021,13 @@ function drawPager(s) {
   $("pager-note").textContent = p.note || "";
   $("pager-note").hidden = !p.note;
   if (document.activeElement !== $("pager-query")) $("pager-query").value = p.query;
-  const end = p.top + p.rows.length;
+  const rows = pagerRows;
+  const end = p.top + rows.length;
   $("pager-start").disabled = $("pager-prev").disabled = p.top === 0;
   $("pager-next").disabled = $("pager-end").disabled = end >= p.total;
   $("pager-older").hidden = $("pager-newer").hidden = p.about !== "tool";
   const list = $("pager-rows");
-  list.replaceChildren(...p.rows.map((r) => diffRow(r, p.hit === r.at)));
+  list.replaceChildren(...rows.map((r) => diffRow(r, p.hit === r.at)));
   const opened = m.hidden;
   m.hidden = false;
   // The hit in view; a new page from its top; a redraw stays where it was.
@@ -1040,9 +1048,9 @@ function wirePager() {
   $("pager-close").addEventListener("click", () => pagerAct({ do: "pager_close" }));
   $("pager-start").addEventListener("click", () => pagerAct({ do: "pager_go", top: 0 }));
   $("pager-end").addEventListener("click", () => pagerAct({ do: "pager_end" }));
-  const at = () => (state && state.pager ? state.pager : { top: 0, rows: [] });
-  $("pager-prev").addEventListener("click", () => pagerAct({ do: "pager_go", top: Math.max(0, at().top - at().rows.length) }));
-  $("pager-next").addEventListener("click", () => pagerAct({ do: "pager_go", top: at().top + at().rows.length }));
+  const top = () => (state && state.pager ? state.pager.top : 0);
+  $("pager-prev").addEventListener("click", () => pagerAct({ do: "pager_go", top: Math.max(0, top() - pagerRows.length) }));
+  $("pager-next").addEventListener("click", () => pagerAct({ do: "pager_go", top: top() + pagerRows.length }));
   $("pager-older").addEventListener("click", () => pagerAct({ do: "pager_step", to: "older" }));
   $("pager-newer").addEventListener("click", () => pagerAct({ do: "pager_step", to: "newer" }));
   // Esc closes it, before anything else hears the key (it never stops a
@@ -1254,8 +1262,10 @@ function wire() {
     if (mod && ev.key.toLowerCase() === "n") { ev.preventDefault(); call("new_session"); return; }
     if (mod && ev.key.toLowerCase() === "l") { ev.preventDefault(); open("chat"); $("input").focus(); return; }
     if (mod && ev.key.toLowerCase() === "b") { ev.preventDefault(); open("board"); return; }
-    // ? opens the sheet and closes it again, as in the TUI.
-    if (ev.key === "?" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+    // ? opens the sheet and closes it again, as in the TUI. Not over the
+    // pager, which takes every key as the TUI's does (the sheet would open
+    // under it, and esc would close the pager instead).
+    if (ev.key === "?" && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && $("pager-modal").hidden) {
       if ($("keys-modal").hidden) openKeys(); else $("keys-modal").hidden = true;
       return;
     }

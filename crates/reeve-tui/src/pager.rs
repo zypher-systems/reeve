@@ -126,22 +126,20 @@ pub fn draw(f: &mut Frame, p: &Pager, t: &Theme) {
             break;
         }
         rows += 1;
-        let pieces = p.pieces(r);
+        // Only the lines that show: a long row isn't cut up whole.
         let from = if k == 0 {
-            p.skip.min(pieces.len() - 1)
+            p.skip.min(p.height(r) - 1)
         } else {
             0
         };
         let hit = p.hit == Some(r.at);
-        for (j, piece) in pieces.iter().enumerate().skip(from) {
-            if lines.len() >= room {
-                break;
-            }
+        let pieces = p.pieces_from(r, from, room - lines.len());
+        for (j, piece) in pieces.iter().enumerate() {
             let piece = Piece {
                 text: piece,
-                first: j == 0,
+                first: from + j == 0,
                 hit,
-                marked: hit && j == from,
+                marked: hit && j == 0,
             };
             lines.push(row_line(r, piece, w, t));
         }
@@ -188,24 +186,7 @@ pub fn draw(f: &mut Frame, p: &Pager, t: &Theme) {
         spans.extend(crate::board::hints(&[("⏎", "find"), ("esc", "cancel")], t));
         Line::from(spans)
     } else {
-        let back = match p.about {
-            About::Approval(_) => "back to the card",
-            About::Tool(_) => "close",
-        };
-        // esc first: the way back is never what gets cut.
-        let mut pairs = vec![
-            ("esc", back),
-            ("↑↓ pgdn", "scroll"),
-            ("g G", "ends"),
-            ("/", "search"),
-        ];
-        if !p.query.is_empty() {
-            pairs.push(("n N", "next, back"));
-        }
-        if matches!(p.about, About::Tool(_)) {
-            pairs.push(("[ ]", "older, newer"));
-        }
-        Line::from(crate::board::hints(&pairs, t))
+        Line::from(crate::board::hints(&foot_hints(p, w), t))
     };
     f.render_widget(
         Paragraph::new(foot),
@@ -215,6 +196,50 @@ pub fn draw(f: &mut Frame, p: &Pager, t: &Theme) {
             ..inner
         },
     );
+}
+
+/// The foot's hints that fit in `w` columns. What goes first when they
+/// don't: the ends, then scrolling (the keys still work); esc, search,
+/// n N and [ ] (the only way to the other steps) stay.
+fn foot_hints(p: &Pager, w: usize) -> Vec<(&'static str, &'static str)> {
+    let back = match p.about {
+        About::Approval(_) => "back to the card",
+        About::Tool(_) => "close",
+    };
+    let mut pairs = vec![
+        ("esc", back),
+        ("↑↓ pgdn", "scroll"),
+        ("g G", "ends"),
+        ("/", "search"),
+    ];
+    if !p.query.is_empty() {
+        pairs.push(("n N", "next, back"));
+    }
+    if matches!(p.about, About::Tool(_)) {
+        pairs.push(("[ ]", "older, newer"));
+    }
+    let width = |pairs: &[(&str, &str)]| -> usize {
+        use unicode_width::UnicodeWidthStr;
+        // `hints`: " key " " label", two spaces between.
+        pairs
+            .iter()
+            .map(|(k, l)| k.width() + 2 + 1 + l.width())
+            .sum::<usize>()
+            + 2 * pairs.len().saturating_sub(1)
+    };
+    for drop in ["g G", "↑↓ pgdn"] {
+        if width(&pairs) <= w {
+            break;
+        }
+        pairs.retain(|(k, _)| *k != drop);
+    }
+    pairs
+}
+
+/// The TUI's terminal changed size: refit the pager to it (see
+/// [`Pager::refit`]). True when it moved, and wants drawing again.
+pub fn refit(v: &mut crate::view::View) -> bool {
+    v.pager.as_mut().is_some_and(|p| p.refit())
 }
 
 #[cfg(test)]
@@ -352,6 +377,114 @@ mod tests {
         }
         let top = screen(&v, 80, 24);
         assert!(top.contains("before"), "{top}");
+    }
+
+    fn output(home: &std::path::Path, out: &str) -> reeve_app::view::ToolView {
+        reeve_app::view::ToolView {
+            id: "c".into(),
+            tool: "shell".into(),
+            tier: Tier::T0,
+            summary: "printf".into(),
+            status: Some(reeve_core::receipts::Status::Ok),
+            result: "exit 0".into(),
+            diff: None,
+            output: Some(reeve_core::paged::keep_text(&home.join("s"), out).unwrap()),
+            seq: None,
+            undoable: false,
+            approved_by: None,
+        }
+    }
+
+    /// A tool's output with escape sequences: what reaches the real
+    /// terminal has none of them (no title, no clipboard, no clear), and
+    /// each row fills the frame exactly.
+    #[test]
+    fn a_tools_escape_sequences_never_reach_the_terminal() {
+        let home = tempfile::tempdir().unwrap();
+        let out = "before\nlog: \x1b]52;c;aGFja2Vk\x07 \x1b]0;pwned title\x07 \x1b[2J\x1b[31mRED\x08\x00\nafter\n";
+        let mut v = View::new(reeve_observer::HostInfo::default());
+        v.chat = true;
+        v.pager = Pager::for_tool(&output(home.path(), out)).map(Box::new);
+        let mut bytes = Vec::new();
+        {
+            let backend = ratatui::backend::CrosstermBackend::new(&mut bytes);
+            let mut term = Terminal::with_options(
+                backend,
+                ratatui::TerminalOptions {
+                    viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 80, 24)),
+                },
+            )
+            .unwrap();
+            term.draw(|f| crate::draw::draw(f, &v, &Theme::slate()))
+                .unwrap();
+        }
+        let sent = String::from_utf8_lossy(&bytes);
+        for bad in ["\x1b]52", "\x1b]0;", "\x1b[2J", "\x07", "\x08", "\x00"] {
+            assert!(!sent.contains(bad), "{bad:?} reached the terminal");
+        }
+        assert!(sent.contains("␛]52;c;aGFja2Vk␇"), "shown, not sent");
+        // Each row is exactly as wide as the frame, at any width.
+        for w in [80u16, 40, 24] {
+            let s = screen(&v, w, 24);
+            let line = s.lines().find(|l| l.contains("log:")).unwrap();
+            assert!(line.trim_end().ends_with('│'), "{line}");
+            let edge = s.lines().find(|l| l.contains("before")).unwrap();
+            use unicode_width::UnicodeWidthStr;
+            assert_eq!(line.width(), edge.width(), "{line}");
+        }
+    }
+
+    /// Resized while scrolled into a long row: the next frame fits the new
+    /// size, not the next key.
+    #[test]
+    fn a_resize_refits_the_pager() {
+        let home = tempfile::tempdir().unwrap();
+        let long: String = (0..400).map(|i| format!("w{i:03} ")).collect();
+        let tv = output(home.path(), &format!("first\n{long}\nlast\n"));
+        let mut v = View::new(reeve_observer::HostInfo::default());
+        v.chat = true;
+        v.pager = Pager::for_tool(&tv).map(Box::new);
+        screen(&v, 40, 24);
+        assert!(!refit(&mut v), "the first frame is where it opened");
+        for _ in 0..40 {
+            v.pager.as_mut().unwrap().scroll(1);
+        }
+        screen(&v, 200, 24);
+        assert!(refit(&mut v));
+        let s = screen(&v, 200, 24);
+        assert!(
+            s.contains("first") && s.contains("w000") && s.contains("last"),
+            "{s}"
+        );
+    }
+
+    /// The foot fits 80 columns with a search on: what gives way is the
+    /// ends and scrolling, never n N or [ ].
+    #[test]
+    fn the_foot_fits_with_a_search_on() {
+        let home = tempfile::tempdir().unwrap();
+        let out: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let mut v = View::new(reeve_observer::HostInfo::default());
+        v.chat = true;
+        let mut p = Pager::for_tool(&output(home.path(), &out)).unwrap();
+        p.find("line 50", false);
+        v.pager = Some(Box::new(p));
+        let s = screen(&v, 80, 24);
+        let foot = s.lines().rev().nth(2).unwrap();
+        assert!(
+            foot.contains("n N  next, back") && foot.contains("[ ]  older, newer"),
+            "{foot}"
+        );
+        assert!(
+            foot.contains("esc  close") && foot.contains("/  search"),
+            "{foot}"
+        );
+        // Wide, it all shows.
+        let s = screen(&v, 140, 24);
+        assert!(
+            s.contains("g G  ends") && s.contains("↑↓ pgdn  scroll"),
+            "{s}"
+        );
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! tool's whole output. It's written once beside the session's scratch
 //! folder (see [`dir`]) and read back a page at a time, so a 100,000-row
 //! diff costs the front ends a page, not the whole thing. It's pruned with
-//! scratch after a week.
+//! scratch after a week, and a session's folder keeps its newest files
+//! within [`BUDGET`] (see [`trim`]).
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -43,7 +44,10 @@ pub struct Sink {
 impl Sink {
     /// A new file in `scratch`'s pager folder.
     pub fn create(scratch: &Path, ext: &str) -> io::Result<Sink> {
-        let path = fresh(&dir(scratch)?, ext);
+        let d = dir(scratch)?;
+        // Room for this one: the oldest go past the budget.
+        let _ = trim(&d, BUDGET);
+        let path = fresh(&d, ext);
         let f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -93,6 +97,87 @@ pub fn rows(path: &Path, from: usize, n: usize) -> io::Result<Vec<String>> {
         .take(n)
         .collect()
 }
+
+/// Rows between the marks an [`Index`] keeps.
+pub const EVERY: usize = 256;
+
+/// Where some rows of a kept file start, so a page far down it is read
+/// from near there, not from the top: a mark every [`EVERY`] rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Index {
+    /// Rows in all.
+    pub rows: usize,
+    /// The byte row `k * EVERY` starts at.
+    marks: Vec<u64>,
+}
+
+/// Count a file's rows and mark where every [`EVERY`]th starts.
+pub fn index(path: &Path) -> io::Result<Index> {
+    let mut r = BufReader::new(File::open(path)?);
+    let (mut rows, mut at, mut marks) = (0usize, 0u64, Vec::new());
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = r.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if rows % EVERY == 0 {
+            marks.push(at);
+        }
+        at += n as u64;
+        rows += 1;
+    }
+    Ok(Index { rows, marks })
+}
+
+/// [`rows`], starting from the nearest mark before `from`.
+pub fn rows_at(path: &Path, ix: &Index, from: usize, n: usize) -> io::Result<Vec<String>> {
+    use std::io::{Seek, SeekFrom};
+    let k = (from / EVERY).min(ix.marks.len().saturating_sub(1));
+    let mut f = File::open(path)?;
+    let start = ix.marks.get(k).copied().unwrap_or(0);
+    f.seek(SeekFrom::Start(start))?;
+    let skip = if ix.marks.is_empty() {
+        from
+    } else {
+        from - k * EVERY
+    };
+    BufReader::new(f).lines().skip(skip).take(n).collect()
+}
+
+/// Keep the newest files in a session's pager folder, as many as fit in
+/// `budget` bytes, and remove the rest: a long, busy session's outputs
+/// don't fill the disk before scratch's weekly prune. A pager open on a
+/// removed file says it's gone.
+pub fn trim(dir: &Path, budget: u64) -> io::Result<()> {
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| {
+                (
+                    m.modified().unwrap_or(std::time::UNIX_EPOCH),
+                    m.len(),
+                    e.path(),
+                )
+            })
+        })
+        .collect();
+    // Newest first; ties by name, which counts up within a run.
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
+    let mut used = 0u64;
+    for (_, len, path) in files {
+        used = used.saturating_add(len);
+        if used > budget {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+
+/// The most a session's pager folder keeps (see [`trim`]).
+pub const BUDGET: u64 = 256 << 20;
 
 /// How many rows the file holds.
 pub fn count(path: &Path) -> io::Result<usize> {
@@ -190,6 +275,56 @@ mod tests {
         assert_eq!(find_in(&v, 3, false, |l| l.contains("needle")), Some(1));
         assert_eq!(find_in(&v, 1, true, |l| l.contains("needle")), Some(3));
         assert_eq!(find_in::<&str>(&[], 0, false, |_| true), None);
+    }
+
+    #[test]
+    fn the_index_reads_any_page_as_rows_does() {
+        let home = tempfile::tempdir().unwrap();
+        let text: String = (0..2000).map(|i| format!("line {i}\n")).collect();
+        let p = keep_text(&home.path().join("s1"), &text).unwrap();
+        let ix = index(&p).unwrap();
+        assert_eq!(ix.rows, 2000);
+        for from in [0, 1, 255, 256, 257, 1000, 1999, 2000, 5000] {
+            assert_eq!(
+                rows_at(&p, &ix, from, 7).unwrap(),
+                rows(&p, from, 7).unwrap(),
+                "{from}"
+            );
+        }
+        // No newline at the end, and nothing at all.
+        std::fs::write(&p, "a\nb").unwrap();
+        let ix = index(&p).unwrap();
+        assert_eq!(
+            (ix.rows, rows_at(&p, &ix, 1, 5).unwrap()),
+            (2, vec!["b".to_string()])
+        );
+        std::fs::write(&p, "").unwrap();
+        let ix = index(&p).unwrap();
+        assert_eq!((ix.rows, rows_at(&p, &ix, 0, 5).unwrap()), (0, vec![]));
+    }
+
+    /// A busy session's outputs stay within the budget: the oldest go.
+    #[test]
+    fn the_pager_folder_keeps_the_newest_within_its_budget() {
+        let home = tempfile::tempdir().unwrap();
+        let scratch = home.path().join("s1");
+        let kb: String = "x".repeat(1023) + "\n";
+        let mut kept = Vec::new();
+        for _ in 0..10 {
+            kept.push(keep_text(&scratch, &kb).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let d = dir(&scratch).unwrap();
+        trim(&d, 3 * 1024).unwrap();
+        let left: Vec<bool> = kept.iter().map(|p| p.exists()).collect();
+        assert_eq!(
+            left,
+            [vec![false; 7], vec![true; 3]].concat(),
+            "the newest three stay"
+        );
+        // Creating a file trims too (the budget is large: nothing goes).
+        keep_text(&scratch, "y\n").unwrap();
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4);
     }
 
     #[test]

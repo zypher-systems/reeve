@@ -79,8 +79,14 @@ pub struct PagerView {
     pub total: usize,
     /// The first row sent.
     pub top: usize,
-    /// Rows from `top`, at most [`reeve_app::pager::CHUNK`].
-    pub rows: Vec<reeve_app::pager::Row>,
+    /// Which page `rows` is: it changes with every page read.
+    pub page: u64,
+    /// Rows from `top`, at most [`reeve_app::pager::CHUNK`]. `None` in
+    /// [`of_chat`]'s picture: the bridge fills them in only when `page`
+    /// moved, so a large page isn't copied, compared and resent each time
+    /// something else changes (the vitals, every second). The window keeps
+    /// the last rows it was sent.
+    pub rows: Option<Vec<reeve_app::pager::Row>>,
     /// `rows 1–500 of 2,000`.
     pub position: String,
     pub query: String,
@@ -450,10 +456,20 @@ fn badge(t: Tile, v: &View) -> (Option<String>, bool) {
 
 /// The window's picture of `v`, with the last [`CHAT_ENTRIES`] of the chat.
 pub fn of(v: &View) -> State {
-    of_chat(v, ChatFrom::Tail)
+    let mut s = of_chat(v, ChatFrom::Tail);
+    with_rows(&mut s, v);
+    s
 }
 
-/// The window's picture of `v`, with the chat from where `from` says.
+/// The pager's rows into `s` (see [`PagerView::rows`]).
+pub fn with_rows(s: &mut State, v: &View) {
+    if let (Some(p), Some(from)) = (s.pager.as_mut(), v.pager.as_deref()) {
+        p.rows = Some(from.page.clone());
+    }
+}
+
+/// The window's picture of `v`, with the chat from where `from` says,
+/// the pager's rows left out.
 pub fn of_chat(v: &View, from: ChatFrom) -> State {
     of_at(v, from.first(v.entries.len()))
 }
@@ -569,7 +585,8 @@ fn pager(p: &reeve_app::pager::Pager) -> PagerView {
         },
         total: p.total,
         top: p.top,
-        rows: p.page.clone(),
+        page: p.serial,
+        rows: None,
         position: p.position(),
         query: p.query.clone(),
         hit: p.hit,

@@ -133,6 +133,10 @@ fn event_loop(
             term.clear()?;
         }
         term.draw(|f| draw(f, view, theme))?;
+        // A resize the pager hadn't seen: fitted to the new size, drawn again.
+        if crate::pager::refit(view) {
+            term.draw(|f| draw(f, view, theme))?;
+        }
         view.frame = view.frame.wrapping_add(1);
 
         if event::poll(tick)? {

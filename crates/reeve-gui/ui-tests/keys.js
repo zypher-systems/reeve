@@ -196,7 +196,7 @@ const KEYS = [
         ]
       },
       {
-        "about": "the next, the last match",
+        "about": "in the find box: the next, the last match",
         "keys": [
           [
             "Enter"
@@ -208,7 +208,7 @@ const KEYS = [
         ]
       }
     ],
-    "title": "The pager (v on an approval, ctrl+o)"
+    "title": "The pager (See all rows, Show full output)"
   },
   {
     "at": [],

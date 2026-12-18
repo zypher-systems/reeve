@@ -448,6 +448,8 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
     view.sample(sampler.sample());
     let mut last_sample = Instant::now();
     let mut last: Option<state::State> = None;
+    // The pager page the window has the rows of.
+    let mut sent_page: Option<u64> = None;
     let mut searches = Searches::default();
     // What the last pick opened, sent after the state that shows it.
     let mut reveal: Option<crate::area::Reveal> = None;
@@ -493,9 +495,18 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
             session = view.session_id.clone();
             chat_from = state::ChatFrom::Tail;
         }
-        let now = state::of_chat(&view, chat_from);
+        let mut now = state::of_chat(&view, chat_from);
         if last.as_ref() != Some(&now) {
+            // The pager's rows go only with a page the window hasn't had.
+            let page = now.pager.as_ref().map(|p| p.page);
+            if page.is_some() && page != sent_page {
+                state::with_rows(&mut now, &view);
+            }
             send(handle, &now);
+            sent_page = page;
+            if let Some(p) = now.pager.as_mut() {
+                p.rows = None;
+            }
             last = Some(now);
         }
         if let Some(r) = reveal.take() {
@@ -509,6 +520,7 @@ fn run(start: Start, handle: &AppHandle, cmds: &Receiver<Cmd>, socket: Sender<Cm
         match cmds.recv_timeout(Duration::from_millis(50)) {
             Ok(Cmd::Hello) => {
                 last = None;
+                sent_page = None;
                 chat_from = state::ChatFrom::Tail;
                 // A reloaded page numbers its queries from the start again.
                 searches = Searches::default();
@@ -1395,16 +1407,37 @@ mod tests {
         )
         .unwrap();
         let p = crate::state::of(&view).pager.unwrap();
-        assert_eq!((p.total, p.top, p.rows.len()), (2000, 0, 500));
+        assert_eq!((p.total, p.top, p.rows.unwrap().len()), (2000, 0, 500));
         assert_eq!(p.about, "approval");
-        act(&mut app, &mut view, &json!({"do": "pager_go", "top": 500})).unwrap();
+        // The loop's picture leaves the rows out (they're sent with a new
+        // page only), and says when the page moved.
+        let bare = crate::state::of_chat(&view, crate::state::ChatFrom::Tail);
+        assert!(bare.pager.as_ref().unwrap().rows.is_none());
         assert_eq!(
-            crate::state::of(&view).pager.unwrap().rows[0].text,
+            bare,
+            crate::state::of_chat(&view, crate::state::ChatFrom::Tail),
+            "nothing moved: nothing to send"
+        );
+        act(&mut app, &mut view, &json!({"do": "pager_go", "top": 500})).unwrap();
+        assert_ne!(
+            bare.pager.unwrap().page,
+            crate::state::of_chat(&view, crate::state::ChatFrom::Tail)
+                .pager
+                .unwrap()
+                .page,
+            "a new page is sent"
+        );
+        assert_eq!(
+            crate::state::of(&view).pager.unwrap().rows.unwrap()[0].text,
             "row 500"
         );
         act(&mut app, &mut view, &json!({"do": "pager_end"})).unwrap();
         let p = crate::state::of(&view).pager.unwrap();
-        assert_eq!(p.rows.last().unwrap().text, "row 1999", "read to its end");
+        assert_eq!(
+            p.rows.unwrap().last().unwrap().text,
+            "row 1999",
+            "read to its end"
+        );
         assert_eq!(p.position, "rows 1,501–2,000 of 2,000");
         act(
             &mut app,
@@ -1414,7 +1447,10 @@ mod tests {
         .unwrap();
         let p = crate::state::of(&view).pager.unwrap();
         assert_eq!(p.hit, Some(42));
-        assert!(p.rows.iter().any(|r| r.at == 42), "the hit is sent");
+        assert!(
+            p.rows.unwrap().iter().any(|r| r.at == 42),
+            "the hit is sent"
+        );
         act(
             &mut app,
             &mut view,
