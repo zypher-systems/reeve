@@ -210,3 +210,85 @@ test("loading the page asks nothing of the controller", () => {
   const { calls } = page();
   assert.deepEqual(calls, [], "commands wait for the page to load (DOMContentLoaded)");
 });
+
+// Find every element under `n` (itself too) whose class list has `cls`.
+const byClass = (n, cls) => [
+  ...(n.className && n.className.split(" ").includes(cls) ? [n] : []),
+  ...(n.children || []).flatMap((c) => byClass(c, cls)),
+];
+const byTag = (n, tag) => [...(n.tagName === tag ? [n] : []), ...(n.children || []).flatMap((c) => byTag(c, tag))];
+const SAFE = { kind: "automatic", safe: true, text: "rolled back automatically if a check fails" };
+
+test("the verified change: goal, checks and the rollback line, as the TUI says them", () => {
+  const block = page().get("verifiedBlock");
+  const v = { label: "Verified change", checks_label: "checks", goal: "get htop working", checks: ["htop --version exits 0"] };
+  const b = block(v, SAFE);
+  assert.equal(byClass(b, "verified-goal")[0].textContent, "get htop working");
+  assert.equal(byClass(b, "verified-head")[0].textContent, "Verified changeget htop working");
+  assert.equal(byTag(byClass(b, "verified-mark")[0], "SVG").length, 1, "the ✓ is drawn");
+  assert.deepEqual(byTag(b, "LI").map((l) => l.textContent), ["htop --version exits 0"]);
+  assert.equal(byTag(b, "DETAILS").length, 0, "three or fewer: not folded");
+  const line = byClass(b, "approval-rollback")[0];
+  assert.equal(line.textContent, "rolled back automatically if a check fails");
+  assert.equal(byTag(byClass(line, "rollback-mark")[0], "SVG").length, 1, "the ↶ is drawn");
+  assert.ok(line.className.includes("rollback-safe"));
+  // A step on its own: only the line, as a warning when it can't be undone.
+  const alone = block(null, { kind: "cant_undo", safe: false, text: "Reeve can't undo this; the receipt records what ran" });
+  assert.equal(alone.textContent, "!Reeve can't undo this; the receipt records what ran");
+  assert.ok(alone.className.includes("rollback-warn"));
+});
+
+test("past three checks they fold, and the goal and rollback line stay out", () => {
+  const block = page().get("verifiedBlock");
+  const checks = ["a is active", "b is active", "c answers", "d exits 0", "e is mounted"];
+  const b = block({ label: "Verified change", checks_label: "checks", goal: "g", checks }, SAFE);
+  const fold = byTag(b, "DETAILS");
+  assert.equal(fold.length, 1);
+  assert.equal(byTag(fold[0], "SUMMARY")[0].textContent, "checks (5)");
+  assert.deepEqual(byTag(fold[0], "LI").map((l) => l.textContent), checks);
+  assert.equal(byTag(fold[0], "DETAILS")[0].getAttribute("open"), null, "closed");
+  assert.equal(byClass(fold[0], "verified-goal").length, 0, "the goal isn't folded");
+  assert.equal(byClass(fold[0], "approval-rollback").length, 0, "nor the rollback line");
+  assert.equal(byClass(b, "approval-rollback").length, 1);
+});
+
+test("an AUR card's PKGBUILD is a code block; the warning is words", () => {
+  const blocks = page().get("detailBlocks");
+  const d = blocks([
+    { code: false, text: "AUR: built here from PKGBUILDs anyone can submit." },
+    { code: false, text: "── PKGBUILD: yay ──" },
+    { code: true, text: "pkgname=yay\npkgver=12" },
+  ]);
+  assert.deepEqual(d.children.map((c) => [c.tagName, c.className]), [["DIV", "approval-detail"], ["DIV", "approval-detail"], ["PRE", "approval-code"]]);
+  assert.equal(d.children[2].textContent, "pkgname=yay\npkgver=12", "code is text, never HTML");
+});
+
+test("a receipt shows its change, snapper range, and folded hashes and args", () => {
+  const detail = page().get("receiptDetail");
+  const r = receipt(7, { at: "10:00", approved_by: "user", why: null, undone: false, session: "s1", snapshot: "snapper root #12..#13", snapshot_failed: null, txn: "tx-9", risk: "changes installed packages · as root", prev: "0123456789abcdef", hash: "fedcba9876543210", args: '{"packages":["htop"]}' });
+  const d = detail(r);
+  const t = d.textContent;
+  for (const want of ["Change", "tx-9", "snapper root #12..#13", "Risk", "changes installed packages · as root"]) assert.ok(t.includes(want), want);
+  const fold = byClass(d, "receipt-chain")[0];
+  assert.equal(fold.tagName, "DETAILS");
+  assert.equal(fold.getAttribute("open"), null, "folded");
+  assert.equal(byTag(fold, "SUMMARY")[0].textContent, "Hashes and arguments");
+  assert.ok(fold.textContent.includes("prev 0123456789abcdef"));
+  assert.ok(fold.textContent.includes("this fedcba9876543210"));
+  assert.equal(byClass(fold, "receipt-args")[0].textContent, '{"packages":["htop"]}');
+  // A failed snapshot says so in the TUI's words; none says none.
+  const failed = detail(Object.assign({}, r, { snapshot: null, snapshot_failed: "snapshot failed: snapper gave no reason", txn: null, risk: null }));
+  assert.ok(failed.textContent.includes("snapshot failed: snapper gave no reason"));
+  assert.ok(!failed.textContent.includes("Change"), "no change row without one");
+  assert.ok(detail(Object.assign({}, r, { snapshot: null })).textContent.includes("Snapshotnone"));
+});
+
+test("a finding with no draft says why; one with a draft shows the draft", () => {
+  const detail = page().get("findingDetail");
+  const f = { id: "f1", severity: "warning", title: "t", detail: "", evidence: [], first_seen: "", last_seen: "", count: 1, status: "open", live: true, plan: null, draft_note: "no draft: today's drafting budget is spent" };
+  const d = detail(f);
+  assert.equal(byClass(d, "draft-note")[0].textContent, "no draft: today's drafting budget is spent");
+  const drafted = detail(Object.assign({}, f, { plan: "restart it", draft_note: null }));
+  assert.equal(byClass(drafted, "draft-note").length, 0);
+  assert.ok(drafted.textContent.includes("The drafted fix"));
+});

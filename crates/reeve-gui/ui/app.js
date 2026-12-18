@@ -428,6 +428,43 @@ function chatEntry(e, waiting) {
 // an open tool card stays open.
 const chatView = { root: null, list: null, keys: [], approvalKey: null, approval: null, working: null, setupKey: null };
 
+// An approval's details: sentences as a list, code (an AUR package's
+// PKGBUILD) as a code block, cut and scrolled, never reflowed.
+function detailBlocks(blocks) {
+  return el("div", { class: "approval-details" }, blocks.map((b) => b.code
+    ? el("pre", { class: "approval-code" }, b.text)
+    : el("div", { class: "approval-detail" }, b.text)));
+}
+
+// How many checks show before they fold up.
+const CHECKS_SHOWN = 3;
+
+// The verified change this step belongs to (the TUI card's "✓ verified
+// change" lines), and what a failure does to the step. The goal and the
+// rollback line always show; past three lines, the checks fold.
+// The TUI's ✓ and ↶, drawn rather than typed: not every font has them.
+function glyph(kind) {
+  const d = kind === "check" ? "M2.5 6.5l2.5 2.5 4.5-5.5" : "M4.5 2.5L2 5l2.5 2.5M2 5h5a3 3 0 010 6H5";
+  return svg("svg", { viewBox: "0 0 12 12", class: "mark-icon", "aria-hidden": "true" }, svg("path", { d }));
+}
+
+function verifiedBlock(v, rb) {
+  const line = el("div", { class: "approval-rollback " + (rb.safe ? "rollback-safe" : "rollback-warn") },
+    el("span", { class: "rollback-mark", "aria-hidden": "true" }, rb.safe ? glyph("undo") : "!"), el("span", { class: "rollback-text" }, rb.text));
+  if (!v) return line;
+  const list = () => el("ul", { class: "verified-checks" }, v.checks.map((c) => el("li", {}, c)));
+  let checks = null;
+  if (v.checks.length > CHECKS_SHOWN) {
+    checks = el("details", { class: "plan verified-fold" }, el("summary", {}, `${v.checks_label} (${v.checks.length})`), list());
+  } else if (v.checks.length) {
+    checks = el("div", { class: "verified-row" }, el("span", { class: "verified-label" }, v.checks_label), list());
+  }
+  return el("div", { class: "verified" },
+    el("div", { class: "verified-head" }, el("span", { class: "verified-mark", "aria-hidden": "true" }, glyph("check")),
+      el("span", { class: "verified-label" }, v.label), el("span", { class: "verified-goal" }, v.goal)),
+    checks, line);
+}
+
 function approvalCard(a) {
   const card = el("div", { class: "approval" + (a.floor ? " approval-floor" : "") });
   card.append(
@@ -449,7 +486,8 @@ function approvalCard(a) {
   if (a.paths.length) card.append(el("div", { class: "approval-paths mono" }, a.paths.join("\n")));
   const d = diffView(a.preview);
   if (d) card.append(d);
-  if (a.details.length) card.append(el("ul", { class: "approval-details" }, a.details.map((x) => el("li", {}, x))));
+  if (a.details.length) card.append(detailBlocks(a.details));
+  card.append(verifiedBlock(a.verified, a.rollback));
 
   const reason = el("input", { type: "text", class: "reason", placeholder: "Optional: tell Reeve why, and it reads it", "aria-label": "Why not (optional)" });
   reason.addEventListener("keydown", (ev) => { if (ev.key === "Enter") call("answer", { id: a.id, decision: "deny", reason: reason.value }); });

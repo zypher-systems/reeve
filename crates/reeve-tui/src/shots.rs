@@ -491,6 +491,38 @@ fn fill(v: &mut View, home: Option<&Path>) {
     }
 }
 
+/// An AUR install on Arch, asking: the PKGBUILD on the card.
+fn aur_asking() -> crate::view::Pending {
+    crate::view::Pending {
+    req: reeve_core::agent::ApprovalRequest {
+        tool: "pkg_install".into(),
+        summary: "yay -S --needed --noconfirm --answerclean None --answerdiff None --answeredit None pipes.sh".into(),
+        tier: Tier::T2,
+        reasons: vec![
+            "changes installed packages".into(),
+            "may build from the AUR (user-submitted PKGBUILDs Arch doesn't review)".into(),
+        ],
+        sudo: false,
+        why: Some("you asked for the pipes screensaver".into()),
+        preview: None,
+        undoable: true,
+        can_allow_session: false,
+        session_scope: None,
+        can_allow_turn: false,
+        command: None,
+        paths: vec![],
+        txn: None,
+        details: reeve_core::pacman::aur_details(
+            &[("pipes.sh".into(), AUR_PIPES_PKGBUILD.into())],
+            "yay",
+        ),
+    },
+    typed: String::new(),
+    reason: None,
+    id: 0,
+}
+}
+
 /// Does nothing unless `REEVE_SHOTS` names a folder.
 #[test]
 fn shots() {
@@ -527,34 +559,7 @@ fn shots() {
     // An AUR install on Arch: the PKGBUILD on the card, asked every time.
     let mut aur = ledger();
     aur.chat = true;
-    aur.approval = Some(crate::view::Pending {
-        req: reeve_core::agent::ApprovalRequest {
-            tool: "pkg_install".into(),
-            summary: "yay -S --needed --noconfirm --answerclean None --answerdiff None --answeredit None pipes.sh".into(),
-            tier: Tier::T2,
-            reasons: vec![
-                "changes installed packages".into(),
-                "may build from the AUR (user-submitted PKGBUILDs Arch doesn't review)".into(),
-            ],
-            sudo: false,
-            why: Some("you asked for the pipes screensaver".into()),
-            preview: None,
-            undoable: true,
-            can_allow_session: false,
-            session_scope: None,
-            can_allow_turn: false,
-            command: None,
-            paths: vec![],
-            txn: None,
-            details: reeve_core::pacman::aur_details(
-                &[("pipes.sh".into(), AUR_PIPES_PKGBUILD.into())],
-                "yay",
-            ),
-        },
-        typed: String::new(),
-        reason: None,
-        id: 0,
-    });
+    aur.approval = Some(aur_asking());
     write(&dir, "5-aur-card", html_at(&aur, &t, "aur card", 120, 60));
 
     // Skills: the starter three in F8 memory, and one offered by the slash palette.
@@ -1182,4 +1187,140 @@ fn clocks_are_masked_and_nothing_else() {
     assert_eq!(mask_clock("  12:34 x"), "  hh:mm x");
     assert_eq!(mask_clock("123:45 1:23 12:345"), "123:45 1:23 12:345");
     assert_eq!(mask_clock("at 09:05"), "at hh:mm");
+}
+
+/// The safety facts the window shows too (#104): the AUR card's PKGBUILD,
+/// a receipt's change, snapshots and chain, and a finding's draft note,
+/// drawn in the words `reeve_app::safety` gives both front ends.
+#[test]
+fn the_safety_facts_read_as_the_shared_words() {
+    use reeve_app::safety::{self, Detail, ReceiptFacts, Snapshot as Snap};
+    let t = Theme::slate();
+    let mut failed = Vec::new();
+
+    // The AUR card: every PKGBUILD line the card has room for, as code.
+    let mut aur = ledger();
+    aur.chat = true;
+    aur.approval = Some(aur_asking());
+    let got = text(&frame(&aur, &t, 100, 40));
+    let card = safety::Card::of(&aur.approval.as_ref().unwrap().req);
+    let code: Vec<&String> = card
+        .details
+        .iter()
+        .filter_map(|d| match d {
+            Detail::Code(c) => Some(c),
+            Detail::Words(_) => None,
+        })
+        .collect();
+    let name = code.iter().find(|c| c.starts_with("pkgname=")).unwrap();
+    assert!(got.contains(&format!("│ {name}")), "{got}");
+    check("aur-card-100x40", &got, &mut failed);
+
+    // A receipt from a verified change, with snapper around it.
+    let mut r = Receipt::draft(
+        "s1",
+        "pkg_install",
+        serde_json::json!({"packages": ["htop"]}),
+        Tier::T2,
+    );
+    r.seq = 7;
+    r.approved_by = "user".into();
+    r.reasons = vec!["as root".into()];
+    r.txn = Some("tx-20261217-1".into());
+    r.prev = "0123456789abcdef0123".into();
+    r.hash = "fedcba9876543210fedc".into();
+    r.snapshot = Some(reeve_core::snapshots::SnapPair {
+        config: "root".into(),
+        pre: 12,
+        post: Some(13),
+    });
+    r.undo = None;
+    r.outcome.status = Status::Ok;
+    r.outcome.summary = "installed htop".into();
+    r.ts = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
+        .unwrap()
+        .into();
+    let facts = ReceiptFacts::of(&r);
+    let mut v = ledger();
+    v.overlays
+        .push(Overlay::Receipts(crate::overlay::ReceiptsPanel::new(vec![
+            r,
+        ])));
+    let got = text(&frame(&v, &t, 100, 30));
+    assert!(got.contains("snapper root #12..#13"), "{got}");
+    assert_eq!(
+        facts.snapshot,
+        Some(Snap::Taken("snapper root #12..#13".into()))
+    );
+    for want in [
+        facts.txn.clone().unwrap(),
+        facts.risk.clone().unwrap(),
+        facts.prev_short(),
+        facts.hash_short(),
+        facts.args.clone(),
+    ] {
+        assert!(got.contains(&want), "{want} not in\n{got}");
+    }
+    check("activity-receipt-100x30", &mask_date(&got), &mut failed);
+
+    // A finding the drafter passed over, and why.
+    let mut f: reeve_core::findings::Finding = serde_json::from_value(serde_json::json!({
+        "id": "unit_failed:mailsync", "severity": "warning",
+        "title": "mailsync keeps failing", "detail": "It exited 3 times in an hour.",
+        "first_seen": chrono::Utc::now() - chrono::Duration::hours(3),
+        "last_seen": chrono::Utc::now() - chrono::Duration::hours(1),
+        "count": 3, "status": "open",
+    }))
+    .unwrap();
+    f.draft_note = Some("today's drafting budget is spent".into());
+    let note = safety::draft_note(&f).unwrap();
+    let mut v = ledger();
+    v.overlays
+        .push(Overlay::Findings(crate::overlay::FindingsPanel {
+            items: vec![f],
+            ..Default::default()
+        }));
+    let got = text(&frame(&v, &t, 100, 30));
+    assert!(got.contains(&note), "{note} not in\n{got}");
+    assert_eq!(note, "no draft: today's drafting budget is spent");
+    check("findings-draft-note-100x30", &mask_ago(&got), &mut failed);
+    finish(failed);
+}
+
+/// A receipt's date line (`Thu 17 Dec`, in the local zone) → `ddd dd mmm`.
+fn mask_date(s: &str) -> String {
+    s.lines()
+        .map(|l| {
+            let c: Vec<char> = l.chars().collect();
+            match l.find("hh:mm:") {
+                Some(b) => {
+                    let at = l[..b].chars().count();
+                    let start = at.saturating_sub(11);
+                    let mut out: String = c[..start].iter().collect();
+                    out.push_str("ddd dd mmm ");
+                    out.extend(c[at..].iter());
+                    out
+                }
+                None => l.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+/// How long ago a finding was seen changes with the clock: `… ago` → `N ago`.
+fn mask_ago(s: &str) -> String {
+    let mut out = String::new();
+    for l in s.lines() {
+        let mut words: Vec<String> = l.split(' ').map(str::to_string).collect();
+        for i in 1..words.len() {
+            if words[i].starts_with("ago") {
+                words[i - 1] = "N".into();
+            }
+        }
+        out.push_str(&words.join(" "));
+        out.push('\n');
+    }
+    out
 }

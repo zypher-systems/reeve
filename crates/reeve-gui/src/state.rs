@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 
+use reeve_app::safety::{self, Detail};
 use reeve_app::view::{Entry, Screen, Speaker, Tile, ToolView, View};
 use reeve_core::diff::FileDiff;
 use reeve_core::findings::Severity;
@@ -116,8 +117,15 @@ pub struct Approval {
     pub command: Option<String>,
     pub paths: Vec<String>,
     pub preview: Option<FileDiff>,
-    pub details: Vec<String>,
+    /// What the step means in plain words, and code (an AUR package's
+    /// PKGBUILD) as code, in the order the card shows them.
+    pub details: Vec<DetailBlock>,
     pub undoable: bool,
+    /// The verified change it belongs to: the TUI card's `✓ verified
+    /// change` block.
+    pub verified: Option<Verified>,
+    /// What a failure does to it: the TUI card's `↶`/`!` line.
+    pub rollback: Rollback,
     /// The safeguard floor: only "yes" typed out, or no.
     pub floor: bool,
     /// "Allow for this request": the verified change's other steps, or
@@ -126,6 +134,37 @@ pub struct Approval {
     pub allow_turn: bool,
     /// "Allow for this session", and what it covers.
     pub allow_session: Option<String>,
+}
+
+/// A run of an approval's details: one sentence, or lines of code.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DetailBlock {
+    /// Code, shown as a code block: cut, never reflowed.
+    pub code: bool,
+    /// The sentence, or the code's lines joined by newlines.
+    pub text: String,
+}
+
+/// The verified change an approval belongs to, in the TUI's words.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Verified {
+    /// `Verified change`.
+    pub label: String,
+    /// `checks`.
+    pub checks_label: &'static str,
+    pub goal: String,
+    pub checks: Vec<String>,
+}
+
+/// The approval card's rollback line.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Rollback {
+    /// `automatic`, `not_this_step`, `copy_kept`, `cant_undo`.
+    pub kind: &'static str,
+    /// It can be put back (else it's a warning).
+    pub safe: bool,
+    /// `rolled back automatically if a check fails`, …
+    pub text: &'static str,
 }
 
 /// sudo is asking.
@@ -247,12 +286,7 @@ pub fn screen_for(id: &str) -> Option<Screen> {
 
 /// A sidebar label: the area's name, capitalized.
 fn title(t: Tile) -> String {
-    let l = t.label();
-    let mut c = l.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
-    }
+    capital(t.label())
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -463,8 +497,42 @@ fn chat(v: &View) -> Vec<ChatEntry> {
     v.entries.iter().skip(skip).map(entry).collect()
 }
 
+/// Consecutive code lines as one block; each sentence its own.
+fn blocks(details: &[Detail]) -> Vec<DetailBlock> {
+    let mut out: Vec<DetailBlock> = Vec::new();
+    for d in details {
+        match d {
+            Detail::Code(line) => match out.last_mut() {
+                Some(b) if b.code => {
+                    b.text.push('\n');
+                    b.text.push_str(line);
+                }
+                _ => out.push(DetailBlock {
+                    code: true,
+                    text: line.clone(),
+                }),
+            },
+            Detail::Words(w) => out.push(DetailBlock {
+                code: false,
+                text: w.clone(),
+            }),
+        }
+    }
+    out
+}
+
+/// A label, capitalized: `verified change` → `Verified change`.
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
 fn approval(id: u64, r: &reeve_core::agent::ApprovalRequest) -> Approval {
     let floor = r.tier == Tier::T3;
+    let card = safety::Card::of(r);
     Approval {
         id,
         tool: r.tool.clone(),
@@ -477,8 +545,19 @@ fn approval(id: u64, r: &reeve_core::agent::ApprovalRequest) -> Approval {
         command: r.command.clone(),
         paths: r.paths.clone(),
         preview: r.preview.clone(),
-        details: r.details.clone(),
+        details: blocks(&card.details),
         undoable: r.undoable,
+        verified: card.verified.map(|v| Verified {
+            label: capital(safety::VERIFIED_CHANGE),
+            checks_label: safety::CHECKS,
+            goal: v.goal,
+            checks: v.checks,
+        }),
+        rollback: Rollback {
+            kind: card.rollback.id(),
+            safe: card.rollback.safe(),
+            text: card.rollback.text(),
+        },
         floor,
         allow_change: r.txn.as_ref().filter(|_| !floor).map(|t| t.goal.clone()),
         allow_turn: r.can_allow_turn && !floor,
@@ -686,6 +765,111 @@ mod tests {
         let json = serde_json::to_value(of(&v)).unwrap();
         assert_eq!(json["chat"][0]["no_model"], true);
         assert_eq!(json["chat"][1]["no_model"], false);
+    }
+
+    fn asking(txn: bool, undoable: bool) -> reeve_core::agent::ApprovalRequest {
+        reeve_core::agent::ApprovalRequest {
+            tool: "pkg_install".into(),
+            summary: "install htop".into(),
+            tier: Tier::T2,
+            reasons: vec![],
+            sudo: true,
+            why: None,
+            preview: None,
+            undoable,
+            can_allow_session: false,
+            session_scope: None,
+            can_allow_turn: false,
+            command: None,
+            paths: vec![],
+            txn: txn.then(|| reeve_core::txn::TxnBrief {
+                goal: "get htop working".into(),
+                checks: vec![
+                    "htop --version exits 0".into(),
+                    "htop.service is active".into(),
+                ],
+            }),
+            details: vec![],
+        }
+    }
+
+    /// The card's verified-change block, in the TUI's words (#104).
+    #[test]
+    fn the_card_carries_the_verified_change_and_its_rollback_line() {
+        let a = approval(1, &asking(true, true));
+        let v = a.verified.as_ref().unwrap();
+        assert_eq!(v.label, "Verified change");
+        assert_eq!(v.checks_label, "checks");
+        assert_eq!(v.goal, "get htop working");
+        assert_eq!(
+            v.checks,
+            ["htop --version exits 0", "htop.service is active"]
+        );
+        assert_eq!(a.rollback.kind, "automatic");
+        assert!(a.rollback.safe);
+        assert_eq!(
+            a.rollback.text,
+            "rolled back automatically if a check fails"
+        );
+        let a = approval(1, &asking(true, false));
+        assert_eq!(a.rollback.kind, "not_this_step");
+        assert!(!a.rollback.safe);
+        assert_eq!(
+            a.rollback.text,
+            "this step can't be rolled back if a check fails; the rest can"
+        );
+        let a = approval(1, &asking(false, true));
+        assert!(a.verified.is_none());
+        assert_eq!(
+            a.rollback.text,
+            "a copy is kept: you can undo this from its receipt"
+        );
+        let a = approval(1, &asking(false, false));
+        assert_eq!(
+            a.rollback.text,
+            "Reeve can't undo this; the receipt records what ran"
+        );
+    }
+
+    /// Both front ends get the same safety facts from `reeve_app::safety`.
+    #[test]
+    fn the_window_and_the_terminal_read_one_card() {
+        for (t, u) in [(true, true), (true, false), (false, true), (false, false)] {
+            let r = asking(t, u);
+            let shared = safety::Card::of(&r);
+            let a = approval(1, &r);
+            assert_eq!(a.rollback.text, shared.rollback.text());
+            assert_eq!(a.rollback.safe, shared.rollback.safe());
+            assert_eq!(
+                a.verified.as_ref().map(|v| (&v.goal, &v.checks)),
+                shared.verified.as_ref().map(|v| (&v.goal, &v.checks))
+            );
+        }
+    }
+
+    /// An AUR card's PKGBUILD reaches the page as one code block (#104).
+    #[test]
+    fn a_pkgbuild_is_one_code_block() {
+        let mut r = asking(false, true);
+        r.details = reeve_core::pacman::aur_details(
+            &[("yay".into(), "pkgname=yay\npkgver=12\n\tmake".into())],
+            "paru",
+        );
+        let a = approval(1, &r);
+        let kinds: Vec<bool> = a.details.iter().map(|d| d.code).collect();
+        assert_eq!(kinds, [false, false, true]);
+        assert!(a.details[0].text.starts_with("AUR:"));
+        assert_eq!(a.details[1].text, "── PKGBUILD: yay ──");
+        assert_eq!(a.details[2].text, "pkgname=yay\npkgver=12\n    make");
+        let json = serde_json::to_value(&a).unwrap();
+        assert_eq!(json["details"][2]["code"], true);
+        assert_eq!(json["rollback"]["safe"], true);
+        // A plain standing order: words only.
+        let mut r = asking(false, true);
+        r.details = vec!["runs every day at 03:00".into()];
+        let a = approval(1, &r);
+        assert_eq!(a.details.len(), 1);
+        assert!(!a.details[0].code);
     }
 
     #[test]

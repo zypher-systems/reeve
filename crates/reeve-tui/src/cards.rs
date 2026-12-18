@@ -11,6 +11,8 @@ use reeve_core::diff::{DiffKind, FileDiff};
 use reeve_core::policy::Tier;
 use reeve_core::receipts::Status;
 
+use reeve_app::safety::{CHECKS, Detail, VERIFIED_CHANGE};
+
 use crate::draw::{pad, truncate};
 use crate::theme::Theme;
 use crate::view::{Pending, ToolView, View};
@@ -168,17 +170,18 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
     }
     // A standing order in plain words: what the owner is agreeing to. Code
     // (an AUR package's PKGBUILD) is drawn as code: cut, never reflowed.
-    for d in &r.details {
-        if let Some(src) = d.strip_prefix(reeve_core::pacman::CODE) {
-            out.push(Line::from(vec![
-                Span::styled("  │ ", t.ghost()),
-                Span::styled(
-                    truncate(&src.replace('\t', "    "), width.saturating_sub(4)),
-                    code,
-                ),
-            ]));
-            continue;
-        }
+    let safety = reeve_app::safety::Card::of(r);
+    for d in &safety.details {
+        let d = match d {
+            Detail::Code(src) => {
+                out.push(Line::from(vec![
+                    Span::styled("  │ ", t.ghost()),
+                    Span::styled(truncate(src, width.saturating_sub(4)), code),
+                ]));
+                continue;
+            }
+            Detail::Words(w) => w,
+        };
         for (i, row) in crate::draw::plain_wrap(d, width.saturating_sub(4))
             .into_iter()
             .enumerate()
@@ -218,10 +221,10 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
         )));
         out.extend(diff_lines(d, width, CARD_DIFF_ROWS, t));
     }
-    if let Some(txn) = &r.txn {
+    if let Some(txn) = &safety.verified {
         out.push(Line::from(vec![
             Span::styled("✓ ", Style::default().fg(t.teal)),
-            Span::styled("verified change  ", t.ghost()),
+            Span::styled(format!("{VERIFIED_CHANGE}  "), t.ghost()),
             Span::styled(
                 truncate(&txn.goal, width.saturating_sub(19)),
                 Style::default().fg(t.fg),
@@ -229,41 +232,27 @@ pub(crate) fn card_lines(p: &Pending, width: usize, t: &Theme) -> Vec<Line<'stat
         ]));
         for (i, c) in txn.checks.iter().enumerate() {
             out.push(Line::from(vec![
-                Span::styled(if i == 0 { "  checks " } else { "         " }, t.ghost()),
+                Span::styled(
+                    if i == 0 {
+                        format!("  {CHECKS} ")
+                    } else {
+                        " ".repeat(CHECKS.len() + 3)
+                    },
+                    t.ghost(),
+                ),
                 Span::styled(truncate(c, width.saturating_sub(9)), t.muted()),
             ]));
         }
     }
-    out.push(Line::from(if r.txn.is_some() && r.undoable {
-        vec![
-            Span::styled("↶ ", Style::default().fg(t.teal)),
-            Span::styled("rolled back automatically if a check fails", t.ghost()),
-        ]
-    } else if r.txn.is_some() {
-        vec![
-            Span::styled("! ", Style::default().fg(t.warn)),
-            Span::styled(
-                "this step can't be rolled back if a check fails; the rest can",
-                t.ghost(),
-            ),
-        ]
-    } else if r.undoable {
-        vec![
-            Span::styled("↶ ", Style::default().fg(t.teal)),
-            Span::styled(
-                "a copy is kept: you can undo this from its receipt",
-                t.ghost(),
-            ),
-        ]
-    } else {
-        vec![
-            Span::styled("! ", Style::default().fg(t.warn)),
-            Span::styled(
-                "Reeve can't undo this; the receipt records what ran",
-                t.ghost(),
-            ),
-        ]
-    }));
+    let rb = safety.rollback;
+    out.push(Line::from(vec![
+        if rb.safe() {
+            Span::styled("↶ ", Style::default().fg(t.teal))
+        } else {
+            Span::styled("! ", Style::default().fg(t.warn))
+        },
+        Span::styled(rb.text(), t.ghost()),
+    ]));
     out.push(Line::raw(""));
     let key = |k: &str| crate::board::key(k, t);
     let label = |l: &str| Span::styled(format!(" {l}   "), t.muted());

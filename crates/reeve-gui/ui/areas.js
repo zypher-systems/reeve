@@ -191,17 +191,30 @@ function receiptDetail(r) {
       el("span", {}, "Result"), el("span", { class: (STATUS[r.status] || ["", ""])[1] }, (STATUS[r.status] || [r.status])[0]),
       el("span", {}, "Approved"), el("span", {}, r.approved_by || "—"),
       r.why ? el("span", {}, "Why") : null, r.why ? el("span", {}, r.why) : null,
+      r.risk ? el("span", {}, "Risk") : null, r.risk ? el("span", {}, r.risk) : null,
+      r.txn ? el("span", {}, "Change") : null, r.txn ? el("span", { class: "mono small" }, r.txn) : null,
       el("span", {}, "Snapshot"), r.snapshot
-        ? el("span", {}, "taken before and after")
+        ? el("span", { class: "mono snapshot" }, r.snapshot)
         : r.snapshot_failed != null
-          ? el("span", { class: "warn" }, `snapshot failed: ${r.snapshot_failed}`)
+          ? el("span", { class: "warn" }, r.snapshot_failed)
           : el("span", {}, "none"),
       r.undoes !== null ? el("span", {}, "Undoes") : null, r.undoes !== null ? undoesLink(r.undoes) : null,
       el("span", {}, "Session"), el("span", { class: "mono small" }, r.session)),
     r.summary ? el("pre", { class: "tool-result" }, r.summary) : null,
+    receiptChain(r),
     el("div", { class: "row" },
       r.undoable ? button("Undo", "btn-primary", () => undoReceipt(r)) : r.undone ? el("span", { class: "pill pill-undo" }, "undone") : el("span", { class: "muted small" }, "Nothing to undo"),
       button("Ask Reeve about this", "btn-secondary", () => askReeve(`Tell me about receipt #${r.seq} (${r.tool} ${r.target}): what it did, and whether anything about it needs my attention.`))));
+}
+
+// A receipt's hash chain and arguments, folded: what `Check the chain`
+// re-hashes, in full.
+function receiptChain(r) {
+  return el("details", { class: "plan receipt-chain" }, el("summary", {}, "Hashes and arguments"),
+    el("div", { class: "kv kv-wide" },
+      el("span", {}, "Chain"), el("span", { class: "mono small hash" }, `prev ${r.prev || "—"}`),
+      el("span", {}, ""), el("span", { class: "mono small hash" }, `this ${r.hash || "—"}`)),
+    el("pre", { class: "tool-result receipt-args" }, r.args));
 }
 
 // The receipt an undo undid: a jump to it, shown even if the filter or the
@@ -304,7 +317,8 @@ function findingDetail(f) {
       f.status === "open" ? button("Acknowledge", "btn-ghost", () => act({ do: "finding", id: f.id, status: "acknowledged" })) : null,
       f.status !== "dismissed" ? button("Dismiss", "btn-ghost", () => act({ do: "finding", id: f.id, status: "dismissed" })) : null,
       f.status !== "open" ? button("Reopen", "btn-ghost", () => act({ do: "finding", id: f.id, status: "open" })) : null),
-    f.plan ? el("details", { class: "plan", open: true }, el("summary", {}, "The drafted fix"), markdown(f.plan)) : null,
+    f.plan ? el("details", { class: "plan", open: true }, el("summary", {}, "The drafted fix"), markdown(f.plan))
+      : f.draft_note ? el("p", { class: "muted small draft-note" }, f.draft_note) : null,
     f.evidence.length ? el("details", { class: "plan", open: true }, el("summary", {}, "Evidence from the logs"), el("pre", { class: "tool-result" }, f.evidence.join("\n"))) : null);
 }
 

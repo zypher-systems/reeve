@@ -395,7 +395,28 @@ button, input, textarea { font: inherit; color: inherit; }
 .approval-step { background: var(--inset); border-radius: 10px; overflow: hidden; }
 .approval-cmd { margin: 0; padding: 10px 12px; font-family: var(--mono); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .approval-paths { color: var(--muted); white-space: pre-wrap; }
-.approval-details { margin: 0; padding-left: 20px; color: var(--muted); }
+.approval-details { display: grid; gap: 4px; color: var(--muted); }
+.approval-detail { padding-left: 14px; position: relative; overflow-wrap: anywhere; }
+.approval-detail::before { content: "·"; position: absolute; left: 3px; }
+.approval-code { margin: 0; padding: 8px 12px; background: var(--inset); border-radius: 8px; font-family: var(--mono); font-size: 12px; color: #7dd3fc; white-space: pre; overflow: auto; max-height: 320px; }
+.verified { display: grid; gap: 4px; padding: 8px 12px; border-radius: 10px; background: rgba(45, 212, 191, 0.06); border: 1px solid rgba(45, 212, 191, 0.25); }
+.verified-head { display: flex; align-items: baseline; gap: 8px; }
+.verified-mark, .rollback-mark { display: inline-flex; align-self: center; }
+.mark-icon { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.verified-mark { color: #2dd4bf; }
+.verified-label { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.verified-goal { color: var(--fg); overflow-wrap: anywhere; }
+.verified-row { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: baseline; padding-left: 20px; }
+.verified-fold { padding-left: 20px; }
+.verified-fold > summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.verified-fold > summary:hover { color: var(--fg); }
+.verified-checks { margin: 0; padding-left: 16px; color: var(--muted); font-size: 13px; }
+.approval-rollback { display: flex; align-items: baseline; gap: 8px; color: var(--muted); font-size: 13px; }
+.rollback-mark { font-weight: 700; width: 12px; justify-content: center; }
+.rollback-safe .rollback-mark { color: #2dd4bf; }
+.rollback-warn .rollback-mark { color: var(--warn); }
+.receipt-chain .hash { overflow-wrap: anywhere; }
+.receipt-args { max-height: 200px; overflow: auto; }
 .approval-reasons { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
 .approval-reason { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
 .approval-buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

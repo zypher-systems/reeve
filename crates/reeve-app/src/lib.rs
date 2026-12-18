@@ -11,6 +11,7 @@ pub mod frontlock;
 pub mod key;
 pub mod orderform;
 pub mod overlay;
+pub mod safety;
 pub mod view;
 pub mod worker;
 

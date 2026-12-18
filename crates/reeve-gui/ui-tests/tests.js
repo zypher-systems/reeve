@@ -9,11 +9,124 @@ function eq(a, b, what) { if (JSON.stringify(a) !== JSON.stringify(b)) throw new
 function ok(c, what) { if (!c) throw new Error(what); }
 function chatState(o) { const s = clone(BASE); s.open = "chat"; s.area = null; return Object.assign(s, o || {}); }
 function approval(id) {
-  return { id, tool: "pkg_install", summary: "install htop", tier: "T2", tier_means: "changes the system", reasons: ["installs a package"], sudo: true, why: null, command: "dnf install htop", paths: [], preview: null, details: [], undoable: true, floor: false, allow_change: null, allow_turn: true, allow_session: "" };
+  return { id, tool: "pkg_install", summary: "install htop", tier: "T2", tier_means: "changes the system", reasons: ["installs a package"], sudo: true, why: null, command: "dnf install htop", paths: [], preview: null, details: [], undoable: true, verified: null, rollback: { kind: "copy_kept", safe: true, text: "a copy is kept: you can undo this from its receipt" }, floor: false, allow_change: null, allow_turn: true, allow_session: "" };
 }
 const sys = (text, no_model) => ({ who: "system", text, at: "10:00", tool: null, usd: null, no_model: !!no_model });
 
+// On screen: WebKit still gives a closed <details>' content a box, so
+// checkVisibility (which knows it's not rendered) has the last word.
+const shown = (n) => { if (!n) return false; const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0 && n.checkVisibility({ visibilityProperty: true }); };
+const CHECKS5 = ["app-com.getmailspring.service (user) is active", "~/.config/Mailspring is writable", "mailsync answers on its socket", "no new core dump for 60 s", "the inbox syncs once"];
+function txnApproval(id, checks) {
+  return Object.assign(approval(id), {
+    tool: "fs_move", summary: "move ~/.config/Mailspring/cache → cache.bak", tier: "T1", sudo: false, command: null,
+    verified: { label: "Verified change", checks_label: "checks", goal: "stop mailsync crashing", checks },
+    rollback: { kind: "automatic", safe: true, text: "rolled back automatically if a check fails" },
+    allow_change: "stop mailsync crashing", allow_turn: false, allow_session: null,
+  });
+}
+function aurApproval(id) {
+  const pkgbuild = ["pkgname=pipes.sh", "pkgver=1.3.0", "pkgrel=1", "pkgdesc='Animated pipes terminal screensaver'", "arch=('any')", "depends=('bash' 'ncurses')"];
+  for (let i = 0; i < 50; i++) pkgbuild.push(`  install -Dm755 pipes.sh "$pkgdir/usr/bin/pipes.sh"  # line ${i}`);
+  return Object.assign(approval(id), {
+    summary: "yay -S --needed pipes.sh", command: "yay -S --needed --noconfirm pipes.sh", sudo: false,
+    reasons: ["changes installed packages", "may build from the AUR"],
+    details: [
+      { code: false, text: "AUR: built here from PKGBUILDs anyone can submit. Arch doesn't review them; read them before you say yes." },
+      { code: false, text: "── PKGBUILD: pipes.sh ──" },
+      { code: true, text: pkgbuild.join("\n") },
+    ],
+  });
+}
+
 const tests = {
+  async a_verified_change_card_shows_its_goal_and_rollback_and_folds_long_checks() {
+    draw(chatState({ approval: txnApproval(201, CHECKS5.slice(0, 2)) }));
+    const card = () => document.querySelector(".chat-approval .approval");
+    let v = card().querySelector(".verified");
+    ok(shown(v), "the block shows");
+    eq(v.querySelector(".verified-goal").textContent, "stop mailsync crashing", "goal");
+    eq(v.querySelector(".verified-head .verified-label").textContent, "Verified change", "label");
+    eq([...v.querySelectorAll(".verified-checks li")].map((l) => l.textContent), CHECKS5.slice(0, 2), "checks");
+    ok([...v.querySelectorAll(".verified-checks li")].every(shown), "two checks show unfolded");
+    ok(!v.querySelector("details"), "no fold for two");
+    const line = v.querySelector(".approval-rollback");
+    ok(shown(line), "rollback line shows");
+    eq(line.querySelector(".rollback-text").textContent, "rolled back automatically if a check fails", "rollback words");
+    ok(shown(line.querySelector(".rollback-mark svg")), "the ↶ is drawn");
+    ok(shown(v.querySelector(".verified-mark svg")), "the ✓ is drawn");
+    // Five checks: folded, the goal and the rollback line still in view.
+    draw(chatState({ approval: txnApproval(202, CHECKS5) }));
+    v = card().querySelector(".verified");
+    const fold = v.querySelector("details.verified-fold");
+    ok(fold && !fold.open, "folded");
+    eq(fold.querySelector("summary").textContent, "checks (5)", "fold summary");
+    ok(![...fold.querySelectorAll("li")].some(shown), "folded checks hidden");
+    ok(shown(v.querySelector(".verified-goal")), "goal still shows");
+    ok(shown(v.querySelector(".approval-rollback")), "rollback still shows");
+    fold.querySelector("summary").click();
+    ok(fold.open && [...fold.querySelectorAll("li")].every(shown), "a click opens the checks");
+    // A step that can't be put back: the warning.
+    const a = txnApproval(203, CHECKS5.slice(0, 1));
+    a.rollback = { kind: "not_this_step", safe: false, text: "this step can't be rolled back if a check fails; the rest can" };
+    draw(chatState({ approval: a }));
+    const warn = card().querySelector(".approval-rollback");
+    ok(warn.classList.contains("rollback-warn"), "a warning");
+    eq(getComputedStyle(warn.querySelector(".rollback-mark")).color, "rgb(251, 191, 36)", "in the warning colour");
+    draw(chatState());
+  },
+
+  async an_aur_card_shows_the_pkgbuild_as_a_scrolling_code_block() {
+    draw(chatState({ approval: aurApproval(301) }));
+    const card = document.querySelector(".chat-approval .approval");
+    const pre = card.querySelector("pre.approval-code");
+    ok(shown(pre), "the code block shows");
+    ok(pre.textContent.startsWith("pkgname=pipes.sh\npkgver=1.3.0"), "lines kept, in order");
+    const cs = getComputedStyle(pre);
+    eq(cs.whiteSpace, "pre", "never reflowed");
+    ok(/mono|Mono|monospace/.test(cs.fontFamily), "monospace: " + cs.fontFamily);
+    ok(pre.scrollHeight > pre.clientHeight && pre.clientHeight <= 320, `scrolls inside the card: ${pre.scrollHeight} > ${pre.clientHeight}`);
+    const words = [...card.querySelectorAll(".approval-detail")].map((d) => d.textContent);
+    ok(words[0].startsWith("AUR: built here"), "the warning is words");
+    ok(!card.textContent.includes("│ "), "no code marker leaks");
+    const approve = [...card.querySelectorAll("button")].find((b) => b.textContent.trim() === "Approve");
+    ok(shown(approve), "Approve still on the card");
+    ok(shown(card.querySelector(".approval-rollback")), "the undo line shows without a verified change");
+    draw(chatState());
+  },
+
+  async a_receipt_shows_its_change_snapper_range_and_folded_chain() {
+    $("content").replaceChildren();
+    chatView.root = null;
+    const r = { seq: 7, at: "10:00", tool: "pkg_install", target: "htop", tier: "T2", status: "ok", summary: "installed htop", approved_by: "user", why: null, undoable: false, undone: false, undoes: null, snapshot: "snapper root #12..#13", snapshot_failed: null, txn: "tx-20261217-1", risk: "changes installed packages · as root", prev: "0123456789abcdef0123", hash: "fedcba9876543210fedc", args: '{"packages":["htop"]}', session: "s1" };
+    const s = clone(BASE);
+    s.open = "activity";
+    s.area = { kind: "activity", receipts: [r], note: null };
+    ui.activity.sel = 7;
+    draw(s);
+    const d = $("content").querySelector(".detail");
+    ok(d, "the detail shows");
+    const t = d.textContent;
+    for (const want of ["snapper root #12..#13", "tx-20261217-1", "changes installed packages · as root"]) ok(t.includes(want), want + " in " + t);
+    const fold = d.querySelector("details.receipt-chain");
+    ok(fold && !fold.open, "hashes folded");
+    ok(!shown(fold.querySelector(".receipt-args")), "args hidden while folded");
+    fold.querySelector("summary").click();
+    ok(shown(fold.querySelector(".receipt-args")), "args show once opened");
+    ok(fold.textContent.includes("prev 0123456789abcdef0123") && fold.textContent.includes("this fedcba9876543210fedc"), "full hashes");
+  },
+
+  async a_finding_without_a_draft_says_why() {
+    const s = clone(BASE);
+    s.open = "findings";
+    s.area = { kind: "findings", items: [{ id: "f1", severity: "warning", title: "mailsync keeps failing", detail: "It exited 3 times.", evidence: [], first_seen: "09:00", last_seen: "10:00", count: 3, status: "open", live: true, plan: null, draft_note: "no draft: today's drafting budget is spent" }] };
+    ui.findings.sel = "f1";
+    draw(s);
+    const n = $("content").querySelector(".draft-note");
+    ok(shown(n), "the note shows");
+    eq(n.textContent, "no draft: today's drafting budget is spent", "the TUI's words");
+  },
+
   async fifty_approval_cards_add_no_document_click_listeners() {
     draw(chatState());
     const before = window.__docClicks;

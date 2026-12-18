@@ -10,6 +10,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use chrono::{DateTime, Utc};
+use reeve_app::safety::Snapshot;
 use reeve_core::findings::{Finding, FindingStatus, Severity};
 use reeve_core::receipts::Status;
 use reeve_core::spend::{format_tokens, format_usd};
@@ -346,11 +347,8 @@ fn findings(f: &mut Frame, area: Rect, p: &FindingsPanel, t: &Theme) {
                 out.extend(markdown(&pr.text, dw, t));
             }
             None => {
-                if let Some(n) = &x.draft_note {
-                    out.push(Line::from(Span::styled(
-                        format!("no draft: {n}"),
-                        Style::default().fg(t.faint),
-                    )));
+                if let Some(n) = reeve_app::safety::draft_note(x) {
+                    out.push(Line::from(Span::styled(n, Style::default().fg(t.faint))));
                 }
             }
         }
@@ -711,6 +709,7 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
                 Span::styled(truncate(&val, dw.saturating_sub(10)), st),
             ])
         };
+        let facts = reeve_app::safety::ReceiptFacts::of(rc);
         let undone = p.undone.contains(&rc.seq);
         let reversible = rc.undo.is_some() && !undone && rc.outcome.status == Status::Ok;
         out.push(split(
@@ -766,14 +765,14 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
                 t.muted().add_modifier(Modifier::ITALIC),
             ));
         }
-        if !rc.reasons.is_empty() {
+        if let Some(risk) = &facts.risk {
             out.push(field(
                 "risk",
-                rc.reasons.join(" · "),
+                risk.clone(),
                 Style::default().fg(t.tier(rc.tier)),
             ));
         }
-        if let Some(txn) = &rc.txn {
+        if let Some(txn) = &facts.txn {
             out.push(field("change", txn.clone(), t.muted()));
         }
         out.push(Line::raw(""));
@@ -786,34 +785,21 @@ fn activity(f: &mut Frame, area: Rect, v: &View, p: &ReceiptsPanel, t: &Theme) {
             },
             t.muted(),
         ));
-        if let Some(sp) = &rc.snapshot {
-            let post = sp.post.map_or("?".to_string(), |n| n.to_string());
-            out.push(field(
-                "snapshot",
-                format!("snapper {} #{}..#{post}", sp.config, sp.pre),
-                Style::default().fg(t.teal),
-            ));
-        } else if let Some(why) = rc.snapshot_failure() {
+        match &facts.snapshot {
+            Some(Snapshot::Taken(line)) => {
+                out.push(field("snapshot", line.clone(), Style::default().fg(t.teal)));
+            }
             // snapper covers / but took none: not the same as "none".
-            out.push(field(
-                "snapshot",
-                format!("snapshot failed: {why}"),
-                Style::default().fg(t.warn),
-            ));
+            Some(Snapshot::Failed(line)) => {
+                out.push(field("snapshot", line.clone(), Style::default().fg(t.warn)));
+            }
+            None => {}
         }
         out.push(Line::raw(""));
-        out.push(field(
-            "chain",
-            format!("prev {}…", rc.prev.get(..12).unwrap_or("")),
-            t.ghost(),
-        ));
-        out.push(field(
-            "",
-            format!("this {}…", rc.hash.get(..12).unwrap_or("")),
-            t.muted(),
-        ));
+        out.push(field("chain", facts.prev_short(), t.ghost()));
+        out.push(field("", facts.hash_short(), t.muted()));
         out.push(Line::raw(""));
-        for l in plain_wrap(&rc.args.to_string(), dw).into_iter().take(6) {
+        for l in plain_wrap(&facts.args, dw).into_iter().take(6) {
             out.push(Line::from(Span::styled(l, t.ghost())));
         }
     }

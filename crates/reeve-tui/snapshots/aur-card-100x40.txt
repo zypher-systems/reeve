@@ -1,0 +1,40 @@
+ ◆ reeve  nexus · Fedora 44 · up 5d 14h            ⠋ working   grok-4.7   tiered   reeved ●   hh:mm
+  F1  needs you   F2  health   F3  findings   F4  activity   F5  spend   F6  changed   F7  orders
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   hh:mm  ┏ verified change  stop mailsync crashing
+          ┃ checks  app-com.getmailspring.service (user) is active · app-com.getmailspring.servi…
+          ┃ ✓  T1  stop app-com.getmailspring… (user)                              stopped  #85 ↶
+          ┃ ⠋  T1  move ~/.config/Mailspring/cache → cache.bak                   waiting for you…
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘
+ ▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖
+   ◐ approve?   T2   system change
+   pkg_install
+      yay -S --needed --noconfirm --answerclean None --answerdiff None --answeredit None pipes.s
+      h
+     · AUR: built here from PKGBUILDs anyone can submit. Arch doesn't review them; read them
+       before you say yes.
+     · ── PKGBUILD: pipes.sh ──
+     │
+     │
+     │ # pipes.sh
+     │
+     │ # Maintainer: Stefans Mezulis <stefans.mezulis@gmail.com>
+     │ pkgname=pipes.sh
+     │ pkgver=1.3.0
+     │ pkgrel=1
+     │ pkgdesc='Animated pipes terminal screensaver'
+     │ arch=('any')
+     │ url='https://github.com/pipeseroni/pipes.sh'
+     │ license=('MIT')
+     │ groups=()
+     │ depends=('bash>=4.0.0')
+     │ makedepends=()
+     │ optdepends=()
+     │ provides=()
+     │ conflicts=()
+     │ replaces=()
+     │ backup=()
+     │ options=()
+     │ install=
+    ⏎  approve    n  deny    tab  say why not
+ ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘

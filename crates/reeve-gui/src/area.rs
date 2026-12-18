@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use reeve_app::overlay::{Overlay, SpendRange};
+use reeve_app::safety::Snapshot;
 use reeve_app::view::View;
 use reeve_core::findings::FindingStatus;
 use reeve_core::memory::{Layer, NoteStatus};
@@ -110,13 +111,26 @@ pub struct ReceiptItem {
     pub undone: bool,
     /// It undid this receipt.
     pub undoes: Option<u64>,
-    /// A snapshot pair was taken around it.
-    pub snapshot: bool,
-    /// snapper covers `/` but the snapshot before it failed: why. Shown
-    /// in place of "none", which would read as "none expected".
+    /// The snapshot pair taken around it: `snapper root #12..#13`.
+    pub snapshot: Option<String>,
+    /// snapper covers `/` but the snapshot before it failed: `snapshot
+    /// failed: why`. Shown in place of "none", which would read as "none
+    /// expected".
     pub snapshot_failed: Option<String>,
+    /// The verified change (transaction) it belongs to.
+    pub txn: Option<String>,
+    /// Why the policy put it at its tier: `a · b`.
+    pub risk: Option<String>,
+    /// The hash chain: the previous receipt's hash, and this one's.
+    pub prev: String,
+    pub hash: String,
+    /// Its arguments as recorded, as JSON.
+    pub args: String,
     pub session: String,
 }
+
+/// A receipt's arguments, cut to this many characters for the window.
+const ARGS_CHARS: usize = 4000;
 
 // ── findings ────────────────────────────────────────────────────────────────
 
@@ -141,6 +155,8 @@ pub struct FindingItem {
     pub live: bool,
     /// The drafter's plan, when there is one.
     pub plan: Option<String>,
+    /// Why there's no plan: `no draft: …`.
+    pub draft_note: Option<String>,
 }
 
 pub fn finding_status(s: FindingStatus) -> &'static str {
@@ -763,6 +779,12 @@ pub fn of(v: &View) -> Option<Area> {
                 .iter()
                 .map(|r| {
                     let undone = p.undone.contains(&r.seq);
+                    let facts = reeve_app::safety::ReceiptFacts::of(r);
+                    let (snapshot, snapshot_failed) = match facts.snapshot {
+                        Some(Snapshot::Taken(l)) => (Some(l), None),
+                        Some(Snapshot::Failed(l)) => (None, Some(cut(&l, 300))),
+                        None => (None, None),
+                    };
                     ReceiptItem {
                         seq: r.seq,
                         at: when(r.ts),
@@ -776,8 +798,13 @@ pub fn of(v: &View) -> Option<Area> {
                         undoable: r.undo.is_some() && !undone,
                         undone,
                         undoes: r.undoes,
-                        snapshot: r.snapshot.is_some(),
-                        snapshot_failed: r.snapshot_failure().map(|w| cut(&w, 300)),
+                        snapshot,
+                        snapshot_failed,
+                        txn: facts.txn,
+                        risk: facts.risk,
+                        prev: facts.prev,
+                        hash: facts.hash,
+                        args: cut(&facts.args, ARGS_CHARS),
                         session: r.session.clone(),
                     }
                 })
@@ -800,6 +827,7 @@ pub fn of(v: &View) -> Option<Area> {
                     status: finding_status(f.status),
                     live: f.is_live(),
                     plan: f.proposal.as_ref().map(|p| p.text.clone()),
+                    draft_note: reeve_app::safety::draft_note(f),
                 })
                 .collect(),
         }),
@@ -1163,10 +1191,10 @@ mod tests {
             panic!("activity")
         };
         let failed = a.receipts.iter().find(|r| r.seq == 1).unwrap();
-        assert!(!failed.snapshot);
+        assert_eq!(failed.snapshot, None);
         assert_eq!(
             failed.snapshot_failed.as_deref(),
-            Some("Creating snapshot failed.")
+            Some("snapshot failed: Creating snapshot failed.")
         );
         let plain = a.receipts.iter().find(|r| r.seq == 2).unwrap();
         assert_eq!(plain.snapshot_failed, None);
@@ -1175,11 +1203,94 @@ mod tests {
         let blank = a.receipts.iter().find(|r| r.seq == 3).unwrap();
         assert_eq!(
             blank.snapshot_failed.as_deref(),
-            Some("snapper gave no reason")
+            Some("snapshot failed: snapper gave no reason")
         );
         // The page reads it by this name.
         let json = serde_json::to_value(failed).unwrap();
-        assert_eq!(json["snapshot_failed"], "Creating snapshot failed.");
+        assert_eq!(
+            json["snapshot_failed"],
+            "snapshot failed: Creating snapshot failed."
+        );
+    }
+
+    /// The receipt detail gets the TUI's words (#104): the change, the
+    /// snapper range, the risk, the hash chain and the arguments.
+    #[test]
+    fn a_receipt_carries_its_change_snapshots_and_chain() {
+        let mut r = reeve_core::receipts::Receipt::draft(
+            "s",
+            "pkg_install",
+            serde_json::json!({"packages": ["htop"]}),
+            reeve_core::policy::Tier::T2,
+        );
+        r.seq = 4;
+        r.txn = Some("tx-9".into());
+        r.reasons = vec!["changes installed packages".into(), "as root".into()];
+        r.prev = "0123456789abcdef".into();
+        r.hash = "fedcba9876543210".into();
+        r.snapshot = Some(reeve_core::snapshots::SnapPair {
+            config: "root".into(),
+            pre: 12,
+            post: Some(13),
+        });
+        let facts = reeve_app::safety::ReceiptFacts::of(&r);
+        let mut v = View::new(HostInfo::default());
+        v.overlays
+            .push(Overlay::Receipts(ReceiptsPanel::new(vec![r])));
+        let Some(Area::Activity(a)) = of(&v) else {
+            panic!("activity")
+        };
+        let got = &a.receipts[0];
+        assert_eq!(got.snapshot.as_deref(), Some("snapper root #12..#13"));
+        assert_eq!(got.snapshot_failed, None);
+        assert_eq!(got.txn.as_deref(), Some("tx-9"));
+        assert_eq!(
+            got.risk.as_deref(),
+            Some("changes installed packages · as root")
+        );
+        assert_eq!(got.prev, "0123456789abcdef");
+        assert_eq!(got.hash, "fedcba9876543210");
+        assert_eq!(got.args, r#"{"packages":["htop"]}"#);
+        // The same facts the TUI draws.
+        assert_eq!(got.txn, facts.txn);
+        assert_eq!(got.risk, facts.risk);
+        assert_eq!(
+            Some(reeve_app::safety::Snapshot::Taken(
+                got.snapshot.clone().unwrap()
+            )),
+            facts.snapshot
+        );
+        assert_eq!(got.args, facts.args);
+        let json = serde_json::to_value(got).unwrap();
+        for k in ["snapshot", "txn", "risk", "prev", "hash", "args"] {
+            assert!(json.get(k).is_some(), "the page reads {k}");
+        }
+    }
+
+    /// A finding the drafter passed over says why, as the TUI does (#104).
+    #[test]
+    fn a_finding_carries_its_draft_note() {
+        let mut f: reeve_core::findings::Finding = serde_json::from_value(serde_json::json!({
+            "id": "f1", "severity": "warning", "title": "t", "detail": "",
+            "first_seen": "2026-12-01T00:00:00Z", "last_seen": "2026-12-01T00:00:00Z",
+            "count": 1, "status": "open",
+        }))
+        .unwrap();
+        f.draft_note = Some("today's drafting budget is spent".into());
+        let mut v = View::new(HostInfo::default());
+        v.overlays
+            .push(Overlay::Findings(reeve_app::overlay::FindingsPanel {
+                items: vec![f.clone()],
+                ..Default::default()
+            }));
+        let Some(Area::Findings(a)) = of(&v) else {
+            panic!("findings")
+        };
+        assert_eq!(
+            a.items[0].draft_note.as_deref(),
+            Some("no draft: today's drafting budget is spent")
+        );
+        assert_eq!(a.items[0].draft_note, reeve_app::safety::draft_note(&f));
     }
 
     #[test]
