@@ -482,7 +482,14 @@ impl OrderState {
     /// limit before anything happens, so a slow run isn't started twice and
     /// one that never comes back still counted.
     pub fn claim(&mut self, now: DateTime<Utc>) {
-        self.started(now);
+        // The caller's `now` can be a moment old (reeved reads the clock
+        // before it takes the state's lock), so the clock that decides
+        // what is "in the future" is read here, and is never behind it.
+        self.claim_at(now, Utc::now().max(now));
+    }
+
+    fn claim_at(&mut self, now: DateTime<Utc>, clock: DateTime<Utc>) {
+        self.started(now, clock);
         let local = now.with_timezone(&Local);
         self.today = Some(DayCount {
             date: local.date_naive(),
@@ -490,27 +497,42 @@ impl OrderState {
         });
     }
 
-    /// Note a start at `ts`. The last start only moves forward: runs can
-    /// overlap (the CLI and reeved on one order) and finish in any order,
-    /// and one that started earlier and finished later mustn't shorten
-    /// the cooldown or bring the schedule's next run forward.
-    fn started(&mut self, ts: DateTime<Utc>) {
-        self.last_run = Some(self.last_run.map_or(ts, |l| l.max(ts)));
+    /// Note a start at `ts`, with the wall clock reading `clock`. The last
+    /// start only moves forward: runs can overlap (the CLI and reeved on
+    /// one order) and finish in any order, and one that started earlier
+    /// and finished later mustn't shorten the cooldown or bring the
+    /// schedule's next run forward.
+    ///
+    /// Nothing is later than the clock, though. A start stamped after it
+    /// was stamped while the clock was ahead (a local-time RTC before NTP
+    /// syncs, a resumed VM) and is dropped, and a start after the clock
+    /// counts as starting now. Otherwise the cooldown and the schedule
+    /// would wait out the clock's error, with no run able to reset them.
+    fn started(&mut self, ts: DateTime<Utc>, clock: DateTime<Utc>) {
+        let ts = ts.min(clock);
+        let prev = self.last_run.filter(|l| *l <= clock);
+        self.last_run = Some(prev.map_or(ts, |l| l.max(ts)));
     }
 
     /// Record a run in the history, in start order: a run that finishes
     /// after one that started later goes before it, so the newest start
     /// is still last.
     pub fn push(&mut self, run: Run) {
+        self.push_at(run, Utc::now());
+    }
+
+    fn push_at(&mut self, run: Run, clock: DateTime<Utc>) {
         if run.status != "skipped" {
-            self.started(run.ts);
+            self.started(run.ts, clock);
         }
         // Scanned from the newest end, so the usual case appends, and a
         // history an older Reeve wrote out of order is still taken as is.
+        // An entry stamped after the clock is from a clock that was ahead:
+        // it's in the past now, so a new run goes after it, not before.
         let at = self
             .runs
             .iter()
-            .rposition(|r| r.ts <= run.ts)
+            .rposition(|r| r.ts <= run.ts || r.ts > clock)
             .map_or(0, |i| i + 1);
         self.runs.insert(at, run);
         let n = self.runs.len();
@@ -1978,10 +2000,10 @@ paths = ["~/.cache/**"]
         };
         let (first, second) = (at(11, 0), at(11, 30));
         let mut st = OrderState::default();
-        st.claim(first);
-        st.claim(second);
-        st.push(run_at(second, "done"));
-        st.push(run_at(first, "failed"));
+        st.claim_at(first, first);
+        st.claim_at(second, second);
+        st.push_at(run_at(second, "done"), at(11, 45));
+        st.push_at(run_at(first, "failed"), at(11, 50));
         assert_eq!(st.last_run, Some(second), "the latest start stands");
         assert_eq!(st.runs.len(), 2, "both runs are in the history");
         assert_eq!(
@@ -1999,16 +2021,68 @@ paths = ["~/.cache/**"]
         assert!(!o.schedule_due(&st, at(12, 5)));
         assert!(o.can_run(&st, at(12, 31)).is_ok());
 
-        // A late claim with an older clock doesn't move it back either.
-        st.claim(first);
+        // A late claim with an older `now` (reeved reads the clock before
+        // it takes the lock) doesn't move it back either.
+        st.claim_at(first, at(12, 0));
         assert_eq!(st.last_run, Some(second));
         // Nor does a skipped attempt, or a run finishing in the right order.
-        st.push(run_at(at(12, 5), "skipped"));
+        st.push_at(run_at(at(12, 5), "skipped"), at(12, 5));
         assert_eq!(st.last_run, Some(second));
-        st.claim(at(12, 40));
-        st.push(run_at(at(12, 40), "done"));
+        st.claim_at(at(12, 40), at(12, 40));
+        st.push_at(run_at(at(12, 40), "done"), at(12, 50));
         assert_eq!(st.last_run, Some(at(12, 40)));
         assert_eq!(st.runs.last().map(|r| r.ts), Some(at(12, 40)));
+    }
+
+    #[test]
+    fn a_start_stamped_while_the_clock_was_ahead_does_not_hold_the_order() {
+        // A run started while the clock was 5 hours ahead (a local-time
+        // RTC before NTP syncs, a resumed VM); then the clock is put right.
+        let mut o = order(JOURNAL);
+        o.budget.runs_per_day = 10;
+        o.budget.cooldown_hours = 1.0;
+        o.trigger.schedule = Some("hourly".into());
+        let ahead = Utc::now() + chrono::Duration::hours(5);
+        let mut st = OrderState::default();
+        st.claim(ahead);
+        st.push(run_at(ahead, "done"));
+        // The run reported itself after the clock was corrected, so it
+        // counts as starting no later than then.
+        let fixed = st.last_run.unwrap();
+        assert!(fixed <= Utc::now(), "last_run {fixed} is in the future");
+
+        // A state written by a Reeve that kept the future stamp: the next
+        // claim (`reeve orders run` doesn't ask can_run) puts it right.
+        st.last_run = Some(ahead);
+        let now = Utc::now();
+        st.claim(now);
+        let l = st.last_run.unwrap();
+        assert!(l >= now && l <= Utc::now(), "last_run {l} isn't the claim");
+        st.push(run_at(now, "done"));
+        let l = st.last_run.unwrap();
+        assert!(l >= now && l <= Utc::now(), "last_run {l} isn't the run");
+        // The cooldown and the schedule count from the real start.
+        let later = now + chrono::Duration::minutes(61);
+        assert!(o.can_run(&st, later).is_ok());
+        assert!(o.schedule_due(&st, later + chrono::Duration::hours(1)));
+        // And the history's newest entry is the run that just happened,
+        // not the one stamped in the future.
+        assert_eq!(st.runs.last().map(|r| r.ts), Some(now));
+        assert_eq!(st.runs.len(), 2);
+    }
+
+    #[test]
+    fn a_claim_from_a_moment_ago_does_not_drop_a_newer_one() {
+        // reeved reads the clock, then waits for the state's lock while
+        // `reeve orders run` claims: its claim is a moment older than the
+        // one on file, and is no reason to think the clock was ahead.
+        let now = Utc::now();
+        let mut st = OrderState::default();
+        st.claim(now);
+        let newer = st.last_run.unwrap();
+        st.claim(now - chrono::Duration::milliseconds(500));
+        assert_eq!(st.last_run, Some(newer));
+        assert_eq!(st.today.as_ref().map(|d| d.runs), Some(2));
     }
 
     #[test]
