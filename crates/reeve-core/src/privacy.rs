@@ -228,14 +228,16 @@ static NETRC: LazyLock<Regex> = LazyLock::new(|| {
 /// is the rest of the line, spaces and tabs included (a passphrase, which
 /// may start with one), less whitespace at its end; a line with another unescaped `:` after it
 /// has a field too many and isn't one. As a word among others (a log line
-/// quoting it) it ends at the next space.
+/// quoting it) it ends at the next space. `h`/`n` are its host and port,
+/// `pw` its password (`1` on a line of its own, `2` among other words):
+/// see [`file_position`] for when it is only masked in place.
 static PGPASS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?m)^(?:[ \t]*[0-9]+(?:  |\t|:))?[+\-]?",
-        r"(?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*:(?:[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
-        r"([ \t]*(?:[^:\\\s]|\\[^\n])(?:(?:[^:\\\n]|\\[^\n])*(?:[^:\\\s]|\\[^\n]))?)[ \t]*\r?$",
-        r"|[ \t](?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*:(?:[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
-        r"((?:[^:\s\\]|\\.)+)(?:[ \t]|$)"
+        r"(?P<h1>(?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*):(?P<n1>[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
+        r"(?P<pw1>[ \t]*(?:[^:\\\s]|\\[^\n])(?:(?:[^:\\\n]|\\[^\n])*(?:[^:\\\s]|\\[^\n]))?)[ \t]*\r?$",
+        r"|[ \t](?P<h2>(?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*):(?P<n2>[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
+        r"(?P<pw2>(?:[^:\s\\]|\\.)+)(?:[ \t]|$)"
     ))
     .unwrap()
 });
@@ -552,6 +554,10 @@ impl Masker {
         let mut last = 0;
         let mut scan = Scan::default();
         for caps in re.captures_iter(text) {
+            // A `.pgpass`-shaped line whose host and port are a file and
+            // a line number (`grep -n`, a compiler, a log): its value is
+            // masked here but not known for the session.
+            let mut listing = false;
             let (s, e, quote) = match rule {
                 Rule::Value { min } => {
                     let Some((s, e, quote)) = value_span(text, &caps, last, &mut scan) else {
@@ -562,7 +568,16 @@ impl Masker {
                     }
                     (s, e, quote)
                 }
-                Rule::First | Rule::Pgpass | Rule::Url => {
+                Rule::Pgpass => {
+                    let field = |a: &str, b: &str| caps.name(a).or_else(|| caps.name(b));
+                    let m = field("pw1", "pw2").unwrap_or_else(|| caps.get(0).unwrap());
+                    listing = file_position(
+                        field("h1", "h2").map_or("", |h| h.as_str()),
+                        field("n1", "n2").map_or("", |n| n.as_str()),
+                    );
+                    (m.start(), m.end(), quote_before(text, m.start()))
+                }
+                Rule::First | Rule::Url => {
                     // The first group that took part (a rule may offer
                     // quoted and bare forms), or the whole match.
                     let m = caps
@@ -609,12 +624,16 @@ impl Masker {
                     self.secret_forms(&bare, quote);
                 }
                 // Every credential a rule accepts is looked for later,
-                // a `.pgpass` passphrase with spaces included. Only a URL
-                // password of only letters that repeats its user name
-                // (`nginx:nginx@`, a service's default: the name beside
-                // it discloses it) and a quoted `"<your-api-key>"` (a
-                // placeholder in documentation that later text, an XML
-                // `<password>` tag, has too) are masked only in place.
+                // a `.pgpass` passphrase with spaces included. Only a
+                // `.pgpass`-shaped line whose host and port are a file
+                // and a line number ([`file_position`]:
+                // `app.log:12:ERROR:main: refused`, grep's output, not a
+                // credential), a URL password of only letters that
+                // repeats its user name (`nginx:nginx@`, a service's
+                // default: the name beside it discloses it) and a quoted
+                // `"<your-api-key>"` (a placeholder in documentation that
+                // later text, an XML `<password>` tag, has too) are
+                // masked only in place.
                 // A URL password read to a later `@` (`me:pw@host/r@main`)
                 // may be only the part before the first: known on its own
                 // if it could be one. A part with a `/` is a port and a
@@ -642,6 +661,7 @@ impl Masker {
                 // it's looked for everywhere, like any other. Masking an
                 // odd type's name in later code is the safe mistake.
                 let context_only = doc_placeholder(&real)
+                    || listing
                     || (matches!(rule, Rule::Url)
                         && (repeats_user(&real) || head.as_deref().is_some_and(repeats_user)));
                 if context_only {
@@ -1748,7 +1768,8 @@ fn common_suffix(a: &[u8], b: &[u8]) -> usize {
 enum Rule {
     /// The first group that took part, or the whole match.
     First,
-    /// A `.pgpass` password: the first group, and one with spaces is
+    /// A `.pgpass` password: its `pw` group, and one on a line whose
+    /// host and port are a file and a line number ([`file_position`]) is
     /// found only by its context.
     Pgpass,
     /// A URL's password: the first group, and one of only letters that
@@ -2149,6 +2170,72 @@ fn ipv4_masked(v: &str, strict: bool) -> bool {
     let o = ip.octets();
     let local = ip.is_private() || ip.is_link_local() || (o[0] == 100 && (64..128).contains(&o[1]));
     strict || !local
+}
+
+/// File names grep, a compiler or a linter print before a line number,
+/// with no extension to tell them by.
+const FILE_NAMES: &[&str] = &[
+    "Makefile",
+    "GNUmakefile",
+    "Dockerfile",
+    "Containerfile",
+    "Justfile",
+    "Vagrantfile",
+    "Jenkinsfile",
+    "Gemfile",
+    "Rakefile",
+    "PKGBUILD",
+    "README",
+    "LICENSE",
+    "CHANGELOG",
+    "COPYING",
+];
+
+/// File extensions that are no top-level domain, so a host name never
+/// ends in one. Those that are one (`.rs`, `.py`, `.sh`, `.md`, `.pl`,
+/// `.cc`, `.so`, `.tf`, `.fish`, `.java`, `.swift`) are left out:
+/// `db.example.rs` is a host.
+const FILE_EXTENSIONS: &[&str] = &[
+    "log", "txt", "out", "err", "c", "h", "cpp", "hpp", "cxx", "hh", "js", "mjs", "cjs", "ts",
+    "tsx", "jsx", "kt", "rb", "php", "lua", "go", "nix", "vim", "toml", "yaml", "yml", "json",
+    "jsonl", "xml", "html", "htm", "css", "scss", "conf", "cfg", "ini", "lock", "sql", "csv",
+    "tsv", "rst", "diff", "patch", "spec", "bash", "zsh", "pyc",
+];
+
+/// A `.pgpass`-shaped line's host and port are a file and a line number
+/// (`grep -n`, ripgrep, a compiler, a log quoted with its place), not a
+/// server: its value is masked where it is, but isn't a known secret
+/// looked for in every later text, so prose (`app.log:12:ERROR:main:
+/// connection refused`) doesn't stay masked, and quoting it isn't
+/// refused, for the rest of the session. It is when
+///
+/// - the port is over 65535 (no port is; a line number can be);
+/// - the host has a `/` and doesn't start with one (`src/main.rs`): a
+///   host name has none, and a socket directory, the only other host
+///   `.pgpass` takes, is an absolute path;
+/// - the host starts with a `.` (`.env`): no host name does;
+/// - its last part (after any `/`) is a file name in [`FILE_NAMES`], or
+///   ends in one of [`FILE_EXTENSIONS`], none of which is a top-level
+///   domain (`app.log`, `/var/log/app.log`, `notes.txt`).
+///
+/// Anything else is read as a real `.pgpass` line and its password is
+/// known from then on, a passphrase or a short word alike: a credential
+/// missed later is the worse mistake. So `main.rs:12:…` (`.rs` is a
+/// domain) and `web01:8080:GET:200:…` still register.
+fn file_position(host: &str, port: &str) -> bool {
+    if port.parse::<u32>().is_ok_and(|n| n > 65_535) {
+        return true;
+    }
+    if host.starts_with('.') || (host.contains('/') && !host.starts_with('/')) {
+        return true;
+    }
+    let name = host.rsplit('/').next().unwrap_or(host);
+    if FILE_NAMES.contains(&name) {
+        return true;
+    }
+    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && FILE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+    })
 }
 
 /// Could be an IPv6 address, written out (`2001:db8:0:0:0:0:0:1`, eight
@@ -3104,6 +3191,108 @@ mod tests {
         assert!(m.entries().iter().all(|e| e.kind != Kind::Secret));
         let out = m.mask("notes.txt:3:TODO:fix: handle the timeout case quickly");
         assert_eq!(out, "notes.txt:3:TODO:fix:<secret1>");
+    }
+
+    /// A `.pgpass`-shaped line whose host and port are a file and a line
+    /// number (`grep -n`, ripgrep, a compiler, a log) has its value masked
+    /// in place, but the value isn't a known secret: a later text that
+    /// shows it alone shows it as written, and a call quoting it as the
+    /// model saw it isn't refused.
+    #[test]
+    fn a_file_position_line_is_not_a_known_secret() {
+        for (line, later) in [
+            (
+                "app.log:12:ERROR:main: connection refused",
+                "connection refused",
+            ),
+            (
+                "notes.txt:3:TODO:fix: handle the timeout",
+                "handle the timeout",
+            ),
+            ("notes.txt:3:TODO:fix:abc", "abc"),
+            // ripgrep with a column, and a compiler.
+            ("src/lib.rs:42:7:TODO: fix the parser", "fix the parser"),
+            (
+                "src/main.c:12:5:warning:unused variable count",
+                "unused variable count",
+            ),
+            ("crates/a/src/x.rs:9:1:note:see here", "see here"),
+            // A log quoted with its place: a time in its fields.
+            (
+                "/var/log/app.log:120:10:30:45 worker restarted",
+                "45 worker restarted",
+            ),
+            (
+                "journal.txt:7:sshd:session: opened for user",
+                "opened for user",
+            ),
+            (
+                "Makefile:12:all:build: cargo build --release",
+                "cargo build --release",
+            ),
+            (".env:3:LOG:LEVEL: debug only", "debug only"),
+            // A line number no port can be.
+            (
+                "build:70000:step:cargo: compiling crates",
+                "compiling crates",
+            ),
+            ("README.MD.txt:4:a:b: plain words", "plain words"),
+            // Among other words.
+            ("match at src/x.rs:12:a:b:abcdef here", "abcdef"),
+        ] {
+            let mut m = masker(Level::Standard);
+            let out = m.mask(line);
+            assert!(!out.contains(later), "masked in place: {line:?} -> {out:?}");
+            assert!(out.contains("<secret1>"), "{line:?} -> {out:?}");
+            assert_eq!(m.unmask(&out, true), line, "it restores whole");
+            for text in [
+                later.to_string(),
+                format!("     1\t{later}\n"),
+                format!("error: {later} (again)"),
+            ] {
+                assert_eq!(m.mask(&text), text, "{line:?}, later {text:?}");
+            }
+            let shown = m.mask(later);
+            let call = AssistantToolCall {
+                id: "c".into(),
+                name: "shell".into(),
+                arguments: serde_json::json!({"command": format!("grep -rn '{shown}' .")})
+                    .to_string(),
+            };
+            let run = m
+                .restore_call(&call)
+                .unwrap_or_else(|e| panic!("{line:?}: refused: {e}"));
+            assert!(run.contains(later), "{run}");
+        }
+    }
+
+    /// Hosts that only look like files, or ports that could be ports,
+    /// keep a `.pgpass` password known: a domain ending (`.rs`, `.sh`), a
+    /// socket directory (`/var/run/postgresql`), a host with no dot.
+    #[test]
+    fn a_pgpass_host_that_is_not_a_file_keeps_its_password_known() {
+        for (line, pw) in [
+            ("db.example.rs:5432:app:me: two words", "two words"),
+            ("codevault.sh:5432:app:me:abc", "abc"),
+            ("/var/run/postgresql:5432:app:me:pw42", "pw42"),
+            ("/tmp:*:*:me:correct horse", "correct horse"),
+            ("db:65535:app:me:Kq7wZ2", "Kq7wZ2"),
+            ("main.rs:12:a:b: still a secret", "still a secret"),
+        ] {
+            let mut m = masker(Level::Standard);
+            let out = m.mask(line);
+            assert!(!out.contains(pw), "{line:?} -> {out:?}");
+            let later = m.mask(&format!("({pw})"));
+            assert!(!later.contains(pw), "{line:?}, later {later:?}");
+        }
+        assert!(file_position("src/main.rs", "12"));
+        assert!(file_position("app.LOG", "1"));
+        assert!(file_position("x", "65536"));
+        assert!(!file_position("x", "65535"));
+        assert!(!file_position("x", "*"));
+        assert!(!file_position("db.example.com", "5432"));
+        assert!(!file_position("/run/postgresql", "5432"));
+        assert!(!file_position("log", "1"));
     }
 
     /// A huge periodic value (`aaaa…`, `PASS=PASS=…`, a run of

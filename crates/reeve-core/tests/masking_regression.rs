@@ -1559,3 +1559,74 @@ fn a_short_escaped_pgpass_password_after_leading_whitespace_stays_known() {
         }
     }
 }
+
+/// A real `.pgpass` file read (whole, numbered as fs_read or `cat -n` or
+/// `grep -n` shows it, with comments and blank lines) keeps every
+/// password known: a later read with no context, and a call quoting it,
+/// never carry it. Lines shaped like `grep -n` output (a file and a line
+/// number before the fields) aren't known secrets, but no real host is
+/// taken for one: a domain ending like a file's (`.rs`, `.sh`), a socket
+/// directory, `localhost`, `*`.
+#[test]
+fn a_real_pgpass_read_keeps_every_password_known() {
+    let file = "# ~/.pgpass\n\
+                \n\
+                db.example.com:5432:app:me:correct horse battery\n\
+                localhost:*:*:postgres: Ab3dE6gH9jK2mN\n\
+                # staging\n\
+                /var/run/postgresql:5432:stage:me:pw42\n\
+                *:*:*:backup:\tlong pass phrase here\n\
+                db.example.rs:6432:app:me:a\\:b c\n\
+                codevault.sh:5432:app:me:abc\n";
+    let pws = [
+        "correct horse battery",
+        "Ab3dE6gH9jK2mN",
+        "pw42",
+        "long pass phrase here",
+        "a:b c",
+        "abc",
+    ];
+    let numbered_fs: String = file
+        .lines()
+        .enumerate()
+        .map(|(i, l)| format!("{:>6}\t{l}\n", i + 1))
+        .collect();
+    let numbered_cat: String = file
+        .lines()
+        .enumerate()
+        .map(|(i, l)| format!("{:>6}  {l}\n", i + 1))
+        .collect();
+    let numbered_grep: String = file
+        .lines()
+        .enumerate()
+        .map(|(i, l)| format!("{}:{l}\n", i + 1))
+        .collect();
+    for read in [file.to_string(), numbered_fs, numbered_cat, numbered_grep] {
+        let mut m = masker();
+        let out = m.mask(&read);
+        for pw in pws {
+            check("a .pgpass file read", pw, &out);
+        }
+        for pw in pws {
+            for later in [
+                pw.to_string(),
+                format!("     1\t{pw}\n"),
+                format!("login failed for ({pw})"),
+            ] {
+                let shown = m.mask(&later);
+                check("a .pgpass password read later", pw, &shown);
+                let call = AssistantToolCall {
+                    id: "c1".into(),
+                    name: "shell".into(),
+                    arguments: serde_json::json!({ "command": format!("echo '{shown}'") })
+                        .to_string(),
+                };
+                if m.restore_call(&call).is_ok() {
+                    panic!(
+                        "MASKING-REGRESSION: a call quoting a .pgpass password isn't refused: {shown} (from …{out}…)"
+                    );
+                }
+            }
+        }
+    }
+}
