@@ -218,32 +218,80 @@ jobs:
   # network, so the toolchain comes in the image, pinned by digest, and the
   # crates from Cargo.lock, fetched before the run. Ordinary pushes and pull
   # requests skip it; `test` covers them. A fix job can't `needs:` another.
+  # A fix run takes this job from main, never from the fix, so a change here
+  # is tried for real only once it's released: run it then on a throwaway
+  # report (task #160 did, and found the faults this version fixes).
   fix-test:
     if: github.event_name == 'security_fix'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
-      # runner-images 0.5.0, ubuntu-24.04-rust: Rust 1.88.0 with rustfmt and clippy.
+      # runner-images 0.5.0, ubuntu-24.04-rust: Rust 1.88.0 with rustfmt and
+      # clippy, which also resolves rust-toolchain.toml with no network.
       image: codevault.sh/zypher-systems/runner-images@sha256:cb5ba7c4fb163d85fd907e50737228b2dcc3946892b956c859ce2d314676df6d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # As in `test`: an ordinary account with sudo. The workspace goes back
-      # to the runner's user at the end, so the runner can clean it up.
+      # What the run was given, for whoever reads a failed run's log.
+      - name: Toolchain and crates
+        run: |
+          set -u
+          id
+          env | sort | grep -E '^(CARGO|RUST|HOME=|PATH=)' || true
+          cargo --version && cargo fmt --version && cargo clippy --version
+          ls -la "${CARGO_HOME:-/root/.cargo}" .cargo 2>/dev/null || true
+          cat "${CARGO_HOME:-/root/.cargo}"/config* .cargo/config* 2>/dev/null || true
+      # The checks run as an ordinary account with sudo, as in `test`, on a
+      # copy of the workspace and of the fetched crates.
+      # - The runner writes each step's script into the workspace, so the
+      #   workspace keeps its owner. Handing it to the account, as this job
+      #   first did, left every later step unable to start.
+      # - cargo writes into CARGO_HOME, which is root's in the image, so the
+      #   account gets its own, holding the crates the run was given.
+      # - `test` reaps what a test leaves behind with --init. Whether a fix
+      #   run takes container options isn't documented, and a refused job
+      #   would only show once a fix needs it, so a subreaper does that here.
       - name: Account
         run: |
           set -eu
-          stat -c %u:%g "$GITHUB_WORKSPACE" > /tmp/workspace-owner
           useradd --create-home --shell /bin/bash ci
           echo 'ci ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ci
           chmod 0440 /etc/sudoers.d/ci
-          chown -R ci: "$GITHUB_WORKSPACE"
+          src_home="${CARGO_HOME:-/root/.cargo}"
+          mkdir -p /home/ci/.cargo
+          for part in registry git config config.toml; do
+            if [ -e "$src_home/$part" ]; then cp -a "$src_home/$part" /home/ci/.cargo/; fi
+          done
+          cp -a "$GITHUB_WORKSPACE" /home/ci/src
+          chown -R ci: /home/ci
+          cat > /usr/local/bin/reap <<'PY'
+          import ctypes, os, sys
+          ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+          child = os.fork()
+          if child == 0:
+              os.execvp(sys.argv[1], sys.argv[1:])
+          while True:
+              pid, status = os.wait()
+              if pid == child:
+                  sys.exit(os.waitstatus_to_exitcode(status) % 256)
+          PY
+          cat > /usr/local/bin/as-ci <<'SH'
+          #!/bin/sh
+          cd /home/ci/src
+          exec runuser -u ci -- env HOME=/home/ci CARGO_HOME=/home/ci/.cargo CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=always python3 /usr/local/bin/reap "$@"
+          SH
+          chmod 0755 /usr/local/bin/as-ci
       - name: test
-        run: runuser -u ci -- env HOME=/home/ci cargo test --workspace --exclude reeve-gui
-      - name: Give the workspace back
-        if: always()
-        run: chown -R "$(cat /tmp/workspace-owner)" "$GITHUB_WORKSPACE"
+        run: as-ci cargo test --offline --locked --workspace --exclude reeve-gui
+      - name: version
+        run: as-ci cargo run --offline --locked -q -p reeve-cli -- --version
+      # The lints come after the tests: on the code without the fix, Publish
+      # needs the regression test's own failure in the log, not a lint's.
+      - name: fmt
+        run: as-ci cargo fmt --all -- --check
+      - name: clippy
+        run: as-ci cargo clippy --offline --locked --workspace --exclude reeve-gui --all-targets -- -D warnings
 
   skipped:
     needs: decide
