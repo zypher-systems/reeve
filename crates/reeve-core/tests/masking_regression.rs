@@ -1818,3 +1818,62 @@ fn a_real_pgpass_line_with_a_listings_signs_keeps_its_password_known() {
         }
     }
 }
+
+/// A real `.pgpass` line with something glued in front of its host keeps
+/// its password known: quoted in a shell command or a YAML or Ansible
+/// value, set as a variable, its socket directory's first `/` escaped,
+/// or shown as a context line by `grep -C` or ripgrep (`3-…`, `file-…`,
+/// `file-3-…`). Read alone, numbered, or as one line of several.
+#[test]
+fn a_pgpass_line_with_a_prefix_glued_to_its_host_keeps_its_password_known() {
+    let pw = "Kq7wZ2mXb9";
+    for line in [
+        "echo '/run/postgresql:5432:app:me:Kq7wZ2mXb9' >> ~/.pgpass",
+        "echo \"/var/run/postgresql:5432:*:postgres:Kq7wZ2mXb9\" > ~/.pgpass",
+        "    line: \"/var/run/postgresql:5432:*:postgres:Kq7wZ2mXb9\"",
+        "  - '/run/postgresql:5432:app:me:Kq7wZ2mXb9'",
+        "export PGLINE=/run/postgresql:5432:app:me:Kq7wZ2mXb9",
+        "\\/run/postgresql:5432:app:me:Kq7wZ2mXb9",
+        "echo '/usr/local/var/postgres:443:app:me:Kq7wZ2mXb9' >> ~/.pgpass",
+        "export PGLINE=/tmp:*:*:me:Kq7wZ2mXb9",
+        "3-/run/postgresql:5432:app:me:Kq7wZ2mXb9",
+        "12-/var/run/postgresql:*:*:postgres:Kq7wZ2mXb9",
+        ".pgpass-3-db.example.com:5432:app:me:Kq7wZ2mXb9",
+        ".pgpass-db.example.com:5432:app:me:Kq7wZ2mXb9",
+        "config/pgpass-db.example.com:5432:app:me:Kq7wZ2mXb9",
+        "config/pgpass-3-/run/postgresql:6432:app:me:Kq7wZ2mXb9",
+    ] {
+        for read in [
+            line.to_string(),
+            format!("{line}\n"),
+            format!("pg.local:5432:app:me:Ab3dE6gH\n{line}\n"),
+        ] {
+            let mut m = masker();
+            let out = m.mask(&read);
+            check("a .pgpass line with a prefix on its host", pw, &out);
+            for later in [
+                pw.to_string(),
+                format!("error: {pw} (again)"),
+                format!("     1\t{pw}\n"),
+            ] {
+                let shown = m.mask(&later);
+                check(
+                    &format!("a .pgpass password read later (after {line:?})"),
+                    pw,
+                    &shown,
+                );
+                let call = AssistantToolCall {
+                    id: "c1".into(),
+                    name: "shell".into(),
+                    arguments: serde_json::json!({ "command": format!("echo '{shown}'") })
+                        .to_string(),
+                };
+                if m.restore_call(&call).is_ok() {
+                    panic!(
+                        "MASKING-REGRESSION: a call quoting a .pgpass password isn't refused: {shown} (after {line:?})"
+                    );
+                }
+            }
+        }
+    }
+}
