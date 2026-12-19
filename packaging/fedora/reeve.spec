@@ -22,7 +22,7 @@
 %global __brp_mangle_shebangs_exclude_from ^/usr/src/debug/.*$
 
 Name:           reeve
-Version:        0.18.4
+Version:        0.18.5
 Release:        1%{?dist}
 Summary:        An operator agent that manages this computer, with receipts
 
@@ -137,6 +137,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/systems.zypher.reeve.
 %endif
 
 %changelog
+* Sat Dec 19 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.5-1
+- Masking: grep and log lines shaped like a .pgpass entry are masked in place without becoming known secrets, where no real entry could look like them.
+
 * Sat Dec 19 2026 Zypher Systems <zypher@zyphersystems.com> - 0.18.4-1
 - CI only: the check job codevault runs on a security fix now works with no network and leaves the workspace to the runner. Reeve itself is unchanged.
 
