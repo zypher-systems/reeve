@@ -573,9 +573,9 @@ impl Masker {
         let mut last = 0;
         let mut scan = Scan::default();
         for caps in re.captures_iter(text) {
-            // A `.pgpass`-shaped line whose host and port are a file and
-            // a line number (`grep -n`, a compiler, a log): its value is
-            // masked here but not known for the session.
+            // A `.pgpass`-shaped line that can only be a listing
+            // ([`listing_line`]: `grep -n`, a compiler, a log): its value
+            // is masked here but not known for the session.
             let mut listing = false;
             let (s, e, quote) = match rule {
                 Rule::Value { min } => {
@@ -646,10 +646,9 @@ impl Masker {
                 }
                 // Every credential a rule accepts is looked for later,
                 // a `.pgpass` passphrase with spaces included. Only a
-                // `.pgpass`-shaped line whose host and port are a file
-                // and a line number ([`listing_line`]:
-                // `app.log:12:ERROR:main: refused`, grep's output, not a
-                // credential), a URL password of only letters that
+                // `.pgpass`-shaped line that can only be a listing
+                // ([`listing_line`]: `src/main.rs:12:a:b: text`, grep's
+                // output, not a credential), a URL password of only letters that
                 // repeats its user name (`nginx:nginx@`, a service's
                 // default: the name beside it discloses it) and a quoted
                 // `"<your-api-key>"` (a placeholder in documentation that
@@ -1794,9 +1793,8 @@ fn common_suffix(a: &[u8], b: &[u8]) -> usize {
 enum Rule {
     /// The first group that took part, or the whole match.
     First,
-    /// A `.pgpass` password: its `pw` group, and one on a line whose
-    /// host and port are a file and a line number ([`listing_line`]) is
-    /// found only by its context.
+    /// A `.pgpass` password: its `pw` group, and one on a line that can
+    /// only be a listing ([`listing_line`]) is found only by its context.
     Pgpass,
     /// A URL's password: the first group, and one of only letters that
     /// repeats the user name is found only by its context. One read to a
@@ -2198,182 +2196,82 @@ fn ipv4_masked(v: &str, strict: bool) -> bool {
     strict || !local
 }
 
-/// File names grep, a compiler, a linter or a log reader print before a
-/// line number, with no extension to tell them by. The colon-field files
-/// in `/etc` (`subuid`, `subgid`, `group`) are here too: grep's line from
-/// one has the five fields of a `.pgpass` line.
-const FILE_NAMES: &[&str] = &[
-    "Makefile",
-    "GNUmakefile",
-    "Dockerfile",
-    "Containerfile",
-    "Justfile",
-    "Vagrantfile",
-    "Jenkinsfile",
-    "Gemfile",
-    "Rakefile",
-    "PKGBUILD",
-    "README",
-    "LICENSE",
-    "CHANGELOG",
-    "COPYING",
-    "messages",
-    "syslog",
-    "maillog",
-    "dmesg",
-    "subuid",
-    "subgid",
-    "passwd",
-    "group",
-    "shadow",
-    "gshadow",
-];
-
-/// File extensions that are no top-level domain, so a public host name
-/// never ends in one. Those that are one (`.rs`, `.py`, `.sh`, `.md`,
-/// `.pl`, `.cc`, `.so`, `.tf`, `.fish`, `.java`, `.swift`) are in
-/// [`DOMAIN_EXTENSIONS`] instead: `db.example.rs` is a host.
-const FILE_EXTENSIONS: &[&str] = &[
-    "log", "txt", "out", "err", "c", "h", "cpp", "hpp", "cxx", "hh", "js", "mjs", "cjs", "ts",
-    "tsx", "jsx", "kt", "rb", "php", "lua", "go", "nix", "vim", "toml", "yaml", "yml", "json",
-    "jsonl", "xml", "html", "htm", "css", "scss", "conf", "cfg", "ini", "lock", "sql", "csv",
-    "tsv", "rst", "diff", "patch", "spec", "bash", "zsh", "pyc", "env", "gz", "xz", "zst", "tgz",
-    "bak", "old", "orig", "tmp", "swp", "pid",
-];
-
-/// File extensions that are also top-level domains: a host may end in
-/// one (`codevault.sh`), so one counts as a file's only at a port no
-/// PostgreSQL server listens on, under 1024 (`worker.py:40:`).
-const DOMAIN_EXTENSIONS: &[&str] = &[
-    "py", "sh", "md", "rs", "pl", "cc", "so", "tf", "fish", "java", "swift", "ps", "ex", "zig",
-];
-
-/// Directories whose files grep and log readers show, and where no
-/// PostgreSQL socket lives: an absolute host under one is a file.
-const FILE_DIRS: &[&str] = &["/etc/", "/proc/", "/sys/", "/usr/", "/boot/"];
-
-/// Words a log or a code comment puts where `.pgpass` has a database
-/// name, written in capitals as logs write them (`WARNING:root:…`,
-/// Python's default format; `TODO:fix:…`).
-const LOG_WORDS: &[&str] = &[
-    "TRACE", "DEBUG", "INFO", "NOTICE", "WARN", "WARNING", "ERR", "ERROR", "CRITICAL", "CRIT",
-    "FATAL", "ALERT", "EMERG", "PANIC", "SEVERE", "LOG", "TODO", "FIXME", "XXX", "NOTE", "HACK",
-    "BUG",
-];
+/// Files under `/etc` that every Linux system has as regular files, with
+/// colon-separated fields: grep's line from one (`/etc/subuid:1:alice:
+/// 524288:65536`) has the five fields of a `.pgpass` line, but a socket
+/// directory can't be a file.
+const ETC_COLON_FILES: &[&str] = &["passwd", "group", "shadow", "gshadow", "subuid", "subgid"];
 
 /// A `.pgpass`-shaped line is a listing (`grep -n`, ripgrep, a compiler,
 /// a log quoted with its place), not a `.pgpass` entry: its value is
 /// masked where it is, but isn't a known secret looked for in every
-/// later text, so prose (`app.log:12:ERROR:main: connection refused`)
-/// doesn't stay masked, and quoting it isn't refused, for the rest of
-/// the session.
+/// later text, so a listing's prose doesn't stay masked, and quoting it
+/// isn't refused, for the rest of the session.
 ///
 /// A credential missed later is the worse mistake, and a real `.pgpass`
-/// host may be almost any name (`pg.k8s`, `syslog`, `pg.old`,
-/// `/var/log/postgresql`, a database called `LOG`). So no single field
-/// that only looks like a file's decides. One that no `.pgpass` line can
-/// have does:
+/// line may have almost anything in each field: a host named like a file
+/// (`pg.old`, `db.conf`, `app.log`, `syslog`) or ending in a country's
+/// domain that is also a file extension (`db.firma.pl`, `x.rs`), a
+/// socket directory anywhere (`/usr/local/var/postgres`,
+/// `/var/log/postgresql`), any port (`443`, `12`, `*`), any database
+/// (`LOG`, `INFO`, `TODO`). Signs that only make a listing likely, and
+/// any combination of them, can all be on a real line, so none of them
+/// decides. Only what no `.pgpass` line in a real deployment has does:
 ///
 /// - a port over 65535 (no port is; a line number can be);
 /// - a host with a `/` that doesn't start with one (`src/main.rs`): a
 ///   host name has none, and a socket directory, the only other host
 ///   `.pgpass` takes, is an absolute path;
 /// - a host that starts with a `.` (`.env`): no host name does;
-/// - a URL where the database and user are (`http://localhost:8080`).
+/// - a host that can't be a directory: one of the colon-field files in
+///   `/etc` ([`ETC_COLON_FILES`]);
+/// - a URL where the database and user are (`http://localhost:8080`);
+/// - a shell variable set to a path list where the database and user are
+///   (`PATH=/usr/bin:/bin:…`);
+/// - an RFC 3339 time split at its colons where the database and user are
+///   (`2026-12-17T10:30:45Z …`): a database named for a date and an hour
+///   with a role named for a minute.
 ///
-/// Otherwise it takes two of these, each of which a real line may have
-/// alone:
-///
-/// - the host looks like a file ([`file_shaped`]);
-/// - the port is a number under 1024, where no PostgreSQL server
-///   listens but a line number often is;
-/// - the database and user are a log's ([`listing_fields`]).
+/// Everything else is a real entry, and stays known for the session. What
+/// that over-masks is listed beside the tests
+/// (`a_listing_line_that_could_be_real_stays_known`).
 fn listing_line(host: &str, port: &str, db: &str, user: &str) -> bool {
-    let line = port.parse::<u32>().ok();
+    let digits = |v: &str, n: usize| v.len() == n && v.bytes().all(|b| b.is_ascii_digit());
     let url = user.starts_with("//")
         && !db.is_empty()
         && db
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    if line.is_some_and(|n| n > 65_535)
+    // `PATH=/usr/bin`, `LD_LIBRARY_PATH=/opt/lib`, with `/bin` after it.
+    let path_list = user.starts_with('/')
+        && db.split_once('=').is_some_and(|(name, value)| {
+            value.starts_with('/')
+                && name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        });
+    // `2026-12-17T10` and `30`.
+    let b = db.as_bytes();
+    let date_hour = b.len() == 13
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && matches!(b[10], b'T' | b't')
+        && [&db[..4], &db[5..7], &db[8..10], &db[11..]]
+            .iter()
+            .zip([4, 2, 2, 2])
+            .all(|(v, n)| digits(v, n))
+        && digits(user, 2);
+    let etc_file = host
+        .strip_prefix("/etc/")
+        .is_some_and(|f| ETC_COLON_FILES.contains(&f));
+    port.parse::<u32>().is_ok_and(|n| n > 65_535)
         || host.starts_with('.')
         || (host.contains('/') && !host.starts_with('/'))
+        || etc_file
         || url
-    {
-        return true;
-    }
-    let low = line.is_some_and(|n| n < 1024);
-    let signals = [file_shaped(host, low), low, listing_fields(db, user)];
-    signals.into_iter().filter(|&s| s).count() >= 2
-}
-
-/// A host that looks like a file grep or a log reader names (one signal
-/// of a [`listing_line`], never enough alone):
-///
-/// - an absolute path through a `log` or `logs` directory
-///   (`/var/log/messages`) or under one of [`FILE_DIRS`] (`/etc/subuid`);
-/// - its last part (after any `/`) is a file name in [`FILE_NAMES`] or
-///   one shaped like them (`Procfile`, `Caddyfile`), or a rotated log
-///   (`messages-20261214`, `app.log.1`, `app.log.2026-12-17`);
-/// - it ends in one of [`FILE_EXTENSIONS`] (`app.log`, `prod.env`), or
-///   in one of [`DOMAIN_EXTENSIONS`] when `low`, the port, is under 1024
-///   (`worker.py:40`).
-///
-/// An address of only digits and dots (`10.0.0.05`) is none of these.
-fn file_shaped(host: &str, low: bool) -> bool {
-    if host.starts_with('/')
-        && (FILE_DIRS.iter().any(|d| host.starts_with(d))
-            || host
-                .split('/')
-                .any(|p| p.eq_ignore_ascii_case("log") || p.eq_ignore_ascii_case("logs")))
-    {
-        return true;
-    }
-    let name = host.rsplit('/').next().unwrap_or(host);
-    if FILE_NAMES.contains(&name) {
-        return true;
-    }
-    // `Procfile`, `Caddyfile`, `Brewfile`: a capital, then lower case.
-    if let Some(stem) = name.strip_suffix("file")
-        && let Some(rest) = stem.strip_prefix(|c: char| c.is_ascii_uppercase())
-        && rest.chars().all(|c| c.is_ascii_lowercase())
-    {
-        return true;
-    }
-    // logrotate's `dateext`: `messages-20261214`.
-    if let Some((_, date)) = name.rsplit_once('-')
-        && date.len() == 8
-        && date.chars().all(|c| c.is_ascii_digit())
-    {
-        return true;
-    }
-    let Some((stem, ext)) = name.rsplit_once('.') else {
-        return false;
-    };
-    if stem.is_empty() || ext.is_empty() || name.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return false;
-    }
-    let ext = ext.to_ascii_lowercase();
-    // A rotated log's number or date (`app.log.1`, `app.log.2026-12-17`);
-    // a host's last label with letters in it (`pg.k8s`, `db.dc1`) isn't one.
-    (ext.chars().all(|c| c.is_ascii_digit() || c == '-')
-        && ext.starts_with(|c: char| c.is_ascii_digit()))
-        || FILE_EXTENSIONS.contains(&ext.as_str())
-        || (low && DOMAIN_EXTENSIONS.contains(&ext.as_str()))
-}
-
-/// A `.pgpass`-shaped line's database and user fields are a log's or
-/// another file's, not a database and a role: a log level or a comment's
-/// tag where the database is (`WARNING:root:…`, `TODO:fix:…`), a time
-/// (`10:30:45 worker restarted`), a variable's assignment
-/// (`PATH=/usr/bin:/bin:…`) or a path where the role is. One signal of a
-/// [`listing`], never enough alone: a database may be called `LOG`.
-fn listing_fields(db: &str, user: &str) -> bool {
-    let small = |v: &str| (1..=2).contains(&v.len()) && v.chars().all(|c| c.is_ascii_digit());
-    LOG_WORDS.contains(&db)
-        || (small(db) && small(user))
-        || db.contains('=')
-        || user.starts_with('/')
+        || path_list
+        || date_hour
 }
 
 /// Could be an IPv6 address, written out (`2001:db8:0:0:0:0:0:1`, eight
@@ -3331,107 +3229,60 @@ mod tests {
         assert_eq!(out, "notes.txt:3:TODO:fix:<secret1>");
     }
 
-    /// A `.pgpass`-shaped line whose host and port are a file and a line
-    /// number (`grep -n`, ripgrep, a compiler, a log) has its value masked
-    /// in place, but the value isn't a known secret: a later text that
-    /// shows it alone shows it as written, and a call quoting it as the
-    /// model saw it isn't refused.
+    /// A `.pgpass`-shaped line that can only be a listing (`grep -n`,
+    /// ripgrep, a compiler, a log quoted with its place) has its value
+    /// masked in place, but the value isn't a known secret: a later text
+    /// that shows it alone shows it as written, and a call quoting it as
+    /// the model saw it isn't refused.
     #[test]
     fn a_file_position_line_is_not_a_known_secret() {
         for (line, later) in [
-            (
-                "app.log:12:ERROR:main: connection refused",
-                "connection refused",
-            ),
-            (
-                "notes.txt:3:TODO:fix: handle the timeout",
-                "handle the timeout",
-            ),
-            ("notes.txt:3:TODO:fix:abc", "abc"),
-            // ripgrep with a column, and a compiler.
+            // ripgrep with a column, and a compiler: a relative path.
             ("src/lib.rs:42:7:TODO: fix the parser", "fix the parser"),
             (
                 "src/main.c:12:5:warning:unused variable count",
                 "unused variable count",
             ),
             ("crates/a/src/x.rs:9:1:note:see here", "see here"),
-            // A log quoted with its place: a time in its fields.
-            (
-                "/var/log/app.log:120:10:30:45 worker restarted",
-                "45 worker restarted",
-            ),
-            (
-                "journal.txt:7:sshd:session: opened for user",
-                "opened for user",
-            ),
-            (
-                "Makefile:12:all:build: cargo build --release",
-                "cargo build --release",
-            ),
             (".env:3:LOG:LEVEL: debug only", "debug only"),
             // A line number no port can be.
             (
                 "build:70000:step:cargo: compiling crates",
                 "compiling crates",
             ),
-            ("README.MD.txt:4:a:b: plain words", "plain words"),
             // Among other words.
             ("match at src/x.rs:12:a:b:abcdef here", "abcdef"),
-            // Rotated, dated, compressed and extensionless logs.
-            (
-                "app.log.1:12:WARNING:root:disk almost full",
-                "disk almost full",
-            ),
-            (
-                "app.log.2026-12-17:12:WARNING:root:disk almost full",
-                "disk almost full",
-            ),
-            ("app.log.gz:3:ERROR:db:timeout", "timeout"),
-            (
-                "messages-20261214:88:WARNING:root:disk almost full",
-                "disk almost full",
-            ),
-            (
-                "/var/log/messages:12:INFO:worker:job finished",
-                "job finished",
-            ),
-            (
-                "/var/log/myapp/current:12:WARNING:root:disk almost full",
-                "disk almost full",
-            ),
-            (
-                "server.log.1:120:10:30:45 worker restarted",
-                "45 worker restarted",
-            ),
-            (
-                "/srv/app/logs/output:120:10:30:45 worker restarted",
-                "45 worker restarted",
-            ),
-            ("matched app.log.1:12:WARNING:root:full here", "full"),
-            // A log level where the database is, at a line number no
-            // server listens on, whatever the file.
-            (
-                "output:12:WARNING:root:disk almost full",
-                "disk almost full",
-            ),
             // grep's line from a colon-field file in /etc.
             ("/etc/subuid:1:alice:524288:65536", "65536"),
             ("/etc/subgid:3:alice:231072:65536", "65536"),
-            ("subuid:1:alice:524288:65536", "65536"),
-            ("web01:7:INFO:worker:job finished", "job finished"),
-            // Files whose extensions are domains, at a line no server
-            // listens on, and shapes no `.pgpass` line has.
-            ("worker.py:40:INFO:root:started", "started"),
-            ("worker.py:40:main:loop:started", "started"),
+            // Shapes no `.pgpass` line has in its fields: a path list, a
+            // URL, an RFC 3339 time split at its colons.
             (
                 "deploy.sh:3:PATH=/usr/bin:/bin:/usr/local/bin",
                 "/usr/local/bin",
             ),
             ("README.md:12:http://localhost:8080/health", "8080/health"),
             ("notes:9000:http://localhost:8080/health", "8080/health"),
-            ("prod.env:3:LOG:LEVEL:debug", "debug"),
-            ("Procfile:1:web:gunicorn:app", "app"),
-            ("Caddyfile:4:reverse_proxy:localhost:9000", "9000"),
+            (
+                "app.log:2048:2026-12-17T10:30:45Z level=error msg=timeout",
+                "45Z level=error msg=timeout",
+            ),
+            (
+                "output:12:2026-12-17T10:30:45Z worker restarted",
+                "45Z worker restarted",
+            ),
+            (
+                "current:120:2026-12-17T10:30:45.123Z disk almost full",
+                "45.123Z disk almost full",
+            ),
+            (
+                "nohup.out:3000:2026-12-17T10:30:45+01 job finished",
+                "45+01 job finished",
+            ),
+            (
+                "events.csv:2048:2026-12-17T10:30:45Z,login,alice",
+                "45Z,login,alice",
+            ),
         ] {
             let mut m = masker(Level::Standard);
             let out = m.mask(line);
@@ -3459,7 +3310,82 @@ mod tests {
         }
     }
 
-    /// Hosts that only look like files, or ports that could be ports,
+    /// Known limits: a listing that a real `.pgpass` line could also be
+    /// is taken for one, and its value stays a known secret for the
+    /// session (masked again wherever it shows, a call quoting it
+    /// refused). Every sign these lines show alone or together can be on
+    /// a real line (`pg.old:443:LOG:me:pw`), and a missed credential is
+    /// the worse mistake, so they over-mask:
+    ///
+    /// - a file name as the host, with or without a known extension, a
+    ///   rotated or dated log, a capitalised build file (`app.log`,
+    ///   `notes.txt`, `app.log.1`, `messages-20261214`, `Makefile`,
+    ///   `Procfile`, `worker.py`, `prod.env`, `output`, `web01`);
+    /// - an absolute log path (`/var/log/messages`): a socket directory
+    ///   may be anywhere;
+    /// - a small line number (`12`): a port may be anything;
+    /// - a log level or a comment's tag, in any case, where the database
+    ///   is (`ERROR`, `warning`, `TODO`): a database may be called that;
+    /// - a time of day without its date (`10:30:45 worker restarted`):
+    ///   a database `10` and a role `30` aren't impossible;
+    /// - a bare `subuid`, which a host may be called.
+    #[test]
+    fn a_listing_line_that_could_be_real_stays_known() {
+        for (line, value) in [
+            (
+                "app.log:12:ERROR:main: connection refused",
+                "connection refused",
+            ),
+            (
+                "notes.txt:3:TODO:fix: handle the timeout",
+                "handle the timeout",
+            ),
+            (
+                "/var/log/app.log:120:10:30:45 worker restarted",
+                "45 worker restarted",
+            ),
+            (
+                "journal.txt:7:sshd:session: opened for user",
+                "opened for user",
+            ),
+            (
+                "Makefile:12:all:build: cargo build --release",
+                "cargo build --release",
+            ),
+            ("README.MD.txt:4:a:b: plain words", "plain words"),
+            (
+                "app.log.1:12:WARNING:root:disk almost full",
+                "disk almost full",
+            ),
+            ("app.log.gz:3:ERROR:db:timeout", "timeout"),
+            (
+                "messages-20261214:88:warning:root:disk almost full",
+                "disk almost full",
+            ),
+            (
+                "/var/log/messages:12:INFO:worker:job finished",
+                "job finished",
+            ),
+            (
+                "output:12:WARNING:root:disk almost full",
+                "disk almost full",
+            ),
+            ("subuid:1:alice:524288:65536", "65536"),
+            ("web01:7:INFO:worker:job finished", "job finished"),
+            ("worker.py:40:INFO:root:started", "started"),
+            ("prod.env:3:LOG:LEVEL:debug", "debug"),
+            ("Procfile:1:web:gunicorn:app", "app"),
+            ("Caddyfile:4:reverse_proxy:localhost:9000", "9000"),
+        ] {
+            let mut m = masker(Level::Standard);
+            let out = m.mask(line);
+            assert!(!out.contains(value), "{line:?} -> {out:?}");
+            let later = m.mask(&format!("error: {value} (again)"));
+            assert!(!later.contains(value), "{line:?}, later {later:?}");
+        }
+    }
+
+    /// Hosts that only look like files, at any port, with any database,
     /// keep a `.pgpass` password known: a domain ending (`.rs`, `.sh`), a
     /// socket directory (`/var/run/postgresql`), a host with no dot.
     #[test]
@@ -3484,44 +3410,36 @@ mod tests {
         }
         let l = |h, p| listing_line(h, p, "app", "me");
         assert!(l("src/main.rs", "12"));
-        assert!(l("app.LOG", "1"));
+        assert!(l(".env", "3"));
         assert!(l("x", "65536"));
+        assert!(l("/etc/subuid", "1"));
         assert!(!l("x", "65535"));
         assert!(!l("x", "*"));
         assert!(!l("db.example.com", "5432"));
         assert!(!l("/run/postgresql", "5432"));
+        assert!(!l("/usr/local/var/postgres", "1"));
+        assert!(!l("/etc/postgresql", "5432"));
         assert!(!l("log", "1"));
-        assert!(l("app.log.1", "12"));
-        assert!(l("messages-20261214", "1"));
-        assert!(l("/var/log/messages", "1"));
-        assert!(l("Procfile", "1"));
-        assert!(l("worker.py", "40"));
-        assert!(!l("worker.py", "5432"));
-        assert!(!l("codevault.sh", "5432"));
-        assert!(!l("10.0.0.5", "5432"));
-        assert!(!l("/var/run/postgresql", "5432"));
-        assert!(l("/etc/subuid", "1"));
-        // One sign alone is not enough: a real host may look like a file,
-        // and a real database may be called LOG.
-        assert!(!l("app.log", "5432"));
-        assert!(!l("pg.k8s", "5432"));
-        assert!(!l("10.0.0.05", "5432"));
-        assert!(!listing_line("db", "5432", "LOG", "me"));
-        assert!(listing_line("db", "12", "LOG", "me"));
-        assert!(listing_line("app.log", "5432", "LOG", "me"));
+        assert!(!l("app.log", "12"));
+        assert!(!l("app.log.1", "12"));
+        assert!(!l("worker.py", "40"));
+        assert!(!l("db.firma.pl", "443"));
+        assert!(!l("pg.old", "443"));
+        assert!(!l("/var/log/messages", "1"));
         assert!(listing_line("notes", "9000", "http", "//localhost"));
-        assert!(!file_shaped("pg.k8s", false));
-        assert!(!file_shaped("db.prod-eu", true));
-        assert!(!file_shaped("postgres.node-1", true));
-        assert!(!file_shaped("10.0.0.05", true));
-        assert!(file_shaped("app.log.1", false));
-        assert!(file_shaped("app.log.2026-12-17", false));
-        assert!(listing_fields("WARNING", "root"));
-        assert!(listing_fields("10", "30"));
-        assert!(listing_fields("http", "//localhost"));
-        assert!(listing_fields("PATH=/usr/bin", "/bin"));
-        assert!(!listing_fields("app", "me"));
-        assert!(!listing_fields("*", "*"));
+        assert!(listing_line("x", "3", "PATH=/usr/bin", "/bin"));
+        assert!(listing_line("app.log", "2048", "2026-12-17T10", "30"));
+        assert!(listing_line("x", "5432", "2026-12-17t23", "59"));
+        assert!(!listing_line("db", "12", "LOG", "me"));
+        assert!(!listing_line("app.log", "5432", "LOG", "me"));
+        assert!(!listing_line("pg.old", "443", "LOG", "me"));
+        assert!(!listing_line("x", "12", "10", "30"));
+        assert!(!listing_line("x", "12", "2026-12-17T10", "me"));
+        assert!(!listing_line("x", "12", "2026-12-17", "30"));
+        assert!(!listing_line("x", "12", "a=/b", "/c"));
+        assert!(!listing_line("x", "12", "PATH=bin", "/c"));
+        assert!(!listing_line("x", "12", "PATH=/usr/bin", "bin"));
+        assert!(!listing_line("x", "12", "http", "/localhost"));
     }
 
     /// A huge periodic value (`aaaa…`, `PASS=PASS=…`, a run of
