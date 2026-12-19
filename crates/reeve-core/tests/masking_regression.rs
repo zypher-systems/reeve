@@ -1688,3 +1688,66 @@ fn a_pgpass_password_seen_first_on_a_grep_line_is_known_in_every_spelling() {
         }
     }
 }
+
+/// A real `.pgpass` host or database that only looks like a grep or log
+/// line's in one field keeps its password known: an internal DNS name
+/// whose last label has a digit or a hyphen (`pg.k8s`, `db.dc1`,
+/// `db.prod-eu`, `postgres.node-1`, `pg-2.k3s`), a name a log file has
+/// too (`syslog`), a date suffix, a file-like extension (`pg.old`), an
+/// address with a leading zero, a socket directory under a log
+/// directory, and a database called `LOG`. Read alone, numbered, or as
+/// one line of several.
+#[test]
+fn a_pgpass_host_that_looks_like_a_file_keeps_its_password_known() {
+    for (line, pw) in [
+        ("pg.k8s:5432:app:me:Kq7wZ2mX", "Kq7wZ2mX"),
+        ("db.dc1:5432:app:me:Kq7wZ2mX", "Kq7wZ2mX"),
+        ("db.prod-eu:5432:app:me:Kq7wZ2mX", "Kq7wZ2mX"),
+        ("pg-2.k3s:5432:app:me:Zz9yY8xX", "Zz9yY8xX"),
+        (
+            "postgres.node-1:*:*:me:correct horse battery",
+            "correct horse battery",
+        ),
+        ("syslog:5432:rsyslog:rsyslog:Kq7wZ2mX", "Kq7wZ2mX"),
+        ("restore-20261214:5432:app:me:Kq7wZ2mX", "Kq7wZ2mX"),
+        ("pg.old:5432:app:me:Kq7wZ2mX", "Kq7wZ2mX"),
+        ("10.0.0.05:5432:app:me:Kq7wZ2mX", "Kq7wZ2mX"),
+        ("/var/log/postgresql:5432:app:me:Kq7wZ2mX", "Kq7wZ2mX"),
+        ("db:5432:LOG:me:Kq7wZ2mX", "Kq7wZ2mX"),
+        ("app.log:5432:app:me:Kq7wZ2mX", "Kq7wZ2mX"),
+    ] {
+        for read in [
+            line.to_string(),
+            format!("{line}\n"),
+            format!("     1\t{line}\n"),
+            format!("pg.local:5432:app:me:Ab3dE6gH\n{line}\n"),
+        ] {
+            let mut m = masker();
+            let out = m.mask(&read);
+            check("a .pgpass line with a file-like host", pw, &out);
+            for later in [
+                format!("echo {pw} | psql\n"),
+                format!("     1\t{pw}\n"),
+                format!("login failed for ({pw})"),
+            ] {
+                let shown = m.mask(&later);
+                check(
+                    &format!("a .pgpass password read later (after {line:?})"),
+                    pw,
+                    &shown,
+                );
+                let call = AssistantToolCall {
+                    id: "c1".into(),
+                    name: "shell".into(),
+                    arguments: serde_json::json!({ "command": format!("echo '{shown}'") })
+                        .to_string(),
+                };
+                if m.restore_call(&call).is_ok() {
+                    panic!(
+                        "MASKING-REGRESSION: a call quoting a .pgpass password isn't refused: {shown} (after {line:?})"
+                    );
+                }
+            }
+        }
+    }
+}

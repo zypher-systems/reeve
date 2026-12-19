@@ -230,7 +230,7 @@ static NETRC: LazyLock<Regex> = LazyLock::new(|| {
 /// has a field too many and isn't one. As a word among others (a log line
 /// quoting it) it ends at the next space. `h`/`n` are its host and port,
 /// `pw` its password (`1` on a line of its own, `2` among other words):
-/// see [`file_position`] for when it is only masked in place.
+/// see [`listing_line`] for when it is only masked in place.
 static PGPASS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?m)^(?:[ \t]*[0-9]+(?:  |\t|:))?[+\-]?",
@@ -591,8 +591,8 @@ impl Masker {
                     let field = |a: &str, b: &str| caps.name(a).or_else(|| caps.name(b));
                     let m = field("pw1", "pw2").unwrap_or_else(|| caps.get(0).unwrap());
                     let f = |a, b| field(a, b).map_or("", |m| m.as_str());
-                    listing = file_position(f("h1", "h2"), f("n1", "n2"))
-                        || listing_fields(f("d1", "d2"), f("u1", "u2"));
+                    listing =
+                        listing_line(f("h1", "h2"), f("n1", "n2"), f("d1", "d2"), f("u1", "u2"));
                     (m.start(), m.end(), quote_before(text, m.start()))
                 }
                 Rule::First | Rule::Url => {
@@ -647,7 +647,7 @@ impl Masker {
                 // Every credential a rule accepts is looked for later,
                 // a `.pgpass` passphrase with spaces included. Only a
                 // `.pgpass`-shaped line whose host and port are a file
-                // and a line number ([`file_position`]:
+                // and a line number ([`listing_line`]:
                 // `app.log:12:ERROR:main: refused`, grep's output, not a
                 // credential), a URL password of only letters that
                 // repeats its user name (`nginx:nginx@`, a service's
@@ -1795,7 +1795,7 @@ enum Rule {
     /// The first group that took part, or the whole match.
     First,
     /// A `.pgpass` password: its `pw` group, and one on a line whose
-    /// host and port are a file and a line number ([`file_position`]) is
+    /// host and port are a file and a line number ([`listing_line`]) is
     /// found only by its context.
     Pgpass,
     /// A URL's password: the first group, and one of only letters that
@@ -2199,7 +2199,9 @@ fn ipv4_masked(v: &str, strict: bool) -> bool {
 }
 
 /// File names grep, a compiler, a linter or a log reader print before a
-/// line number, with no extension to tell them by.
+/// line number, with no extension to tell them by. The colon-field files
+/// in `/etc` (`subuid`, `subgid`, `group`) are here too: grep's line from
+/// one has the five fields of a `.pgpass` line.
 const FILE_NAMES: &[&str] = &[
     "Makefile",
     "GNUmakefile",
@@ -2219,11 +2221,17 @@ const FILE_NAMES: &[&str] = &[
     "syslog",
     "maillog",
     "dmesg",
+    "subuid",
+    "subgid",
+    "passwd",
+    "group",
+    "shadow",
+    "gshadow",
 ];
 
-/// File extensions that are no top-level domain, so a host name never
-/// ends in one. Those that are one (`.rs`, `.py`, `.sh`, `.md`, `.pl`,
-/// `.cc`, `.so`, `.tf`, `.fish`, `.java`, `.swift`) are in
+/// File extensions that are no top-level domain, so a public host name
+/// never ends in one. Those that are one (`.rs`, `.py`, `.sh`, `.md`,
+/// `.pl`, `.cc`, `.so`, `.tf`, `.fish`, `.java`, `.swift`) are in
 /// [`DOMAIN_EXTENSIONS`] instead: `db.example.rs` is a host.
 const FILE_EXTENSIONS: &[&str] = &[
     "log", "txt", "out", "err", "c", "h", "cpp", "hpp", "cxx", "hh", "js", "mjs", "cjs", "ts",
@@ -2234,11 +2242,15 @@ const FILE_EXTENSIONS: &[&str] = &[
 ];
 
 /// File extensions that are also top-level domains: a host may end in
-/// one (`codevault.sh`), so only a port no PostgreSQL server listens on,
-/// under 1024, makes one a file and a line number (`worker.py:40:`).
+/// one (`codevault.sh`), so one counts as a file's only at a port no
+/// PostgreSQL server listens on, under 1024 (`worker.py:40:`).
 const DOMAIN_EXTENSIONS: &[&str] = &[
     "py", "sh", "md", "rs", "pl", "cc", "so", "tf", "fish", "java", "swift", "ps", "ex", "zig",
 ];
+
+/// Directories whose files grep and log readers show, and where no
+/// PostgreSQL socket lives: an absolute host under one is a file.
+const FILE_DIRS: &[&str] = &["/etc/", "/proc/", "/sys/", "/usr/", "/boot/"];
 
 /// Words a log or a code comment puts where `.pgpass` has a database
 /// name, written in capitals as logs write them (`WARNING:root:…`,
@@ -2249,45 +2261,71 @@ const LOG_WORDS: &[&str] = &[
     "BUG",
 ];
 
-/// A `.pgpass`-shaped line's host and port are a file and a line number
-/// (`grep -n`, ripgrep, a compiler, a log quoted with its place), not a
-/// server: its value is masked where it is, but isn't a known secret
-/// looked for in every later text, so prose (`app.log:12:ERROR:main:
-/// connection refused`) doesn't stay masked, and quoting it isn't
-/// refused, for the rest of the session. It is when
+/// A `.pgpass`-shaped line is a listing (`grep -n`, ripgrep, a compiler,
+/// a log quoted with its place), not a `.pgpass` entry: its value is
+/// masked where it is, but isn't a known secret looked for in every
+/// later text, so prose (`app.log:12:ERROR:main: connection refused`)
+/// doesn't stay masked, and quoting it isn't refused, for the rest of
+/// the session.
 ///
-/// - the port is over 65535 (no port is; a line number can be);
-/// - the host has a `/` and doesn't start with one (`src/main.rs`): a
+/// A credential missed later is the worse mistake, and a real `.pgpass`
+/// host may be almost any name (`pg.k8s`, `syslog`, `pg.old`,
+/// `/var/log/postgresql`, a database called `LOG`). So no single field
+/// that only looks like a file's decides. One that no `.pgpass` line can
+/// have does:
+///
+/// - a port over 65535 (no port is; a line number can be);
+/// - a host with a `/` that doesn't start with one (`src/main.rs`): a
 ///   host name has none, and a socket directory, the only other host
 ///   `.pgpass` takes, is an absolute path;
-/// - the host is an absolute path through a `log` or `logs` directory
-///   (`/var/log/messages`, `/srv/app/logs/output`): no socket's place;
-/// - the host starts with a `.` (`.env`): no host name does;
+/// - a host that starts with a `.` (`.env`): no host name does;
+/// - a URL where the database and user are (`http://localhost:8080`).
+///
+/// Otherwise it takes two of these, each of which a real line may have
+/// alone:
+///
+/// - the host looks like a file ([`file_shaped`]);
+/// - the port is a number under 1024, where no PostgreSQL server
+///   listens but a line number often is;
+/// - the database and user are a log's ([`listing_fields`]).
+fn listing_line(host: &str, port: &str, db: &str, user: &str) -> bool {
+    let line = port.parse::<u32>().ok();
+    let url = user.starts_with("//")
+        && !db.is_empty()
+        && db
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if line.is_some_and(|n| n > 65_535)
+        || host.starts_with('.')
+        || (host.contains('/') && !host.starts_with('/'))
+        || url
+    {
+        return true;
+    }
+    let low = line.is_some_and(|n| n < 1024);
+    let signals = [file_shaped(host, low), low, listing_fields(db, user)];
+    signals.into_iter().filter(|&s| s).count() >= 2
+}
+
+/// A host that looks like a file grep or a log reader names (one signal
+/// of a [`listing_line`], never enough alone):
+///
+/// - an absolute path through a `log` or `logs` directory
+///   (`/var/log/messages`) or under one of [`FILE_DIRS`] (`/etc/subuid`);
 /// - its last part (after any `/`) is a file name in [`FILE_NAMES`] or
 ///   one shaped like them (`Procfile`, `Caddyfile`), or a rotated log
-///   (`messages-20261214`, `app.log.1`, `app.log.2026-12-17`: a host
-///   name's last part is letters, unless it's an IPv4 address);
-/// - it ends in one of [`FILE_EXTENSIONS`], none of which is a top-level
-///   domain (`app.log`, `app.log.gz`, `prod.env`), or in one of
-///   [`DOMAIN_EXTENSIONS`] with a port under 1024 (`worker.py:40`).
+///   (`messages-20261214`, `app.log.1`, `app.log.2026-12-17`);
+/// - it ends in one of [`FILE_EXTENSIONS`] (`app.log`, `prod.env`), or
+///   in one of [`DOMAIN_EXTENSIONS`] when `low`, the port, is under 1024
+///   (`worker.py:40`).
 ///
-/// [`listing_fields`] reads the two fields after them. Anything else is
-/// read as a real `.pgpass` line and its password is known from then on,
-/// a passphrase or a short word alike: a credential missed later is the
-/// worse mistake. So `codevault.sh:5432:…` and `web01:8080:GET:200:…`
-/// still register.
-fn file_position(host: &str, port: &str) -> bool {
-    let line = port.parse::<u32>().ok();
-    if line.is_some_and(|n| n > 65_535) {
-        return true;
-    }
-    if host.starts_with('.') || (host.contains('/') && !host.starts_with('/')) {
-        return true;
-    }
+/// An address of only digits and dots (`10.0.0.05`) is none of these.
+fn file_shaped(host: &str, low: bool) -> bool {
     if host.starts_with('/')
-        && host
-            .split('/')
-            .any(|p| p.eq_ignore_ascii_case("log") || p.eq_ignore_ascii_case("logs"))
+        && (FILE_DIRS.iter().any(|d| host.starts_with(d))
+            || host
+                .split('/')
+                .any(|p| p.eq_ignore_ascii_case("log") || p.eq_ignore_ascii_case("logs")))
     {
         return true;
     }
@@ -2312,22 +2350,24 @@ fn file_position(host: &str, port: &str) -> bool {
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return false;
     };
-    if stem.is_empty() || ext.is_empty() || name.parse::<std::net::Ipv4Addr>().is_ok() {
+    if stem.is_empty() || ext.is_empty() || name.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return false;
     }
     let ext = ext.to_ascii_lowercase();
-    // A top-level domain is letters (or `xn--…`): `app.log.1` isn't one.
-    (!ext.starts_with("xn--") && !ext.chars().all(|c| c.is_ascii_alphabetic()))
+    // A rotated log's number or date (`app.log.1`, `app.log.2026-12-17`);
+    // a host's last label with letters in it (`pg.k8s`, `db.dc1`) isn't one.
+    (ext.chars().all(|c| c.is_ascii_digit() || c == '-')
+        && ext.starts_with(|c: char| c.is_ascii_digit()))
         || FILE_EXTENSIONS.contains(&ext.as_str())
-        || (DOMAIN_EXTENSIONS.contains(&ext.as_str()) && line.is_some_and(|n| n < 1024))
+        || (low && DOMAIN_EXTENSIONS.contains(&ext.as_str()))
 }
 
-/// A `.pgpass`-shaped line whose database and user fields are a log's or
+/// A `.pgpass`-shaped line's database and user fields are a log's or
 /// another file's, not a database and a role: a log level or a comment's
 /// tag where the database is (`WARNING:root:…`, `TODO:fix:…`), a time
 /// (`10:30:45 worker restarted`), a variable's assignment
-/// (`PATH=/usr/bin:/bin:…`) or a URL (`http://localhost:8080/…`). Like
-/// [`file_position`], its value is masked only in place.
+/// (`PATH=/usr/bin:/bin:…`) or a path where the role is. One signal of a
+/// [`listing`], never enough alone: a database may be called `LOG`.
 fn listing_fields(db: &str, user: &str) -> bool {
     let small = |v: &str| (1..=2).contains(&v.len()) && v.chars().all(|c| c.is_ascii_digit());
     LOG_WORDS.contains(&db)
@@ -3368,11 +3408,16 @@ mod tests {
                 "45 worker restarted",
             ),
             ("matched app.log.1:12:WARNING:root:full here", "full"),
-            // A log level where the database is, whatever the file.
+            // A log level where the database is, at a line number no
+            // server listens on, whatever the file.
             (
-                "output:5432:WARNING:root:disk almost full",
+                "output:12:WARNING:root:disk almost full",
                 "disk almost full",
             ),
+            // grep's line from a colon-field file in /etc.
+            ("/etc/subuid:1:alice:524288:65536", "65536"),
+            ("/etc/subgid:3:alice:231072:65536", "65536"),
+            ("subuid:1:alice:524288:65536", "65536"),
             ("web01:7:INFO:worker:job finished", "job finished"),
             // Files whose extensions are domains, at a line no server
             // listens on, and shapes no `.pgpass` line has.
@@ -3437,23 +3482,40 @@ mod tests {
             let later = m.mask(&format!("({pw})"));
             assert!(!later.contains(pw), "{line:?}, later {later:?}");
         }
-        assert!(file_position("src/main.rs", "12"));
-        assert!(file_position("app.LOG", "1"));
-        assert!(file_position("x", "65536"));
-        assert!(!file_position("x", "65535"));
-        assert!(!file_position("x", "*"));
-        assert!(!file_position("db.example.com", "5432"));
-        assert!(!file_position("/run/postgresql", "5432"));
-        assert!(!file_position("log", "1"));
-        assert!(file_position("app.log.1", "12"));
-        assert!(file_position("messages-20261214", "1"));
-        assert!(file_position("/var/log/messages", "1"));
-        assert!(file_position("Procfile", "1"));
-        assert!(file_position("worker.py", "40"));
-        assert!(!file_position("worker.py", "5432"));
-        assert!(!file_position("codevault.sh", "5432"));
-        assert!(!file_position("10.0.0.5", "5432"));
-        assert!(!file_position("/var/run/postgresql", "5432"));
+        let l = |h, p| listing_line(h, p, "app", "me");
+        assert!(l("src/main.rs", "12"));
+        assert!(l("app.LOG", "1"));
+        assert!(l("x", "65536"));
+        assert!(!l("x", "65535"));
+        assert!(!l("x", "*"));
+        assert!(!l("db.example.com", "5432"));
+        assert!(!l("/run/postgresql", "5432"));
+        assert!(!l("log", "1"));
+        assert!(l("app.log.1", "12"));
+        assert!(l("messages-20261214", "1"));
+        assert!(l("/var/log/messages", "1"));
+        assert!(l("Procfile", "1"));
+        assert!(l("worker.py", "40"));
+        assert!(!l("worker.py", "5432"));
+        assert!(!l("codevault.sh", "5432"));
+        assert!(!l("10.0.0.5", "5432"));
+        assert!(!l("/var/run/postgresql", "5432"));
+        assert!(l("/etc/subuid", "1"));
+        // One sign alone is not enough: a real host may look like a file,
+        // and a real database may be called LOG.
+        assert!(!l("app.log", "5432"));
+        assert!(!l("pg.k8s", "5432"));
+        assert!(!l("10.0.0.05", "5432"));
+        assert!(!listing_line("db", "5432", "LOG", "me"));
+        assert!(listing_line("db", "12", "LOG", "me"));
+        assert!(listing_line("app.log", "5432", "LOG", "me"));
+        assert!(listing_line("notes", "9000", "http", "//localhost"));
+        assert!(!file_shaped("pg.k8s", false));
+        assert!(!file_shaped("db.prod-eu", true));
+        assert!(!file_shaped("postgres.node-1", true));
+        assert!(!file_shaped("10.0.0.05", true));
+        assert!(file_shaped("app.log.1", false));
+        assert!(file_shaped("app.log.2026-12-17", false));
         assert!(listing_fields("WARNING", "root"));
         assert!(listing_fields("10", "30"));
         assert!(listing_fields("http", "//localhost"));
