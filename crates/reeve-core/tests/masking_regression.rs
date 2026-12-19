@@ -1842,6 +1842,13 @@ fn a_pgpass_line_with_a_prefix_glued_to_its_host_keeps_its_password_known() {
         ".pgpass-db.example.com:5432:app:me:Kq7wZ2mXb9",
         "config/pgpass-db.example.com:5432:app:me:Kq7wZ2mXb9",
         "config/pgpass-3-/run/postgresql:6432:app:me:Kq7wZ2mXb9",
+        // A real line shown from inside its host: a hard-wrapped
+        // capture, a read that starts mid-line.
+        ".example.com:5432:app:me:Kq7wZ2mXb9",
+        ".internal:5432:app:me:Kq7wZ2mXb9",
+        "run/postgresql:5432:app:me:Kq7wZ2mXb9",
+        "home/alice/.local/pg:5432:app:me:Kq7wZ2mXb9",
+        "tgresql/sockets/main/run:*:*:postgres:Kq7wZ2mXb9",
     ] {
         for read in [
             line.to_string(),

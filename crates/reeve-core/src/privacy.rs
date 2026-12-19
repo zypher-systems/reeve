@@ -2219,10 +2219,6 @@ const ETC_COLON_FILES: &[&str] = &["passwd", "group", "shadow", "gshadow", "subu
 /// decides. Only what no `.pgpass` line in a real deployment has does:
 ///
 /// - a port over 65535 (no port is; a line number can be);
-/// - a host that is a relative path or starts with a `.` (`src/main.rs`,
-///   `.env`), spelled as [`file_host`] says: a host name has neither,
-///   and a socket directory, the only other host `.pgpass` takes, is an
-///   absolute path;
 /// - a host that can't be a directory: one of the colon-field files in
 ///   `/etc` ([`ETC_COLON_FILES`]);
 /// - a URL where the database and user are (`http://localhost:8080`);
@@ -2265,38 +2261,7 @@ fn listing_line(host: &str, port: &str, db: &str, user: &str) -> bool {
     let etc_file = host
         .strip_prefix("/etc/")
         .is_some_and(|f| ETC_COLON_FILES.contains(&f));
-    port.parse::<u32>().is_ok_and(|n| n > 65_535)
-        || file_host(host)
-        || etc_file
-        || url
-        || path_list
-        || date_hour
-}
-
-/// A host that only a listing's file can be: a relative path
-/// (`src/main.rs`) or a name after one `.` (`.env`).
-///
-/// The host is as the pattern took it, which keeps whatever is glued in
-/// front of a real host: a quote or a `NAME=` in a command or a YAML
-/// value (`'/run/postgresql`, `PGLINE=/run/postgresql`), the `N-` or
-/// `file-` grep and ripgrep put before a context line
-/// (`3-/run/postgresql`, `.pgpass-db.example.com`,
-/// `config/pgpass-db.example.com`), a `\` escaping a socket directory's
-/// first `/`, a `...` cutting a line short. So the host must be spelled
-/// only with a plain file path's letters, digits, `_`, `.` and `/`, start
-/// with a letter, a digit, `_` or one `.` before one of those, and have
-/// no `-`, which every grep context prefix ends with. Anything else is
-/// read as a real host with something before it.
-fn file_host(host: &str) -> bool {
-    let first = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-    let mut chars = host.chars();
-    let lead = chars.next();
-    let starts = first(lead) || (lead == Some('.') && first(chars.next()));
-    starts
-        && (host.starts_with('.') || host.contains('/'))
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/'))
+    port.parse::<u32>().is_ok_and(|n| n > 65_535) || etc_file || url || path_list || date_hour
 }
 
 /// Could be an IPv6 address, written out (`2001:db8:0:0:0:0:0:1`, eight
@@ -3262,21 +3227,11 @@ mod tests {
     #[test]
     fn a_file_position_line_is_not_a_known_secret() {
         for (line, later) in [
-            // ripgrep with a column, and a compiler: a relative path.
-            ("src/lib.rs:42:7:TODO: fix the parser", "fix the parser"),
-            (
-                "src/main.c:12:5:warning:unused variable count",
-                "unused variable count",
-            ),
-            ("crates/a/src/x.rs:9:1:note:see here", "see here"),
-            (".env:3:LOG:LEVEL: debug only", "debug only"),
             // A line number no port can be.
             (
                 "build:70000:step:cargo: compiling crates",
                 "compiling crates",
             ),
-            // Among other words.
-            ("match at src/x.rs:12:a:b:abcdef here", "abcdef"),
             // grep's line from a colon-field file in /etc.
             ("/etc/subuid:1:alice:524288:65536", "65536"),
             ("/etc/subgid:3:alice:231072:65536", "65536"),
@@ -3354,11 +3309,10 @@ mod tests {
     /// - a time of day without its date (`10:30:45 worker restarted`):
     ///   a database `10` and a role `30` aren't impossible;
     /// - a bare `subuid`, which a host may be called;
-    /// - a relative or dot-led file whose name has a `-` or anything but
-    ///   letters, digits, `_`, `.` and `/` (`src/my-mod.rs`,
-    ///   `.pgpass-3-…`, `docs/a+b.md`), or that starts with `..`: grep's
-    ///   context lines, a quote, a `NAME=` or a `...` glued before a real
-    ///   host look the same ([`file_host`]).
+    /// - a relative or dot-led path as the host (`src/lib.rs`, `.env`,
+    ///   `../src/main.rs`): a real line shown from inside its host (a
+    ///   hard-wrapped capture, a read that starts mid-line, grep's
+    ///   context prefix or a quote glued in front) has that shape too.
     #[test]
     fn a_listing_line_that_could_be_real_stays_known() {
         for (line, value) in [
@@ -3410,6 +3364,15 @@ mod tests {
             (".env-example:3:LOG:LEVEL:debug", "debug"),
             ("docs/a+b.md:4:a:b: plain words", "plain words"),
             ("../src/main.rs:4:a:b: plain words", "plain words"),
+            ("src/lib.rs:42:7:TODO: fix the parser", "fix the parser"),
+            (
+                "src/main.c:12:5:warning:unused variable count",
+                "unused variable count",
+            ),
+            ("crates/a/src/x.rs:9:1:note:see here", "see here"),
+            (".env:3:LOG:LEVEL: debug only", "debug only"),
+            ("./src/x.rs:12:a:b: plain words", "plain words"),
+            ("match at src/x.rs:12:a:b:abcdef here", "abcdef"),
         ] {
             let mut m = masker(Level::Standard);
             let out = m.mask(line);
@@ -3443,8 +3406,8 @@ mod tests {
             assert!(!later.contains(pw), "{line:?}, later {later:?}");
         }
         let l = |h, p| listing_line(h, p, "app", "me");
-        assert!(l("src/main.rs", "12"));
-        assert!(l(".env", "3"));
+        assert!(!l("src/main.rs", "12"));
+        assert!(!l(".env", "3"));
         assert!(l("x", "65536"));
         assert!(l("/etc/subuid", "1"));
         assert!(!l("x", "65535"));
@@ -3460,8 +3423,11 @@ mod tests {
         assert!(!l("db.firma.pl", "443"));
         assert!(!l("pg.old", "443"));
         assert!(!l("/var/log/messages", "1"));
-        assert!(l("src/main_2.rs", "12"));
-        assert!(l("._x", "3"));
+        assert!(!l("src/main_2.rs", "12"));
+        assert!(!l("._x", "3"));
+        // A real line shown from inside its host.
+        assert!(!l(".example.com", "5432"));
+        assert!(!l("run/postgresql", "5432"));
         // Something glued before a real host: a quote, `NAME=`, an
         // escaped `/`, grep's context prefix, an ellipsis.
         for host in [
