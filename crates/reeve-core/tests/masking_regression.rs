@@ -1630,3 +1630,61 @@ fn a_real_pgpass_read_keeps_every_password_known() {
         }
     }
 }
+
+/// A password a grep or log line showed first (masked there only in
+/// place) and a real `.pgpass` line showed after is known in every
+/// spelling the real line registers: unescaped (`a\:b` read back as
+/// `a:b`), percent-decoded (`%40` as `@`), and trimmed of the spaces
+/// before it, not only as the line wrote it.
+#[test]
+fn a_pgpass_password_seen_first_on_a_grep_line_is_known_in_every_spelling() {
+    for (grep, real, spelled) in [
+        (
+            r"notes.txt:3:TODO:fix: a\:bQw9",
+            r"db:5432:app:me: a\:bQw9",
+            "a:bQw9",
+        ),
+        (
+            r"notes.txt:3:TODO:fix:Kq7\:wZ2mX",
+            r"db.example.com:5432:app:me:Kq7\:wZ2mX",
+            "Kq7:wZ2mX",
+        ),
+        (
+            r"notes.txt:3:TODO:fix: Kq7\:wZ2mX",
+            r"db.example.com:5432:app:me: Kq7\:wZ2mX",
+            "Kq7:wZ2mX",
+        ),
+        (
+            "notes.txt:3:TODO:fix:Kq7%40wZ2mX",
+            "db.example.com:5432:app:me:Kq7%40wZ2mX",
+            "Kq7@wZ2mX",
+        ),
+    ] {
+        let mut m = masker();
+        m.mask(grep);
+        let out = m.mask(real);
+        check("a .pgpass line after a grep line", spelled, &out);
+        for later in [
+            spelled.to_string(),
+            format!("({spelled})"),
+            format!("     1\t{spelled}\n"),
+        ] {
+            let shown = m.mask(&later);
+            check(
+                "a .pgpass password first seen on a grep line, read later",
+                spelled,
+                &shown,
+            );
+            let call = AssistantToolCall {
+                id: "c1".into(),
+                name: "shell".into(),
+                arguments: serde_json::json!({ "command": format!("echo '{shown}'") }).to_string(),
+            };
+            if m.restore_call(&call).is_ok() {
+                panic!(
+                    "MASKING-REGRESSION: a call quoting a .pgpass password first seen on a grep line isn't refused: {shown} (after {grep:?}, {real:?})"
+                );
+            }
+        }
+    }
+}

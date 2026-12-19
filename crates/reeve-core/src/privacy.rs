@@ -234,9 +234,9 @@ static NETRC: LazyLock<Regex> = LazyLock::new(|| {
 static PGPASS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?m)^(?:[ \t]*[0-9]+(?:  |\t|:))?[+\-]?",
-        r"(?P<h1>(?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*):(?P<n1>[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
+        r"(?P<h1>(?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*):(?P<n1>[0-9]{1,5}|\*):(?P<d1>(?:[^:\s\\]|\\.)+):(?P<u1>(?:[^:\s\\]|\\.)+):",
         r"(?P<pw1>[ \t]*(?:[^:\\\s]|\\[^\n])(?:(?:[^:\\\n]|\\[^\n])*(?:[^:\\\s]|\\[^\n]))?)[ \t]*\r?$",
-        r"|[ \t](?P<h2>(?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*):(?P<n2>[0-9]{1,5}|\*):(?:[^:\s\\]|\\.)+:(?:[^:\s\\]|\\.)+:",
+        r"|[ \t](?P<h2>(?:[^:\s#\\]|\\.)*(?:[^:\s#0-9\\]|\\.)(?:[^:\s#\\]|\\.)*):(?P<n2>[0-9]{1,5}|\*):(?P<d2>(?:[^:\s\\]|\\.)+):(?P<u2>(?:[^:\s\\]|\\.)+):",
         r"(?P<pw2>(?:[^:\s\\]|\\.)+)(?:[ \t]|$)"
     ))
     .unwrap()
@@ -322,6 +322,11 @@ pub struct Masker {
     /// known-secret pass masked that wasn't an entry yet: pieces of known
     /// secrets, which those find again.
     context_only: HashSet<usize>,
+    /// While a rule's match is being registered, every secret entry it
+    /// made or found again: its value and all its other spellings, so a
+    /// match that is a credential can take every one of them out of
+    /// [`context_only`](Self::context_only) together.
+    touched: Option<Vec<usize>>,
 }
 
 /// The secrets the known-value pass looks for.
@@ -438,6 +443,7 @@ impl Masker {
             counts: HashMap::new(),
             known: Known::default(),
             context_only: HashSet::new(),
+            touched: None,
         };
         m.register_names();
         m
@@ -482,6 +488,7 @@ impl Masker {
             _ => real.to_string(),
         };
         if let Some(&i) = self.by_real.get(&(kind, key.clone())) {
+            self.touch(kind, i);
             return self.entries[i].placeholder.clone();
         }
         let placeholder = match kind {
@@ -505,6 +512,7 @@ impl Masker {
         };
         if let Some(&i) = self.by_placeholder.get(&placeholder) {
             self.by_real.insert((kind, key), i);
+            self.touch(kind, i);
             return placeholder;
         }
         *self.counts.entry(kind).or_default() += 1;
@@ -516,6 +524,7 @@ impl Masker {
         let i = self.entries.len() - 1;
         self.by_real.insert((kind, key), i);
         self.by_placeholder.insert(placeholder.clone(), i);
+        self.touch(kind, i);
         // A secret over several lines (a private key) is read back a line
         // at a time, with a number or a diff's `+` before each: each line
         // is known on its own too.
@@ -528,6 +537,16 @@ impl Masker {
             }
         }
         placeholder
+    }
+
+    /// Notes a secret entry a rule's match made or found again
+    /// ([`touched`](Self::touched)).
+    fn touch(&mut self, kind: Kind, i: usize) {
+        if kind == Kind::Secret
+            && let Some(t) = self.touched.as_mut()
+        {
+            t.push(i);
+        }
     }
 
     /// Replace each match (or its first group) that `keep` accepts.
@@ -571,10 +590,9 @@ impl Masker {
                 Rule::Pgpass => {
                     let field = |a: &str, b: &str| caps.name(a).or_else(|| caps.name(b));
                     let m = field("pw1", "pw2").unwrap_or_else(|| caps.get(0).unwrap());
-                    listing = file_position(
-                        field("h1", "h2").map_or("", |h| h.as_str()),
-                        field("n1", "n2").map_or("", |n| n.as_str()),
-                    );
+                    let f = |a, b| field(a, b).map_or("", |m| m.as_str());
+                    listing = file_position(f("h1", "h2"), f("n1", "n2"))
+                        || listing_fields(f("d1", "d2"), f("u1", "u2"));
                     (m.start(), m.end(), quote_before(text, m.start()))
                 }
                 Rule::First | Rule::Url => {
@@ -605,6 +623,9 @@ impl Masker {
                 v.to_string()
             };
             let fresh = self.entries.len();
+            if kind == Kind::Secret {
+                self.touched = Some(Vec::new());
+            }
             let p = self.placeholder(kind, &real);
             out.push_str(&p);
             if kind == Kind::Secret {
@@ -664,16 +685,21 @@ impl Masker {
                     || listing
                     || (matches!(rule, Rule::Url)
                         && (repeats_user(&real) || head.as_deref().is_some_and(repeats_user)));
+                let touched = self.touched.take().unwrap_or_default();
                 if context_only {
                     self.context_only.extend(fresh..self.entries.len());
-                } else if let Some(&i) = self.by_real.get(&(Kind::Secret, real.clone()))
-                    && self.context_only.remove(&i)
-                {
+                } else {
                     // Found by a rule that isn't context-only (an
-                    // assignment after `nginx:nginx@`): looked for
-                    // everywhere from now on.
-                    if i < self.known.seen {
-                        self.known.released.push(i);
+                    // assignment after `nginx:nginx@`, a `.pgpass` line
+                    // after a grep line showed the same password): looked
+                    // for everywhere from now on, and so is every other
+                    // spelling of it (`a\:b` read back as `a:b`, `%40`
+                    // decoded, the trimmed form), which the earlier match
+                    // made context-only with it.
+                    for i in touched {
+                        if self.context_only.remove(&i) && i < self.known.seen {
+                            self.known.released.push(i);
+                        }
                     }
                 }
             }
@@ -2172,8 +2198,8 @@ fn ipv4_masked(v: &str, strict: bool) -> bool {
     strict || !local
 }
 
-/// File names grep, a compiler or a linter print before a line number,
-/// with no extension to tell them by.
+/// File names grep, a compiler, a linter or a log reader print before a
+/// line number, with no extension to tell them by.
 const FILE_NAMES: &[&str] = &[
     "Makefile",
     "GNUmakefile",
@@ -2189,17 +2215,38 @@ const FILE_NAMES: &[&str] = &[
     "LICENSE",
     "CHANGELOG",
     "COPYING",
+    "messages",
+    "syslog",
+    "maillog",
+    "dmesg",
 ];
 
 /// File extensions that are no top-level domain, so a host name never
 /// ends in one. Those that are one (`.rs`, `.py`, `.sh`, `.md`, `.pl`,
-/// `.cc`, `.so`, `.tf`, `.fish`, `.java`, `.swift`) are left out:
-/// `db.example.rs` is a host.
+/// `.cc`, `.so`, `.tf`, `.fish`, `.java`, `.swift`) are in
+/// [`DOMAIN_EXTENSIONS`] instead: `db.example.rs` is a host.
 const FILE_EXTENSIONS: &[&str] = &[
     "log", "txt", "out", "err", "c", "h", "cpp", "hpp", "cxx", "hh", "js", "mjs", "cjs", "ts",
     "tsx", "jsx", "kt", "rb", "php", "lua", "go", "nix", "vim", "toml", "yaml", "yml", "json",
     "jsonl", "xml", "html", "htm", "css", "scss", "conf", "cfg", "ini", "lock", "sql", "csv",
-    "tsv", "rst", "diff", "patch", "spec", "bash", "zsh", "pyc",
+    "tsv", "rst", "diff", "patch", "spec", "bash", "zsh", "pyc", "env", "gz", "xz", "zst", "tgz",
+    "bak", "old", "orig", "tmp", "swp", "pid",
+];
+
+/// File extensions that are also top-level domains: a host may end in
+/// one (`codevault.sh`), so only a port no PostgreSQL server listens on,
+/// under 1024, makes one a file and a line number (`worker.py:40:`).
+const DOMAIN_EXTENSIONS: &[&str] = &[
+    "py", "sh", "md", "rs", "pl", "cc", "so", "tf", "fish", "java", "swift", "ps", "ex", "zig",
+];
+
+/// Words a log or a code comment puts where `.pgpass` has a database
+/// name, written in capitals as logs write them (`WARNING:root:…`,
+/// Python's default format; `TODO:fix:…`).
+const LOG_WORDS: &[&str] = &[
+    "TRACE", "DEBUG", "INFO", "NOTICE", "WARN", "WARNING", "ERR", "ERROR", "CRITICAL", "CRIT",
+    "FATAL", "ALERT", "EMERG", "PANIC", "SEVERE", "LOG", "TODO", "FIXME", "XXX", "NOTE", "HACK",
+    "BUG",
 ];
 
 /// A `.pgpass`-shaped line's host and port are a file and a line number
@@ -2213,29 +2260,80 @@ const FILE_EXTENSIONS: &[&str] = &[
 /// - the host has a `/` and doesn't start with one (`src/main.rs`): a
 ///   host name has none, and a socket directory, the only other host
 ///   `.pgpass` takes, is an absolute path;
+/// - the host is an absolute path through a `log` or `logs` directory
+///   (`/var/log/messages`, `/srv/app/logs/output`): no socket's place;
 /// - the host starts with a `.` (`.env`): no host name does;
-/// - its last part (after any `/`) is a file name in [`FILE_NAMES`], or
-///   ends in one of [`FILE_EXTENSIONS`], none of which is a top-level
-///   domain (`app.log`, `/var/log/app.log`, `notes.txt`).
+/// - its last part (after any `/`) is a file name in [`FILE_NAMES`] or
+///   one shaped like them (`Procfile`, `Caddyfile`), or a rotated log
+///   (`messages-20261214`, `app.log.1`, `app.log.2026-12-17`: a host
+///   name's last part is letters, unless it's an IPv4 address);
+/// - it ends in one of [`FILE_EXTENSIONS`], none of which is a top-level
+///   domain (`app.log`, `app.log.gz`, `prod.env`), or in one of
+///   [`DOMAIN_EXTENSIONS`] with a port under 1024 (`worker.py:40`).
 ///
-/// Anything else is read as a real `.pgpass` line and its password is
-/// known from then on, a passphrase or a short word alike: a credential
-/// missed later is the worse mistake. So `main.rs:12:…` (`.rs` is a
-/// domain) and `web01:8080:GET:200:…` still register.
+/// [`listing_fields`] reads the two fields after them. Anything else is
+/// read as a real `.pgpass` line and its password is known from then on,
+/// a passphrase or a short word alike: a credential missed later is the
+/// worse mistake. So `codevault.sh:5432:…` and `web01:8080:GET:200:…`
+/// still register.
 fn file_position(host: &str, port: &str) -> bool {
-    if port.parse::<u32>().is_ok_and(|n| n > 65_535) {
+    let line = port.parse::<u32>().ok();
+    if line.is_some_and(|n| n > 65_535) {
         return true;
     }
     if host.starts_with('.') || (host.contains('/') && !host.starts_with('/')) {
+        return true;
+    }
+    if host.starts_with('/')
+        && host
+            .split('/')
+            .any(|p| p.eq_ignore_ascii_case("log") || p.eq_ignore_ascii_case("logs"))
+    {
         return true;
     }
     let name = host.rsplit('/').next().unwrap_or(host);
     if FILE_NAMES.contains(&name) {
         return true;
     }
-    name.rsplit_once('.').is_some_and(|(stem, ext)| {
-        !stem.is_empty() && FILE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
-    })
+    // `Procfile`, `Caddyfile`, `Brewfile`: a capital, then lower case.
+    if let Some(stem) = name.strip_suffix("file")
+        && let Some(rest) = stem.strip_prefix(|c: char| c.is_ascii_uppercase())
+        && rest.chars().all(|c| c.is_ascii_lowercase())
+    {
+        return true;
+    }
+    // logrotate's `dateext`: `messages-20261214`.
+    if let Some((_, date)) = name.rsplit_once('-')
+        && date.len() == 8
+        && date.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() || ext.is_empty() || name.parse::<std::net::Ipv4Addr>().is_ok() {
+        return false;
+    }
+    let ext = ext.to_ascii_lowercase();
+    // A top-level domain is letters (or `xn--…`): `app.log.1` isn't one.
+    (!ext.starts_with("xn--") && !ext.chars().all(|c| c.is_ascii_alphabetic()))
+        || FILE_EXTENSIONS.contains(&ext.as_str())
+        || (DOMAIN_EXTENSIONS.contains(&ext.as_str()) && line.is_some_and(|n| n < 1024))
+}
+
+/// A `.pgpass`-shaped line whose database and user fields are a log's or
+/// another file's, not a database and a role: a log level or a comment's
+/// tag where the database is (`WARNING:root:…`, `TODO:fix:…`), a time
+/// (`10:30:45 worker restarted`), a variable's assignment
+/// (`PATH=/usr/bin:/bin:…`) or a URL (`http://localhost:8080/…`). Like
+/// [`file_position`], its value is masked only in place.
+fn listing_fields(db: &str, user: &str) -> bool {
+    let small = |v: &str| (1..=2).contains(&v.len()) && v.chars().all(|c| c.is_ascii_digit());
+    LOG_WORDS.contains(&db)
+        || (small(db) && small(user))
+        || db.contains('=')
+        || user.starts_with('/')
 }
 
 /// Could be an IPv6 address, written out (`2001:db8:0:0:0:0:0:1`, eight
@@ -3239,6 +3337,56 @@ mod tests {
             ("README.MD.txt:4:a:b: plain words", "plain words"),
             // Among other words.
             ("match at src/x.rs:12:a:b:abcdef here", "abcdef"),
+            // Rotated, dated, compressed and extensionless logs.
+            (
+                "app.log.1:12:WARNING:root:disk almost full",
+                "disk almost full",
+            ),
+            (
+                "app.log.2026-12-17:12:WARNING:root:disk almost full",
+                "disk almost full",
+            ),
+            ("app.log.gz:3:ERROR:db:timeout", "timeout"),
+            (
+                "messages-20261214:88:WARNING:root:disk almost full",
+                "disk almost full",
+            ),
+            (
+                "/var/log/messages:12:INFO:worker:job finished",
+                "job finished",
+            ),
+            (
+                "/var/log/myapp/current:12:WARNING:root:disk almost full",
+                "disk almost full",
+            ),
+            (
+                "server.log.1:120:10:30:45 worker restarted",
+                "45 worker restarted",
+            ),
+            (
+                "/srv/app/logs/output:120:10:30:45 worker restarted",
+                "45 worker restarted",
+            ),
+            ("matched app.log.1:12:WARNING:root:full here", "full"),
+            // A log level where the database is, whatever the file.
+            (
+                "output:5432:WARNING:root:disk almost full",
+                "disk almost full",
+            ),
+            ("web01:7:INFO:worker:job finished", "job finished"),
+            // Files whose extensions are domains, at a line no server
+            // listens on, and shapes no `.pgpass` line has.
+            ("worker.py:40:INFO:root:started", "started"),
+            ("worker.py:40:main:loop:started", "started"),
+            (
+                "deploy.sh:3:PATH=/usr/bin:/bin:/usr/local/bin",
+                "/usr/local/bin",
+            ),
+            ("README.md:12:http://localhost:8080/health", "8080/health"),
+            ("notes:9000:http://localhost:8080/health", "8080/health"),
+            ("prod.env:3:LOG:LEVEL:debug", "debug"),
+            ("Procfile:1:web:gunicorn:app", "app"),
+            ("Caddyfile:4:reverse_proxy:localhost:9000", "9000"),
         ] {
             let mut m = masker(Level::Standard);
             let out = m.mask(line);
@@ -3277,7 +3425,11 @@ mod tests {
             ("/var/run/postgresql:5432:app:me:pw42", "pw42"),
             ("/tmp:*:*:me:correct horse", "correct horse"),
             ("db:65535:app:me:Kq7wZ2", "Kq7wZ2"),
-            ("main.rs:12:a:b: still a secret", "still a secret"),
+            ("main.rs:5432:a:b: still a secret", "still a secret"),
+            ("db.example.py:5432:app:me:abc", "abc"),
+            ("10.0.0.5:5432:app:me:pw42", "pw42"),
+            ("db-01:6432:app:me:pw42", "pw42"),
+            ("db:5432:app:me:INFO", "INFO"),
         ] {
             let mut m = masker(Level::Standard);
             let out = m.mask(line);
@@ -3293,6 +3445,21 @@ mod tests {
         assert!(!file_position("db.example.com", "5432"));
         assert!(!file_position("/run/postgresql", "5432"));
         assert!(!file_position("log", "1"));
+        assert!(file_position("app.log.1", "12"));
+        assert!(file_position("messages-20261214", "1"));
+        assert!(file_position("/var/log/messages", "1"));
+        assert!(file_position("Procfile", "1"));
+        assert!(file_position("worker.py", "40"));
+        assert!(!file_position("worker.py", "5432"));
+        assert!(!file_position("codevault.sh", "5432"));
+        assert!(!file_position("10.0.0.5", "5432"));
+        assert!(!file_position("/var/run/postgresql", "5432"));
+        assert!(listing_fields("WARNING", "root"));
+        assert!(listing_fields("10", "30"));
+        assert!(listing_fields("http", "//localhost"));
+        assert!(listing_fields("PATH=/usr/bin", "/bin"));
+        assert!(!listing_fields("app", "me"));
+        assert!(!listing_fields("*", "*"));
     }
 
     /// A huge periodic value (`aaaa…`, `PASS=PASS=…`, a run of
